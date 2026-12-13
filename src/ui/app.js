@@ -1,0 +1,3649 @@
+(function () {
+  'use strict';
+
+  const WARDROBE_PAGE_SIZE_OPTIONS = [20, 36, 60, 100, 200];
+  const MAKEUP_PAGE_SIZE_OPTIONS = [20, 36, 60, 100, 200];
+  const WAREHOUSE_PAGE_SIZE_OPTIONS = [6, 12, 24, 48];
+
+  function readStoredPageSize(key, allowed, fallback) {
+    try {
+      const v = Number(window.localStorage.getItem(key));
+      if (allowed.includes(v)) return v;
+    } catch (_e) { /* ignore storage errors */ }
+    return fallback;
+  }
+
+  function writeStoredPageSize(key, val) {
+    try {
+      window.localStorage.setItem(key, String(val));
+    } catch (_e) { /* ignore storage errors */ }
+  }
+
+  function parseJumpPage(inputEl, totalPages) {
+    if (!inputEl || totalPages <= 0) return null;
+    const raw = String(inputEl.value || '').trim();
+    if (!raw || !/^\d+$/.test(raw)) {
+      inputEl.value = '';
+      return null;
+    }
+    const target = Math.min(Math.max(1, parseInt(raw, 10)), totalPages);
+    inputEl.value = '';
+    return target - 1;
+  }
+
+  function updateJumpControls(inputEl, btnEl, totalCount, totalPages) {
+    const disabled = !totalCount || totalPages <= 1;
+    if (inputEl) {
+      inputEl.disabled = disabled;
+      if (disabled) inputEl.value = '';
+    }
+    if (btnEl) btnEl.disabled = disabled;
+  }
+
+  const state = {
+    nav: 'manage',
+    source: 'my',
+    cat: '全部',
+    rarities: [],
+    tags: [],
+    tagMode: 'any',
+    search: '',
+    page: 0,
+    pageSize: readStoredPageSize('nikki_ps_wardrobe', WARDROBE_PAGE_SIZE_OPTIONS, 36),
+    totalPages: 1,
+    mkSource: 'my',
+    mkCat: '全部',
+    mkRarities: [],
+    mkStyles: [],
+    mkSearch: '',
+    mkPage: 0,
+    mkPageSize: readStoredPageSize('nikki_ps_makeup', MAKEUP_PAGE_SIZE_OPTIONS, 36),
+    mkTotalPages: 1,
+    filterOptions: {
+      rarities: [],
+      tags: [],
+      mkRarities: [],
+      mkStyles: [],
+    },
+    filterModal: {
+      scope: 'wardrobe', // 'wardrobe' | 'makeup'
+      draftSec1: [],
+      draftSec2: [],
+      draftTagMode: 'any',
+    },
+    appearance: {
+      preset: 'atelier',
+      surface_mode: 'light',
+      custom_image: '',
+      bg_opacity: 48,
+      bg_blur: 2,
+      card_alpha: 84,
+      fit_mode: 'cover',
+      pet_scale: 100,
+      anim_intensity: 100,
+      anim_fps: 20,
+    },
+    codeHelper: {
+      rawInput: '',
+      currentCode: '',
+      analysis: null,
+      itemMap: {},
+      adoptions: {},
+      loading: false,
+      seq: 0,
+      hoveredTile: null,
+    },
+    warehouse: {
+      tab: 'codes',
+      search: '',
+      items: [],
+      total: 0,
+      customItems: [],
+      customTotal: 0,
+      page: 0,
+      pageSize: readStoredPageSize('nikki_ps_warehouse', WAREHOUSE_PAGE_SIZE_OPTIONS, 12),
+      totalPages: 1,
+      editingCode: '',
+      editingKind: 'codes',
+      searchTimer: null,
+      viewCode: '',
+      viewCustomId: '',
+      viewAnalysis: null,
+      viewSeq: 0,
+      viewItemMap: {},
+      viewAdoptions: {},
+    },
+    settings: {
+      substitute_count: 5,
+      display_image_mode: 'icon',
+      match_weights: {
+        shape: 42,
+        struct: 26,
+        color: 27,
+        rarity: 5,
+        style_tag: 0,
+      },
+      makeup_substitute_count: 3,
+      makeup_display_image_mode: 'onbody',
+      makeup_match_weights: {
+        color: 46,
+        shape: 28,
+        texture: 20,
+        meta: 6,
+      },
+    },
+    service: {
+      tutorials: [],
+      tutorialIndex: 0,
+      privacy: '',
+      privacyExpanded: false,
+      notice: '',
+      noticeExpanded: false,
+      contacts: [],
+    },
+    subModal: {
+      seq: 0,
+      scope: 'helper',
+      targetKey: '',
+      targetItem: null,
+      lastRes: null,
+    },
+    toastTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function api() {
+    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  }
+
+  function showToast(msg) {
+    const box = $('toast-box');
+    box.textContent = msg;
+    box.classList.remove('hidden');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+  }
+
+  // ==================== 导航切换 ====================
+  function switchNav(nav) {
+    state.nav = nav;
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nav === nav);
+    });
+    document.querySelectorAll('.page').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === `page-${nav}`);
+    });
+
+    if (nav !== 'code-helper' && nav !== 'warehouse') {
+      hideOutfitHoverCard();
+      closeSubstituteModal();
+    }
+    if (nav !== 'warehouse') {
+      closeWarehouseViewModal();
+    }
+    if (nav !== 'service') {
+      closeTutorialViewer();
+    }
+
+    if (nav === 'manage') {
+      loadStats();
+    } else if (nav === 'wardrobe') {
+      loadGallery(false);
+    } else if (nav === 'makeup') {
+      loadMakeupGallery(false);
+    } else if (nav === 'warehouse') {
+      loadWarehouse();
+    } else if (nav === 'service') {
+      loadServiceContent();
+    }
+  }
+
+  // ==================== 外观（4 套差异化明暗主题 + 自定义半透明底面） ====================
+  function applyAppearance(cfg) {
+    state.appearance = Object.assign({}, state.appearance, cfg || {});
+    const a = state.appearance;
+    // 兼容旧配置中的 default/ivory/blush/linen
+    if (a.preset === 'default' || a.preset === 'ivory' || a.preset === 'blush' || a.preset === 'linen') {
+      a.preset = 'atelier';
+    }
+
+    const root = document.documentElement;
+    // 确定主题色盘
+    let themeName = a.preset;
+    if (a.preset === 'custom') {
+      themeName = a.surface_mode === 'dark' ? 'starlight' : 'atelier';
+    } else if (a.preset === 'starlight' || a.preset === 'velvet') {
+      a.surface_mode = 'dark';
+    } else {
+      a.surface_mode = 'light';
+    }
+    root.setAttribute('data-theme', themeName);
+
+    root.style.setProperty('--bg-opacity', (a.bg_opacity / 100).toFixed(2));
+    root.style.setProperty('--bg-blur', `${a.bg_blur}px`);
+    root.style.setProperty('--card-alpha', (a.card_alpha / 100).toFixed(2));
+    root.style.setProperty('--sidebar-alpha', Math.min(0.96, (a.card_alpha + 4) / 100).toFixed(2));
+
+    const bgEl = $('backdrop-image');
+    const miniBg = $('mini-preview-bg');
+    let bgStyle = 'none';
+    if (a.preset === 'custom' && a.custom_image_url) {
+      bgStyle = `url("${a.custom_image_url}")`;
+    } else if (a.preset === 'atelier') {
+      bgStyle = `url("/assets/default_backdrop.png")`;
+    } else if (a.preset === 'starlight') {
+      bgStyle = 'radial-gradient(circle at 22% 18%, #36295A 0%, #171429 52%, #0E0C1A 100%)';
+    } else if (a.preset === 'wishing') {
+      bgStyle = 'linear-gradient(140deg, #E8F2FC 0%, #C6DDF3 58%, #F4DCE6 100%)';
+    } else if (a.preset === 'velvet') {
+      bgStyle = 'radial-gradient(circle at 78% 24%, #572038 0%, #24111B 58%, #150A10 100%)';
+    }
+
+    const fitSize = a.fit_mode === 'contain' ? 'contain' : (a.fit_mode === 'center' ? 'auto' : 'cover');
+    const isGrad = bgStyle.startsWith('linear-gradient') || bgStyle.startsWith('radial-gradient');
+    [bgEl, miniBg].forEach((el) => {
+      if (!el) return;
+      el.style.backgroundImage = bgStyle;
+      el.style.backgroundSize = isGrad ? '100% 100%' : fitSize;
+    });
+
+    $('slider-bg-opacity').value = a.bg_opacity;
+    $('val-bg-opacity').textContent = `${a.bg_opacity}%`;
+    $('slider-bg-blur').value = a.bg_blur;
+    $('val-bg-blur').textContent = `${a.bg_blur}px`;
+    $('slider-card-alpha').value = a.card_alpha;
+    $('val-card-alpha').textContent = `${a.card_alpha}%`;
+
+    const petScale = Number(a.pet_scale || 100);
+    if ($('slider-pet-scale')) $('slider-pet-scale').value = petScale;
+    if ($('val-pet-scale')) $('val-pet-scale').textContent = `${petScale}%`;
+
+    document.querySelectorAll('.preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.preset === a.preset);
+    });
+    document.querySelectorAll('.surface-seg .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.surface === a.surface_mode);
+    });
+    document.querySelectorAll('.fit-seg .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.fit === a.fit_mode);
+    });
+
+    const activeIconUrl = a.active_icon_url || '/assets/app_icon.png';
+    const brandIcon = $('brand-icon-img');
+    if (brandIcon) brandIcon.src = activeIconUrl;
+    const prevIcon = $('icon-preview-img');
+    if (prevIcon) prevIcon.src = activeIconUrl;
+    const modePill = $('icon-mode-pill');
+    if (modePill) modePill.textContent = a.is_custom_icon ? '已自定义圆角图标' : '跟随程序默认';
+  }
+
+  let saveTimer = null;
+  function saveAppearanceDebounced() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      const a = api();
+      if (!a) return;
+      try {
+        await a.save_appearance({
+          preset: state.appearance.preset,
+          surface_mode: state.appearance.surface_mode || 'light',
+          custom_image: state.appearance.custom_image || '',
+          bg_opacity: state.appearance.bg_opacity,
+          bg_blur: state.appearance.bg_blur,
+          card_alpha: state.appearance.card_alpha,
+          fit_mode: state.appearance.fit_mode,
+          pet_scale: state.appearance.pet_scale ?? 100,
+          anim_intensity: state.appearance.anim_intensity ?? 100,
+          anim_fps: state.appearance.anim_fps ?? 20,
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }, 150);
+  }
+
+  // ==================== 页面 1：统计与匹配 ====================
+  async function loadStats() {
+    const a = api();
+    if (!a) return;
+    try {
+      const s = await a.get_stats();
+      renderStats(s);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function renderStats(s) {
+    if (!s) return;
+    const libTotal = s.clothes_total_lib || s.clothes_cnt || 0;
+    const myTotal = s.my_variants || s.my_total_bg || 0;
+    $('stat-lib-clothes').textContent = `${libTotal} 件`;
+    $('stat-lib-meta').textContent = `原件 ${s.clothes_cnt} · 焕新 ${s.clothes_glow_lib || 0} · 进化 ${s.clothes_evo_lib || 0} · ${s.suits_cnt} 套装`;
+    $('stat-my-total').textContent = `${myTotal} 件`;
+    $('stat-my-meta').textContent = `原件 ${s.my_base} · 焕新 ${s.my_glow} · 进化 ${s.my_evo || 0} · 未匹配 ${s.my_unmatched}`;
+    $('stat-makeup-total').textContent = `${s.mk_my_total || 0} / ${s.mk_lib_total || 0}`;
+    $('stat-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套 · 未匹配 ${s.mk_unmatched || 0} 张`;
+    $('stat-grand-pill').textContent = `服装+妆容合计：${s.game_grand_total || myTotal} / ${s.game_lib_grand_total || libTotal} 件`;
+    $('stat-latest-pill').textContent = `最新录入：${s.latest_cap}（${s.captures_count} 份）`;
+    $('stat-mk-latest-pill').textContent = `最新录入：${s.mk_latest_cap || '暂无'}（${s.mk_captures_count || 0} 份）`;
+  }
+
+  function renderProgress(pct, text, busy) {
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    $('progress-pct').textContent = `${Math.round(p)}%`;
+    $('progress-bar').style.width = `${p}%`;
+    if (text !== undefined && text !== null) {
+      $('progress-text').textContent = text;
+    }
+    if (typeof busy === 'boolean') {
+      const btn = $('btn-start-match');
+      btn.disabled = busy;
+      btn.textContent = busy ? '匹配处理中...' : '开始匹配 / 重新匹配';
+    }
+  }
+
+  function renderMakeupProgress(pct, text, busy) {
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    $('mk-progress-pct').textContent = `${Math.round(p)}%`;
+    $('mk-progress-bar').style.width = `${p}%`;
+    if (text !== undefined && text !== null) {
+      $('mk-progress-text').textContent = text;
+    }
+    if (typeof busy === 'boolean') {
+      const btn = $('btn-start-mk-match');
+      btn.disabled = busy;
+      btn.textContent = busy ? '妆容匹配中...' : '开始妆容匹配 / 重新匹配';
+    }
+  }
+
+  // ==================== 页面 2：衣柜管理 ====================
+  async function initFilterOptions() {
+    const a = api();
+    if (!a) return;
+    const [opts, mkOpts] = await Promise.all([
+      a.get_filter_options(),
+      a.get_makeup_filter_options(),
+    ]);
+    const catSel = $('filter-cat');
+    catSel.innerHTML = opts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
+    state.filterOptions.rarities = (opts.rarities || []).filter((r) => r !== '全部星级');
+    state.filterOptions.tags = (opts.tags || []).filter((t) => t !== '全部标签');
+    if (mkOpts) {
+      $('mk-filter-cat').innerHTML = mkOpts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
+      state.filterOptions.mkRarities = (mkOpts.rarities || []).filter((r) => r !== '全部星级');
+      state.filterOptions.mkStyles = (mkOpts.styles || []).filter((s) => s !== '全部风格');
+    }
+    renderActiveFilterBar('wardrobe');
+    renderActiveFilterBar('makeup');
+  }
+
+  function renderActiveFilterBar(scope) {
+    const isMk = scope === 'makeup';
+    const sec1 = isMk ? state.mkRarities : state.rarities;
+    const sec2 = isMk ? state.mkStyles : state.tags;
+    const btn = $(isMk ? 'btn-open-makeup-filter' : 'btn-open-wardrobe-filter');
+    const badge = $(isMk ? 'makeup-filter-badge' : 'wardrobe-filter-badge');
+    const chipsBox = $(isMk ? 'makeup-active-chips' : 'wardrobe-active-chips');
+    const total = sec1.length + sec2.length;
+
+    if (btn) btn.classList.toggle('has-active', total > 0);
+    if (badge) {
+      badge.textContent = String(total);
+      badge.classList.toggle('hidden', total === 0);
+    }
+    if (!chipsBox) return;
+
+    const chips = [];
+    sec1.forEach((r) => {
+      chips.push(
+        `<button class="active-chip is-rarity" type="button" data-rm-scope="${scope}" data-rm-sec="1" data-rm-val="${escapeHtml(r)}" title="点击移除">${escapeHtml(r)}<span class="active-chip-x">×</span></button>`
+      );
+    });
+    sec2.forEach((t) => {
+      chips.push(
+        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="2" data-rm-val="${escapeHtml(t)}" title="点击移除">${escapeHtml(t)}<span class="active-chip-x">×</span></button>`
+      );
+    });
+    chipsBox.innerHTML = chips.join('');
+  }
+
+  function renderFilterModalBody() {
+    const fm = state.filterModal;
+    const isMk = fm.scope === 'makeup';
+    const opts1 = isMk ? state.filterOptions.mkRarities : state.filterOptions.rarities;
+    const opts2 = isMk ? state.filterOptions.mkStyles : state.filterOptions.tags;
+
+    $('filter-modal-title').textContent = isMk ? '星级与风格筛选' : '星级与标签筛选';
+    $('filter-sec2-title').textContent = isMk ? '风格' : '标签';
+
+    $('filter-sec1-meta').textContent = fm.draftSec1.length ? `已选 ${fm.draftSec1.length} 项` : '不限（可多选）';
+    $('btn-clear-sec1').classList.toggle('hidden', fm.draftSec1.length === 0);
+
+    $('filter-sec2-meta').textContent = fm.draftSec2.length ? `已选 ${fm.draftSec2.length} 项` : '不限（可多选）';
+    $('btn-clear-sec2').classList.toggle('hidden', fm.draftSec2.length === 0);
+
+    const modeWrap = $('filter-tag-mode-wrap');
+    modeWrap.classList.toggle('hidden', isMk || fm.draftSec2.length < 2);
+    modeWrap.querySelectorAll('.mini-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tagMode === fm.draftTagMode);
+    });
+
+    $('filter-sec1-grid').innerHTML = opts1.map((val) => {
+      const sel = fm.draftSec1.includes(val);
+      return `<button class="filter-chip rarity-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="1" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+    }).join('');
+
+    $('filter-sec2-grid').innerHTML = opts2.map((val) => {
+      const sel = fm.draftSec2.includes(val);
+      return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="2" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+    }).join('');
+
+    const cnt = fm.draftSec1.length + fm.draftSec2.length;
+    $('btn-modal-apply-filter').textContent = cnt > 0 ? `确定筛选 (${cnt})` : '显示全部';
+  }
+
+  function openFilterModal(scope) {
+    state.filterModal.scope = scope;
+    if (scope === 'makeup') {
+      state.filterModal.draftSec1 = state.mkRarities.slice();
+      state.filterModal.draftSec2 = state.mkStyles.slice();
+      state.filterModal.draftTagMode = 'any';
+    } else {
+      state.filterModal.draftSec1 = state.rarities.slice();
+      state.filterModal.draftSec2 = state.tags.slice();
+      state.filterModal.draftTagMode = state.tagMode || 'any';
+    }
+    renderFilterModalBody();
+    $('filter-overlay').classList.remove('hidden');
+  }
+
+  function closeFilterModal() {
+    $('filter-overlay').classList.add('hidden');
+  }
+
+  async function loadGallery(forceReload) {
+    const a = api();
+    if (!a) return;
+    const res = await a.query_gallery({
+      source: state.source,
+      cat: state.cat,
+      rarities: state.rarities,
+      tags: state.tags,
+      tag_mode: state.tagMode,
+      search: state.search,
+      page: state.page,
+      page_size: state.pageSize,
+      force: !!forceReload,
+    });
+    $('cnt-my').textContent = res.counts.my;
+    $('cnt-all').textContent = res.counts.all;
+    $('cnt-unmatched').textContent = res.counts.unmatched;
+    const varTotal = res.total_variants !== undefined ? res.total_variants : res.total;
+    $('filter-summary').textContent = res.source === 'unmatched'
+      ? `共 ${res.total} 张`
+      : `共 ${varTotal} 件（${res.total} 款）`;
+
+    state.page = res.page;
+    state.totalPages = Math.max(1, res.total_pages);
+    $('pager-info').textContent = res.source === 'unmatched'
+      ? `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${res.total} 张）`
+      : `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${varTotal} 件 / ${res.total} 款）`;
+    $('btn-prev-page').disabled = state.page <= 0;
+    $('btn-next-page').disabled = !res.total || state.page >= state.totalPages - 1;
+    updateJumpControls($('wardrobe-page-jump'), $('btn-wardrobe-page-jump'), res.total, state.totalPages);
+
+    renderGalleryGrid(res.items, res.source);
+  }
+
+  function resolveDisplayImg(id, fallbackThumb, isMakeup) {
+    const useOnbody = isMakeup
+      ? (state.settings.makeup_display_image_mode !== 'icon')
+      : (state.settings.display_image_mode === 'onbody');
+    if (useOnbody && id) {
+      const src = isMakeup ? `/images/makeup_details/${id}.webp` : `/images/details/${id}.webp`;
+      return { src, fb: fallbackThumb || '', isOnbody: true };
+    }
+    return { src: fallbackThumb || '', fb: '', isOnbody: false };
+  }
+
+  function buildImgAttrs(imgInfo, baseCls) {
+    const cls = imgInfo.isOnbody ? `${baseCls} is-onbody-thumb` : baseCls;
+    const fbAttr = imgInfo.isOnbody && imgInfo.fb
+      ? ` data-fb="${escapeHtml(imgInfo.fb)}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.classList.remove('is-onbody-thumb');this.dataset.fb='';}"`
+      : '';
+    return `class="${cls}" src="${escapeHtml(imgInfo.src)}"${fbAttr}`;
+  }
+
+  // ==================== 页面 2.5：妆容室（独立库） ====================
+  async function loadMakeupGallery(forceReload) {
+    const a = api();
+    if (!a) return;
+    const res = await a.query_makeup_gallery({
+      source: state.mkSource,
+      cat: state.mkCat,
+      rarities: state.mkRarities,
+      styles: state.mkStyles,
+      search: state.mkSearch,
+      page: state.mkPage,
+      page_size: state.mkPageSize,
+      force: !!forceReload,
+    });
+    $('mk-cnt-my').textContent = res.counts.my;
+    $('mk-cnt-all').textContent = res.counts.all;
+    $('mk-cnt-unmatched').textContent = res.counts.unmatched;
+    $('mk-filter-summary').textContent = res.source === 'unmatched' ? `共 ${res.total} 张` : `共 ${res.total} 件`;
+
+    state.mkPage = res.page;
+    state.mkTotalPages = Math.max(1, res.total_pages);
+    $('mk-pager-info').textContent = `第 ${res.total ? state.mkPage + 1 : 0} / ${res.total ? state.mkTotalPages : 0} 页（共 ${res.total} 件）`;
+    $('btn-mk-prev-page').disabled = state.mkPage <= 0;
+    $('btn-mk-next-page').disabled = !res.total || state.mkPage >= state.mkTotalPages - 1;
+    updateJumpControls($('makeup-page-jump'), $('btn-mk-page-jump'), res.total, state.mkTotalPages);
+
+    const grid = $('makeup-grid');
+    const empty = $('makeup-empty');
+    if (!res.items || !res.items.length) {
+      grid.innerHTML = '';
+      empty.classList.remove('hidden');
+      $('mk-empty-text').textContent = res.source === 'unmatched'
+        ? '当前没有未匹配的妆容截图'
+        : (res.source === 'my' ? '暂无已录入妆容，可点击悬浮星「妆容录入」或切到「妆容总库」浏览' : '当前筛选条件下暂无妆容');
+      return;
+    }
+    empty.classList.add('hidden');
+    grid.innerHTML = res.items.map((it) => {
+      if (res.source === 'unmatched') {
+        return `
+          <div class="cloth-card" data-mk-unmatched-id="${escapeHtml(it.id)}">
+            <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
+            <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
+            <div class="cloth-meta mono">最高分 ${(it.best_score || 0).toFixed(2)}</div>
+          </div>
+        `;
+      }
+      const cls = ['cloth-card'];
+      let stamp = '';
+      if (!it.owned) cls.push('unowned');
+      if (it.is_evolved) {
+        cls.push('tier-evo');
+        stamp = '<span class="card-stamp evo">满进</span>';
+      }
+      const imgInfo = resolveDisplayImg(it.id, it.thumb_url, true);
+      return `
+        <div class="${cls.join(' ')}" data-makeup-id="${escapeHtml(it.id)}">
+          ${stamp}
+          <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
+          <div class="cloth-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function openMakeupDetail(mid) {
+    const a = api();
+    if (!a) return;
+    const d = await a.get_makeup_detail(mid);
+    if (!d) return;
+    const badgesHtml = d.badges.map((b, i) => `<span class="tag-pill ${i === 0 && d.owned ? 'accent' : ''}">${escapeHtml(b)}</span>`).join('');
+    const heroImg = resolveDisplayImg(d.id, d.img_url, true);
+    const setHtml = (d.set_pieces || []).map((p) => {
+      const pImg = resolveDisplayImg(p.id, p.img_url, true);
+      return `
+        <div class="variant-card ${p.owned ? 'owned' : 'unowned'} ${p.id === d.id ? 'selected' : ''}" data-jump-makeup="${escapeHtml(p.id)}">
+          <img ${buildImgAttrs(pImg, '')} alt="">
+          <div class="variant-tag">${escapeHtml(p.category_name)}</div>
+          <div class="variant-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
+          <span class="variant-state ${p.owned ? 'yes' : 'no'}">${p.owned ? '已拥有' : '未拥有'}</span>
+        </div>
+      `;
+    }).join('');
+
+    $('detail-body').innerHTML = `
+      <div class="detail-hero">
+        <div class="detail-preview-box ${d.is_evolved ? 'owned-evo' : (d.owned ? 'owned-glow' : '')}">
+          <img ${buildImgAttrs(heroImg, '')} alt="">
+        </div>
+        <div class="detail-meta">
+          <div class="detail-kicker">
+            <span>${escapeHtml(d.rarity_str)}</span>
+            <span>·</span>
+            <span>妆容 / ${escapeHtml(d.category_name)}</span>
+            <span>·</span>
+            <span class="mono">ID ${escapeHtml(d.id)}</span>
+          </div>
+          <h2 class="detail-title">${escapeHtml(d.name)}</h2>
+          <div class="detail-suit">所属妆容套：${escapeHtml(d.set_name)}</div>
+          <div class="detail-tags">${badgesHtml}</div>
+        </div>
+      </div>
+      ${setHtml ? `
+        <div class="detail-section">
+          <div class="detail-sec-head">
+            <h3 class="detail-sec-title">同套妆容部件</h3>
+            <span class="detail-sec-sub">点击部件可快速查看详情</span>
+          </div>
+          <div class="variant-strip">${setHtml}</div>
+        </div>
+      ` : ''}
+    `;
+    $('detail-body').querySelectorAll('[data-jump-makeup]').forEach((el) => {
+      el.addEventListener('click', () => openMakeupDetail(el.dataset.jumpMakeup));
+    });
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  async function openMakeupUnmatchedDetail(uid) {
+    const a = api();
+    if (!a) return;
+    const u = await a.get_makeup_unmatched_detail(uid);
+    if (!u) return;
+    $('detail-body').innerHTML = `
+      <div class="detail-hero">
+        <div class="detail-meta">
+          <div class="detail-kicker">妆容未匹配 · ${escapeHtml(u.id)}</div>
+          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || '未知')}</h2>
+          <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
+        </div>
+      </div>
+      <div class="unmatched-compare">
+        <div class="unmatched-box">
+          <div class="detail-sec-title">游戏录入原图</div>
+          <img src="${u.crop_url}" alt="">
+        </div>
+        <div class="unmatched-box">
+          <div class="detail-sec-title">妆容库最接近候选</div>
+          ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
+          <div class="cloth-name">${escapeHtml(u.best_guess_name || '无候选')}</div>
+          <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
+        </div>
+      </div>
+    `;
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  function renderGalleryGrid(items, source) {
+    const grid = $('wardrobe-grid');
+    const empty = $('wardrobe-empty');
+    if (!items || !items.length) {
+      grid.innerHTML = '';
+      empty.classList.remove('hidden');
+      $('empty-text').textContent = source === 'unmatched' ? '太棒了，当前没有未匹配的截图' : '当前筛选条件下暂无服装';
+      return;
+    }
+    empty.classList.add('hidden');
+    grid.innerHTML = items.map((it) => {
+      if (source === 'unmatched') {
+        return `
+          <div class="cloth-card" data-unmatched-id="${escapeHtml(it.id)}">
+            <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
+            <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
+            <div class="cloth-meta mono">最高分 ${(it.best_score || 0).toFixed(2)}</div>
+          </div>
+        `;
+      }
+      const cls = ['cloth-card'];
+      let stamp = '';
+      if (!it.owned) {
+        cls.push('unowned');
+      } else if (it.evolution_stage > 0) {
+        cls.push('tier-evo');
+        stamp = `<span class="card-stamp evo">${it.evolution_stage}进</span>`;
+      } else if (it.glowed_up) {
+        cls.push('tier-glow');
+        stamp = `<span class="card-stamp glow">焕新</span>`;
+      }
+      const imgInfo = resolveDisplayImg(it.id, it.thumb_url, false);
+      return `
+        <div class="${cls.join(' ')}" data-cloth-id="${escapeHtml(it.id)}">
+          ${stamp}
+          <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
+          <div class="cloth-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // ==================== 服装详情弹窗（精修去 AI 味版） ====================
+  async function openClothDetail(clothId) {
+    const a = api();
+    if (!a) return;
+    const d = await a.get_cloth_detail(clothId);
+    if (!d) return;
+
+    const previewBoxClass = d.evolution_stage > 0 ? 'owned-evo' : (d.glowed_up ? 'owned-glow' : '');
+    const badgesHtml = d.badges.map((b, idx) =>
+      `<span class="tag-pill ${idx === 0 && d.owned ? 'accent' : ''}">${escapeHtml(b)}</span>`
+    ).join('');
+    const tagsHtml = (d.tags || []).map((t) => `<span class="tag-pill">${escapeHtml(t)}</span>`).join('');
+
+    const variantsHtml = (d.variants || []).map((v, idx) => `
+      <div class="variant-card ${v.owned ? 'owned' : 'unowned'} ${idx === 0 ? 'selected' : ''}"
+           data-variant-img="${v.img_url}" data-variant-label="${escapeHtml(v.tag)}">
+        <img src="${v.img_url}" alt="">
+        <div class="variant-tag">${escapeHtml(v.tag)}</div>
+        <div class="variant-name" title="${escapeHtml(v.name)}">${escapeHtml(v.name)}</div>
+        <span class="variant-state ${v.owned ? 'yes' : 'no'}">${v.owned ? '已拥有' : '未拥有'}</span>
+      </div>
+    `).join('');
+
+    const unlockedHtml = (d.unlocked_palettes || []).map((p) => `
+      <div class="palette-row">
+        <span class="palette-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+        <span class="palette-tier unlocked">${escapeHtml(p.tier_label)}</span>
+        <div class="swatch-strip">
+          ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
+        </div>
+      </div>
+    `).join('');
+
+    const lockedHtml = (d.locked_palettes || []).map((p) => `
+      <div class="palette-row locked">
+        <span class="palette-name" title="${escapeHtml(p.name)}">🔒 ${escapeHtml(p.name)}</span>
+        <span class="palette-tier locked">${escapeHtml(p.tier_label)}</span>
+        <div class="swatch-strip">
+          ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
+        </div>
+      </div>
+    `).join('');
+
+    const hasPalettes = (d.unlocked_palettes && d.unlocked_palettes.length) || (d.locked_palettes && d.locked_palettes.length);
+
+    $('detail-body').innerHTML = `
+      <div class="detail-hero">
+        <div id="detail-preview-box" class="detail-preview-box ${previewBoxClass}">
+          <img id="detail-preview-img" src="${d.img_url}" alt="">
+        </div>
+        <div class="detail-meta">
+          <div class="detail-kicker">
+            <span>${escapeHtml(d.rarity_str)}</span>
+            <span>·</span>
+            <span>${escapeHtml(d.category_name)}</span>
+            <span>·</span>
+            <span class="mono">ID ${escapeHtml(d.id)}</span>
+          </div>
+          <h2 class="detail-title">${escapeHtml(d.name)}</h2>
+          <div class="detail-suit">所属套装：${escapeHtml(d.suit_display)}</div>
+          <div class="detail-tags">${badgesHtml}${tagsHtml}</div>
+        </div>
+      </div>
+
+      ${d.variants && d.variants.length ? `
+        <div class="detail-section">
+          <div class="detail-sec-head">
+            <h3 class="detail-sec-title">形态拥有情况</h3>
+            <span class="detail-sec-sub">点击形态可切换左侧大图预览</span>
+          </div>
+          <div class="variant-strip">${variantsHtml}</div>
+        </div>
+      ` : ''}
+
+      ${hasPalettes ? `
+        <div class="detail-section">
+          <div class="detail-sec-head">
+            <h3 class="detail-sec-title">染色色盘</h3>
+            <span class="detail-sec-sub mono">已解锁 ${d.unlocked_palettes.length} 组 · 未解锁 ${d.locked_palettes.length} 组</span>
+          </div>
+          <div class="palette-list">
+            ${unlockedHtml}
+            ${unlockedHtml && lockedHtml ? '<div class="palette-divider"></div>' : ''}
+            ${lockedHtml}
+          </div>
+        </div>
+      ` : ''}
+    `;
+
+    // 绑定形态切换点击
+    $('detail-body').querySelectorAll('.variant-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        $('detail-body').querySelectorAll('.variant-card').forEach((c) => c.classList.remove('selected'));
+        card.classList.add('selected');
+        $('detail-preview-img').src = card.dataset.variantImg;
+      });
+    });
+
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  async function openUnmatchedDetail(uid) {
+    const a = api();
+    if (!a) return;
+    const u = await a.get_unmatched_detail(uid);
+    if (!u) return;
+
+    $('detail-body').innerHTML = `
+      <div class="detail-hero">
+        <div class="detail-meta">
+          <div class="detail-kicker">未匹配记录 · ${escapeHtml(u.id)}</div>
+          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || '未知')}</h2>
+          <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
+        </div>
+      </div>
+      <div class="unmatched-compare">
+        <div class="unmatched-box">
+          <div class="detail-sec-title">游戏录入原图</div>
+          <img src="${u.crop_url}" alt="">
+        </div>
+        <div class="unmatched-box">
+          <div class="detail-sec-title">总库最接近候选</div>
+          ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
+          <div class="cloth-name">${escapeHtml(u.best_guess_name || '无候选')}</div>
+          <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
+        </div>
+      </div>
+    `;
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function copyText(text, okMsg) {
+    const val = String(text || '');
+    if (!val) return;
+    let copied = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(val);
+        copied = true;
+      } catch (_e) {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch (_e) {
+        copied = false;
+      }
+      document.body.removeChild(ta);
+    }
+    showToast(copied ? (okMsg || `已复制：${val}`) : `复制失败，请手动复制：${val}`);
+  }
+
+  // ==================== 页面 2.7：搭配码辅助 ====================
+  function extractShareCodeLocal(rawText) {
+    const text = String(rawText || '').replace(/\uFF03/g, '#').trim();
+    if (!text) return '';
+    const urlMatches = text.match(/https?:\/\/[^\s<>"]+/g) || [];
+    for (const u of urlMatches) {
+      try {
+        const parsed = new URL(u);
+        const qc = (parsed.searchParams.get('code') || '').trim();
+        if (/^[A-Za-z0-9]{11}#$/.test(qc)) return qc;
+        if (/^[A-Za-z0-9]{11}$/.test(qc)) return `${qc}#`;
+      } catch (_e) {
+        // ignore invalid url
+      }
+    }
+    const m = text.match(/[A-Za-z0-9]{11}#/);
+    if (m) return m[0];
+    const compact = text.replace(/\s+/g, '');
+    if (/^[A-Za-z0-9]{11}$/.test(compact)) return `${compact}#`;
+    return '';
+  }
+
+  function syncSaveCodeButton() {
+    const btn = $('btn-save-code');
+    if (!btn) return;
+    const ch = state.codeHelper;
+    const inputCode = extractShareCodeLocal($('code-helper-input')?.value || '');
+    const ready = !!(
+      ch.analysis &&
+      ch.analysis.ok &&
+      !ch.loading &&
+      ch.currentCode &&
+      inputCode === ch.currentCode
+    );
+    btn.disabled = !ready;
+    if (!ready) {
+      btn.textContent = '保存到仓库';
+    } else if (ch.analysis.saved_in_warehouse) {
+      btn.textContent = '已存 · 更新';
+    } else {
+      btn.textContent = '保存到仓库';
+    }
+  }
+
+  function setCodeStatus(html, isError) {
+    const el = $('code-helper-status');
+    if (!el) return;
+    el.classList.toggle('is-error', !!isError);
+    el.classList.toggle('hidden', !html);
+    el.innerHTML = html || '';
+  }
+
+  function setCodeLoading(isLoading) {
+    const bar = $('code-loading-bar');
+    if (bar) bar.classList.toggle('hidden', !isLoading);
+    const btn = $('btn-parse-code');
+    if (btn) btn.disabled = !!isLoading;
+  }
+
+  function renderCodeHelperEmpty(msg) {
+    const body = $('code-result-body');
+    if (body) {
+      body.innerHTML = `
+        <div class="code-empty-hint">
+          <span class="title-star">✦</span>
+          <p>${escapeHtml(msg || '输入搭配码后点击解析')}</p>
+        </div>
+      `;
+    }
+    $('match-cnt-red').textContent = '0';
+    $('match-cnt-yellow').textContent = '0';
+    $('match-cnt-green').textContent = '0';
+  }
+
+  function syncCustomSaveButtons() {
+    const chCnt = Object.keys(state.codeHelper.adoptions || {}).length;
+    const btnMain = $('btn-custom-save-code');
+    if (btnMain) {
+      btnMain.classList.toggle('hidden', chCnt === 0 || !state.codeHelper.analysis);
+      btnMain.textContent = chCnt > 0 ? `自定义保存 (${chCnt})` : '自定义保存';
+    }
+    const whCnt = Object.keys(state.warehouse.viewAdoptions || {}).length;
+    const btnWh = $('btn-wh-custom-save');
+    if (btnWh) {
+      btnWh.classList.toggle('hidden', whCnt === 0 || !state.warehouse.viewAnalysis);
+      btnWh.textContent = whCnt > 0 ? `自定义保存 (${whCnt})` : '自定义保存';
+    }
+  }
+
+  function buildOutfitTileHtml(it, scope) {
+    const key = `${it.is_makeup ? 'm' : 'c'}_${it.id_str}`;
+    const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
+    const adoptions = scope === 'wh' ? (state.warehouse.viewAdoptions || {}) : (state.codeHelper.adoptions || {});
+    const adopted = adoptions[key];
+    const cls = ['outfit-tile', `status-${it.match_status || 'ok'}`];
+    if (canSub) cls.push('can-sub');
+    if (adopted) cls.push('is-adopted');
+    const stampCls = it.variant_type === 'glow_up' ? 'glow' : 'evo';
+    const stampHtml = it.variant_stamp
+      ? `<span class="tile-variant-stamp ${stampCls}">${escapeHtml(it.variant_stamp)}</span>`
+      : '';
+    const cornerDye = it.is_dyed
+      ? '<span class="tile-badge-dye" title="已染色">染</span>'
+      : '';
+    const cornerCustom = it.is_customized
+      ? '<span class="tile-badge-custom" title="含自定义调整">自</span>'
+      : '';
+    const cornerAdopted = adopted
+      ? `<span class="tile-badge-adopted" title="已采纳平替：${escapeHtml(adopted.sub_name || '')}">替</span>`
+      : '';
+    const imgInfo = resolveDisplayImg(it.is_makeup ? it.id_str : it.base_id, it.thumb_url, !!it.is_makeup);
+    const thumbHtml = imgInfo.src
+      ? `<img ${buildImgAttrs(imgInfo, 'tile-thumb')} loading="lazy" alt="">`
+      : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+
+    return `
+      <div class="${cls.join(' ')}"
+           data-item-key="${escapeHtml(key)}"
+           data-item-id="${escapeHtml(it.id_str)}"
+           data-base-id="${escapeHtml(it.base_id)}"
+           data-is-makeup="${it.is_makeup ? '1' : '0'}"
+           data-found="${it.found ? '1' : '0'}"
+           data-can-sub="${canSub ? '1' : '0'}"
+           data-hover-scope="${escapeHtml(scope || 'helper')}">
+        ${cornerDye}
+        ${cornerCustom}
+        ${cornerAdopted}
+        <div class="tile-thumb-wrap">
+          ${thumbHtml}
+          ${stampHtml}
+        </div>
+        <div class="tile-name">${escapeHtml(it.name)}</div>
+        <div class="tile-cat">${escapeHtml(it.category_short)}</div>
+      </div>
+    `;
+  }
+
+  function buildOutfitSectionsHtml(res, scope) {
+    const clothes = res.clothes_items || [];
+    const makeups = res.makeup_items || [];
+    const itemMap = {};
+    clothes.concat(makeups).forEach((it) => {
+      itemMap[`${it.is_makeup ? 'm' : 'c'}_${it.id_str}`] = it;
+    });
+
+    if (!clothes.length && !makeups.length) {
+      return { html: '', itemMap };
+    }
+
+    const blocks = [];
+    if (clothes.length) {
+      blocks.push(`
+        <div class="code-section-block">
+          <div class="code-section-title">
+            <span>服装部件</span>
+            <span class="mono">${clothes.length} 件</span>
+          </div>
+          <div class="code-tile-grid">
+            ${clothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}
+          </div>
+        </div>
+      `);
+    }
+    if (makeups.length) {
+      blocks.push(`
+        <div class="code-section-block">
+          <div class="code-section-title">
+            <span>妆容</span>
+            <span class="mono">${makeups.length} 件</span>
+          </div>
+          <div class="code-tile-grid">
+            ${makeups.map((it) => buildOutfitTileHtml(it, scope)).join('')}
+          </div>
+        </div>
+      `);
+    }
+    return { html: blocks.join(''), itemMap };
+  }
+
+  function renderCodeHelperResult(res) {
+    const { html, itemMap } = buildOutfitSectionsHtml(res, 'helper');
+    state.codeHelper.itemMap = itemMap;
+
+    const sum = res.summary || {};
+    $('match-cnt-red').textContent = String(sum.red_count || 0);
+    $('match-cnt-yellow').textContent = String(sum.yellow_count || 0);
+    $('match-cnt-green').textContent = String(sum.green_count || 0);
+
+    if (!html) {
+      renderCodeHelperEmpty('该搭配码中未包含可识别的穿戴部件。');
+      return;
+    }
+
+    $('code-result-body').innerHTML = html;
+    syncCustomSaveButtons();
+  }
+
+  function refreshOutfitGridByScope(scope) {
+    if (scope === 'wh') {
+      if (state.warehouse.viewAnalysis) {
+        const { html, itemMap } = buildOutfitSectionsHtml(state.warehouse.viewAnalysis, 'wh');
+        state.warehouse.viewItemMap = itemMap;
+        $('wh-view-body').innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
+      }
+    } else if (state.codeHelper.analysis) {
+      renderCodeHelperResult(state.codeHelper.analysis);
+    }
+    syncCustomSaveButtons();
+  }
+
+  async function parseOutfitCode(rawText, forceRefresh) {
+    const a = api();
+    if (!a || typeof a.parse_outfit_code !== 'function') {
+      setCodeStatus('解析接口未就绪，请重启程序后再试。', true);
+      return;
+    }
+    const code = extractShareCodeLocal(rawText);
+    if (!code) {
+      state.codeHelper.currentCode = '';
+      state.codeHelper.analysis = null;
+      state.codeHelper.itemMap = {};
+      setCodeLoading(false);
+      syncSaveCodeButton();
+      setCodeStatus('未识别到有效搭配码', true);
+      renderCodeHelperEmpty();
+      return;
+    }
+
+    const seq = ++state.codeHelper.seq;
+    state.codeHelper.loading = true;
+    state.codeHelper.currentCode = code;
+    state.codeHelper.adoptions = {};
+    hideOutfitHoverCard();
+    syncSaveCodeButton();
+    syncCustomSaveButtons();
+    setCodeStatus('', false);
+    setCodeLoading(true);
+
+    try {
+      const res = await a.parse_outfit_code(rawText, !!forceRefresh);
+      if (seq !== state.codeHelper.seq) return;
+      state.codeHelper.loading = false;
+      setCodeLoading(false);
+
+      if (!res || !res.ok) {
+        state.codeHelper.analysis = null;
+        state.codeHelper.currentCode = '';
+        state.codeHelper.itemMap = {};
+        syncSaveCodeButton();
+        setCodeStatus(escapeHtml((res && res.error) || '解析失败，请稍后重试。'), true);
+        renderCodeHelperEmpty('解析未成功');
+        return;
+      }
+
+      state.codeHelper.analysis = res;
+      state.codeHelper.currentCode = res.code;
+      const sum = res.summary || {};
+      const srcTxt = res.from_cache ? '本地缓存' : '官方云端';
+      const issueParts = [];
+      if (sum.red_count) issueParts.push(`未拥有 ${sum.red_count}`);
+      if (sum.yellow_count) issueParts.push(`缺染色 ${sum.yellow_count}`);
+      if (sum.green_count) issueParts.push(`缺形态 ${sum.green_count}`);
+      const matchSummaryTxt = issueParts.length ? issueParts.join(' · ') : '全套已齐';
+
+      setCodeStatus(
+        `<button class="code-chip-copy" type="button" data-copy-code="${escapeHtml(res.code)}" title="点击复制搭配码">${escapeHtml(res.code)}</button>` +
+        `<span>${srcTxt}</span>` +
+        `<span>·</span>` +
+        `<span class="mono">服装 ${sum.clothes_count || 0} · 妆容 ${sum.makeup_count || 0} · 染色 ${sum.dyed_count || 0} · 自定义 ${sum.customized_count || 0}</span>` +
+        `<span>·</span>` +
+        `<span>${escapeHtml(matchSummaryTxt)}</span>`,
+        false
+      );
+      renderCodeHelperResult(res);
+      syncSaveCodeButton();
+    } catch (err) {
+      if (seq !== state.codeHelper.seq) return;
+      state.codeHelper.loading = false;
+      setCodeLoading(false);
+      state.codeHelper.analysis = null;
+      state.codeHelper.currentCode = '';
+      syncSaveCodeButton();
+      setCodeStatus(`解析异常：${escapeHtml(err && err.message ? err.message : err)}`, true);
+    }
+  }
+
+  function renderHoverCardHtml(it, scope) {
+    const key = `${it.is_makeup ? 'm' : 'c'}_${it.id_str}`;
+    const adoptions = scope === 'wh' ? (state.warehouse.viewAdoptions || {}) : (state.codeHelper.adoptions || {});
+    const adopted = adoptions[key];
+    const imgInfo = resolveDisplayImg(it.is_makeup ? it.id_str : it.base_id, it.thumb_url, !!it.is_makeup);
+    const thumb = imgInfo.src
+      ? `<img ${buildImgAttrs(imgInfo, 'hover-thumb')} alt="">`
+      : `<div class="hover-thumb tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+    const metaParts = [];
+    if (it.rarity_str) metaParts.push(escapeHtml(it.rarity_str));
+    metaParts.push(escapeHtml(it.category_name));
+    if (it.variant_label && !it.is_makeup) metaParts.push(escapeHtml(it.variant_label));
+    if (it.suit_name) metaParts.push(`《${escapeHtml(it.suit_name)}》`);
+
+    const reasonsHtml = (it.missing_reasons && it.missing_reasons.length)
+      ? `<ul class="hover-reasons">${it.missing_reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul>`
+      : '';
+    const matchHtml = `
+      <div class="hover-match-box ${escapeHtml(it.match_status || 'ok')}">
+        <div class="hover-match-title">匹配结果：${escapeHtml(it.match_label || '已拥有')}</div>
+        ${reasonsHtml}
+      </div>
+    `;
+
+    let dyeHtml = '';
+    if (it.is_dyed) {
+      const palTxt = it.palette_count
+        ? `共 ${it.palette_count} 个色盘 · ${it.dye_area_count || 0} 处染色`
+        : '含染色/特效设置';
+      const groupsHtml = (it.dye_groups || []).map((g) => {
+        const tierBadge = g.tier_label
+          ? `<span class="hover-dye-tier ${g.unlocked === true ? 'is-ok' : (g.unlocked === false ? 'is-lock' : '')}">${escapeHtml(g.tier_label)}</span>`
+          : '';
+        const swatchesHtml = (g.swatches || []).map((sw) => {
+          const slotTxt = sw.slot !== null && sw.slot !== undefined ? `${sw.slot}号` : '自选';
+          const rolePrefix = sw.role ? `${sw.role} ` : '';
+          return `
+            <span class="hover-swatch-item">
+              <i class="hover-swatch-dot" style="background:${escapeHtml(sw.hex)};"></i>
+              <span>${escapeHtml(rolePrefix)}${escapeHtml(slotTxt)}（${escapeHtml(sw.area_text)}）</span>
+            </span>
+          `;
+        }).join('');
+        return `
+          <div class="hover-dye-group">
+            <div class="hover-dye-pal">
+              <span class="hover-dye-pal-name">${escapeHtml(g.palette_name)}</span>
+              ${tierBadge}
+            </div>
+            ${swatchesHtml ? `<div class="hover-swatch-row">${swatchesHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+      const notesHtml = (it.dye_notes || []).map((n) => `<div class="hover-note-line">• ${escapeHtml(n)}</div>`).join('');
+      dyeHtml = `
+        <div class="hover-sec">
+          <div class="hover-sec-head">
+            <span>染色与色盘</span>
+            <span class="hover-sec-sub">${escapeHtml(palTxt)}</span>
+          </div>
+          ${groupsHtml}
+          ${notesHtml}
+        </div>
+      `;
+    }
+
+    let customHtml = '';
+    if (it.is_customized && it.custom_summary) {
+      const cs = it.custom_summary;
+      const flags = [];
+      if (cs.pattern_variant !== null && cs.pattern_variant !== undefined) {
+        flags.push(`版型切换：形态 ${cs.pattern_variant}`);
+      }
+      if (cs.effect_hidden) {
+        flags.push('已隐藏服装自带特效');
+      }
+      const regionsHtml = (cs.regions || []).map((rg) => {
+        const clothMatchTxt = rg.cloth_match === null || rg.cloth_match === undefined
+          ? ''
+          : `<div class="hover-param-kv"><span>自动贴合</span><span>${rg.cloth_match ? '开启' : '关闭'}</span></div>`;
+        return `
+          <div class="hover-param-card">
+            <div class="hover-param-title">
+              <span>${escapeHtml(rg.label)}</span>
+              <span>${rg.hidden ? '已隐藏' : '显示'}</span>
+            </div>
+            <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
+            <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
+            <div class="hover-param-kv"><span>旋转</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
+            ${clothMatchTxt}
+          </div>
+        `;
+      }).join('');
+      customHtml = `
+        <div class="hover-sec">
+          <div class="hover-sec-head">
+            <span>自定义调整参数</span>
+            <span class="hover-sec-sub">${cs.regions && cs.regions.length ? `${cs.regions.length} 组微调` : '外观开关'}</span>
+          </div>
+          ${flags.map((f) => `<div class="hover-note-line">• ${escapeHtml(f)}</div>`).join('')}
+          ${regionsHtml ? `<div class="hover-param-grid">${regionsHtml}</div>` : ''}
+        </div>
+      `;
+    }
+
+    const tagPills = [];
+    if (it.style_zh) {
+      tagPills.push(`<span class="hover-tag-pill is-style">${escapeHtml(it.style_zh)}</span>`);
+    }
+    if (it.tags_zh && it.tags_zh.length) {
+      it.tags_zh.forEach((tg) => {
+        tagPills.push(`<span class="hover-tag-pill">${escapeHtml(tg)}</span>`);
+      });
+    }
+    const tagsRowHtml = tagPills.length
+      ? `<div class="hover-tags-row">${tagPills.join('')}</div>`
+      : '';
+
+    const baseInfoNote = !it.is_makeup && !it.is_dyed && !it.is_customized
+      ? '<div class="hover-note-line">原色</div>'
+      : '';
+
+    const adoptedHtml = adopted
+      ? `<div class="hover-adopted-box">已采纳平替：${escapeHtml(adopted.sub_name || '')}（${escapeHtml(adopted.sub_variant_label || '原色')}）</div>`
+      : '';
+
+    const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
+    const subCtaHtml = canSub
+      ? `<div class="hover-sub-cta"><span>${adopted ? '点击更换或取消已采纳平替' : (it.is_makeup ? '点击查看妆容平替推荐' : '点击查看衣柜平替推荐')}</span><span>→</span></div>`
+      : '';
+
+    return `
+      <div class="hover-head">
+        ${thumb}
+        <div class="hover-head-meta">
+          <div class="hover-title">${escapeHtml(it.name)}</div>
+          <div class="hover-sub">${metaParts.join(' · ')}</div>
+        </div>
+      </div>
+      ${tagsRowHtml}
+      ${adoptedHtml}
+      ${matchHtml}
+      ${dyeHtml}
+      ${customHtml}
+      ${baseInfoNote}
+      ${subCtaHtml}
+    `;
+  }
+
+  function showOutfitHoverCard(tileEl) {
+    const key = tileEl.dataset.itemKey;
+    const scope = tileEl.dataset.hoverScope || 'helper';
+    const itemMap = scope === 'wh' ? state.warehouse.viewItemMap : state.codeHelper.itemMap;
+    const it = itemMap[key];
+    if (!it) return;
+
+    state.codeHelper.hoveredTile = tileEl;
+
+    const card = $('outfit-hover-card');
+    card.innerHTML = renderHoverCardHtml(it, scope);
+    card.classList.remove('hidden');
+
+    const tileRect = tileEl.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = tileRect.right + 12;
+    if (left + cardRect.width > vw - 10) {
+      left = tileRect.left - cardRect.width - 12;
+    }
+    left = Math.max(10, Math.min(left, vw - cardRect.width - 10));
+
+    let top = tileRect.top - 6;
+    if (top + cardRect.height > vh - 10) {
+      top = vh - cardRect.height - 10;
+    }
+    top = Math.max(10, top);
+
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideOutfitHoverCard() {
+    const card = $('outfit-hover-card');
+    if (card) card.classList.add('hidden');
+    state.codeHelper.hoveredTile = null;
+  }
+
+  // ==================== 页面 2.8：仓库（搭配码 & 自定义搭配码） ====================
+  async function loadWarehouse() {
+    const a = api();
+    if (!a) return;
+    try {
+      const q = state.warehouse.search || '';
+      const [resCodes, resCustom] = await Promise.all([
+        a.list_warehouse_outfit_codes(q),
+        typeof a.list_custom_warehouse_outfit_codes === 'function'
+          ? a.list_custom_warehouse_outfit_codes(q)
+          : Promise.resolve({ ok: true, items: [], total: 0 }),
+      ]);
+      if (resCodes && resCodes.ok) {
+        state.warehouse.items = resCodes.items || [];
+        state.warehouse.total = Number(resCodes.total || 0);
+        $('wh-cnt-codes').textContent = String(state.warehouse.total);
+      }
+      if (resCustom && resCustom.ok) {
+        state.warehouse.customItems = resCustom.items || [];
+        state.warehouse.customTotal = Number(resCustom.total || 0);
+        const cEl = $('wh-cnt-custom');
+        if (cEl) cEl.textContent = String(state.warehouse.customTotal);
+      }
+      renderWarehouseList();
+    } catch (e) {
+      console.error('Load warehouse failed:', e);
+    }
+  }
+
+  function renderWarehouseList() {
+    const listEl = $('warehouse-code-list');
+    const emptyEl = $('warehouse-empty');
+    const isCustom = state.warehouse.tab === 'custom';
+    const items = isCustom ? (state.warehouse.customItems || []) : (state.warehouse.items || []);
+    const total = items.length;
+    const pageSize = state.warehouse.pageSize || 12;
+    const totalPages = total ? Math.max(1, Math.ceil(total / pageSize)) : 0;
+    state.warehouse.totalPages = Math.max(1, totalPages);
+    state.warehouse.page = totalPages ? Math.min(Math.max(0, state.warehouse.page), totalPages - 1) : 0;
+
+    const infoEl = $('wh-pager-info');
+    if (infoEl) {
+      infoEl.textContent = `第 ${total ? state.warehouse.page + 1 : 0} / ${totalPages} 页（共 ${total} 条）`;
+    }
+    const prevBtn = $('btn-wh-prev-page');
+    const nextBtn = $('btn-wh-next-page');
+    if (prevBtn) prevBtn.disabled = !total || state.warehouse.page <= 0;
+    if (nextBtn) nextBtn.disabled = !total || state.warehouse.page >= totalPages - 1;
+    updateJumpControls($('warehouse-page-jump'), $('btn-wh-page-jump'), total, totalPages);
+
+    if (!total) {
+      listEl.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      if (state.warehouse.search) {
+        $('wh-empty-text').textContent = isCustom
+          ? '没有符合搜索条件的自定义搭配码'
+          : '没有符合搜索条件的已保存搭配码';
+      } else {
+        $('wh-empty-text').textContent = isCustom
+          ? '暂无自定义搭配码（采纳平替后点击「自定义保存」即可收录）'
+          : '暂无已保存的搭配码';
+      }
+      return;
+    }
+
+    const start = state.warehouse.page * pageSize;
+    const pageItems = items.slice(start, start + pageSize);
+
+    emptyEl.classList.add('hidden');
+    listEl.innerHTML = pageItems.map((rec) => {
+      const previews = (rec.preview_items || []).slice(0, 7);
+      const extraCnt = Math.max(0, (rec.cloth_count || 0) + (rec.makeup_count || 0) - previews.length);
+      const previewHtml = previews.map((p) => {
+        const repCls = p.is_replaced ? ' is-replaced' : '';
+        return p.thumb_url
+          ? `<img class="wh-preview-thumb${repCls}" src="${p.thumb_url}" title="${escapeHtml(p.name)}" alt="">`
+          : `<div class="wh-preview-thumb tile-thumb-fallback${repCls}" title="${escapeHtml(p.name)}">?</div>`;
+      }).join('') + (extraCnt > 0 ? `<span class="wh-preview-more mono">+${extraCnt}</span>` : '');
+
+      const live = rec.live_summary;
+      let matchPills = '';
+      if (isCustom) {
+        matchPills = `<div class="wh-match-pills"><span class="wh-pill adopted">已替换 ${rec.replaced_count || 0} 件</span></div>`;
+      } else if (live) {
+        const pills = [];
+        if (live.red_count) pills.push(`<span class="wh-pill red">未拥有 ${live.red_count}</span>`);
+        if (live.yellow_count) pills.push(`<span class="wh-pill yellow">缺染色 ${live.yellow_count}</span>`);
+        if (live.green_count) pills.push(`<span class="wh-pill green">缺形态 ${live.green_count}</span>`);
+        if (!pills.length) pills.push('<span class="wh-pill ok">已齐</span>');
+        matchPills = `<div class="wh-match-pills">${pills.join('')}</div>`;
+      }
+
+      const timeStr = String(rec.updated_at || rec.created_at || '').replace('T', ' ').slice(0, 16);
+      const noteHtml = rec.note ? `<div class="wh-card-note">${escapeHtml(rec.note)}</div>` : '';
+      const recKey = isCustom ? rec.id : rec.code;
+
+      return `
+        <article class="atelier-card wh-code-card" data-wh-id="${escapeHtml(recKey)}" data-wh-code="${escapeHtml(rec.code)}" data-wh-kind="${isCustom ? 'custom' : 'codes'}">
+          <div class="wh-card-top">
+            <div style="min-width:0;flex:1;">
+              <div class="wh-card-title">${escapeHtml(rec.title || rec.code)}</div>
+              ${noteHtml}
+            </div>
+            <button class="code-chip-copy" type="button" data-wh-action="copy" title="点击复制原搭配码">${escapeHtml(rec.code)}</button>
+          </div>
+          <div class="wh-preview-strip">${previewHtml}</div>
+          <div class="wh-card-meta">
+            <span>服装 ${rec.cloth_count || 0} · 妆容 ${rec.makeup_count || 0} · 染 ${rec.dyed_count || 0} · 自 ${rec.customized_count || 0}</span>
+            ${matchPills}
+          </div>
+          <div class="wh-card-meta">
+            <span class="mono">保存于 ${escapeHtml(timeStr)}</span>
+          </div>
+          <div class="wh-card-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">查看</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-wh-action="edit">备注</button>
+            <button class="btn btn-danger-ghost btn-sm" type="button" data-wh-action="delete">删除</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  function openWarehouseEditModal(rec, kind) {
+    state.warehouse.editingKind = kind || 'codes';
+    state.warehouse.editingCode = kind === 'custom' ? rec.id : rec.code;
+    $('wh-edit-title').value = rec.title || '';
+    $('wh-edit-note').value = rec.note || '';
+    $('wh-edit-overlay').classList.remove('hidden');
+    $('wh-edit-title').focus();
+  }
+
+  function closeWarehouseEditModal() {
+    state.warehouse.editingCode = '';
+    state.warehouse.editingKind = 'codes';
+    $('wh-edit-overlay').classList.add('hidden');
+  }
+
+  async function openWarehouseViewModal(rec, isCustom) {
+    const overlay = $('wh-view-overlay');
+    const bodyEl = $('wh-view-body');
+    const loadingBar = $('wh-view-loading-bar');
+    if (!overlay || !bodyEl) return;
+
+    const seq = ++state.warehouse.viewSeq;
+    state.warehouse.viewCode = rec.code;
+    state.warehouse.viewCustomId = isCustom ? rec.id : '';
+    state.warehouse.viewAnalysis = null;
+    state.warehouse.viewItemMap = {};
+    state.warehouse.viewAdoptions = isCustom && rec.replacements ? Object.assign({}, rec.replacements) : {};
+    hideOutfitHoverCard();
+    syncCustomSaveButtons();
+
+    $('wh-view-title').textContent = rec.title || rec.code;
+    const codeBtn = $('wh-view-code-btn');
+    codeBtn.textContent = rec.code;
+    codeBtn.dataset.copyCode = rec.code;
+    $('wh-match-cnt-red').textContent = '0';
+    $('wh-match-cnt-yellow').textContent = '0';
+    $('wh-match-cnt-green').textContent = '0';
+    bodyEl.innerHTML = '';
+    if (loadingBar) loadingBar.classList.remove('hidden');
+    overlay.classList.remove('hidden');
+
+    const a = api();
+    if (!a || typeof a.parse_outfit_code !== 'function') {
+      if (loadingBar) loadingBar.classList.add('hidden');
+      bodyEl.innerHTML = '<div class="code-empty-hint"><p>解析接口未就绪，请重启程序后再试。</p></div>';
+      return;
+    }
+
+    try {
+      const res = await a.parse_outfit_code(rec.code, false);
+      if (seq !== state.warehouse.viewSeq) return;
+      if (loadingBar) loadingBar.classList.add('hidden');
+
+      if (!res || !res.ok) {
+        bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || '解析失败，请稍后重试。')}</p></div>`;
+        return;
+      }
+
+      state.warehouse.viewAnalysis = res;
+      const { html, itemMap } = buildOutfitSectionsHtml(res, 'wh');
+      state.warehouse.viewItemMap = itemMap;
+      const sum = res.summary || {};
+      $('wh-match-cnt-red').textContent = String(sum.red_count || 0);
+      $('wh-match-cnt-yellow').textContent = String(sum.yellow_count || 0);
+      $('wh-match-cnt-green').textContent = String(sum.green_count || 0);
+      bodyEl.innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
+      syncCustomSaveButtons();
+    } catch (err) {
+      if (seq !== state.warehouse.viewSeq) return;
+      if (loadingBar) loadingBar.classList.add('hidden');
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>解析异常：${escapeHtml(err && err.message ? err.message : err)}</p></div>`;
+    }
+  }
+
+  function closeWarehouseViewModal() {
+    state.warehouse.viewSeq++;
+    state.warehouse.viewCode = '';
+    state.warehouse.viewCustomId = '';
+    state.warehouse.viewAnalysis = null;
+    state.warehouse.viewItemMap = {};
+    state.warehouse.viewAdoptions = {};
+    hideOutfitHoverCard();
+    syncCustomSaveButtons();
+    const overlay = $('wh-view-overlay');
+    if (overlay) overlay.classList.add('hidden');
+    const loadingBar = $('wh-view-loading-bar');
+    if (loadingBar) loadingBar.classList.add('hidden');
+  }
+
+  // ==================== 智能平替推荐弹窗 & 程序设置 ====================
+  const DEFAULT_WEIGHTS = { shape: 42, struct: 26, color: 27, rarity: 5, style_tag: 0 };
+  const DEFAULT_MAKEUP_WEIGHTS = { color: 46, shape: 28, texture: 20, meta: 6 };
+
+  function applyAppSettings(cfg) {
+    const val = Math.max(1, Math.min(20, Number((cfg && cfg.substitute_count) || state.settings.substitute_count || 5)));
+    const mode = (cfg && (cfg.display_image_mode === 'onbody' || cfg.display_image_mode === 'icon'))
+      ? cfg.display_image_mode
+      : (state.settings.display_image_mode || 'icon');
+    const rawW = (cfg && cfg.match_weights) || state.settings.match_weights || DEFAULT_WEIGHTS;
+    const weights = {
+      shape: Math.max(0, Math.min(100, Number(rawW.shape ?? DEFAULT_WEIGHTS.shape))),
+      struct: Math.max(0, Math.min(100, Number(rawW.struct ?? DEFAULT_WEIGHTS.struct))),
+      color: Math.max(0, Math.min(100, Number(rawW.color ?? DEFAULT_WEIGHTS.color))),
+      rarity: Math.max(0, Math.min(100, Number(rawW.rarity ?? DEFAULT_WEIGHTS.rarity))),
+      style_tag: Math.max(0, Math.min(100, Number(rawW.style_tag ?? DEFAULT_WEIGHTS.style_tag))),
+    };
+
+    const mkVal = Math.max(1, Math.min(7, Number((cfg && cfg.makeup_substitute_count) || state.settings.makeup_substitute_count || 3)));
+    const mkMode = (cfg && (cfg.makeup_display_image_mode === 'onbody' || cfg.makeup_display_image_mode === 'icon'))
+      ? cfg.makeup_display_image_mode
+      : (state.settings.makeup_display_image_mode || 'onbody');
+    const rawMW = (cfg && cfg.makeup_match_weights) || state.settings.makeup_match_weights || DEFAULT_MAKEUP_WEIGHTS;
+    const mkWeights = {
+      color: Math.max(0, Math.min(100, Number(rawMW.color ?? DEFAULT_MAKEUP_WEIGHTS.color))),
+      shape: Math.max(0, Math.min(100, Number(rawMW.shape ?? DEFAULT_MAKEUP_WEIGHTS.shape))),
+      texture: Math.max(0, Math.min(100, Number(rawMW.texture ?? DEFAULT_MAKEUP_WEIGHTS.texture))),
+      meta: Math.max(0, Math.min(100, Number(rawMW.meta ?? DEFAULT_MAKEUP_WEIGHTS.meta))),
+    };
+
+    state.settings.substitute_count = val;
+    state.settings.display_image_mode = mode;
+    state.settings.match_weights = weights;
+    state.settings.makeup_substitute_count = mkVal;
+    state.settings.makeup_display_image_mode = mkMode;
+    state.settings.makeup_match_weights = mkWeights;
+    const autoUpd = (cfg && typeof cfg.auto_update_enabled === 'boolean')
+      ? cfg.auto_update_enabled
+      : (state.settings.auto_update_enabled !== false);
+    state.settings.auto_update_enabled = autoUpd;
+    const updToggle = $('toggle-auto-update');
+    if (updToggle) updToggle.checked = autoUpd;
+
+    const valEl = $('val-sub-count');
+    const slider = $('slider-sub-count');
+    const decBtn = $('btn-sub-count-dec');
+    const incBtn = $('btn-sub-count-inc');
+    if (valEl) valEl.textContent = String(val);
+    if (slider) slider.value = String(val);
+    if (decBtn) decBtn.disabled = val <= 1;
+    if (incBtn) incBtn.disabled = val >= 20;
+    document.querySelectorAll('.setting-slider-scale [data-tick]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.tick) === val);
+    });
+
+    const modeSlider = $('slider-display-mode');
+    if (modeSlider) modeSlider.value = mode === 'onbody' ? '1' : '0';
+    document.querySelectorAll('[data-display-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.displayMode === mode);
+    });
+
+    const wSum = weights.shape + weights.struct + weights.color + weights.rarity + weights.style_tag;
+    [
+      ['shape', 'slider-w-shape', 'val-w-shape'],
+      ['struct', 'slider-w-struct', 'val-w-struct'],
+      ['color', 'slider-w-color', 'val-w-color'],
+      ['rarity', 'slider-w-rarity', 'val-w-rarity'],
+      ['style_tag', 'slider-w-style-tag', 'val-w-style-tag'],
+    ].forEach(([k, sId, vId]) => {
+      const n = weights[k];
+      const pct = wSum > 0 ? Math.round((n / wSum) * 100) : 0;
+      const sEl = $(sId);
+      const vEl = $(vId);
+      if (sEl) sEl.value = String(n);
+      if (vEl) vEl.textContent = `${n}（${pct}%）`;
+    });
+
+    // 妆容设置同步
+    const mkValEl = $('val-mk-sub-count');
+    const mkSlider = $('slider-mk-sub-count');
+    const mkDec = $('btn-mk-sub-dec');
+    const mkInc = $('btn-mk-sub-inc');
+    if (mkValEl) mkValEl.textContent = String(mkVal);
+    if (mkSlider) mkSlider.value = String(mkVal);
+    if (mkDec) mkDec.disabled = mkVal <= 1;
+    if (mkInc) mkInc.disabled = mkVal >= 7;
+    document.querySelectorAll('[data-mk-tick]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.mkTick) === mkVal);
+    });
+
+    const mkModeSlider = $('slider-mk-display-mode');
+    if (mkModeSlider) mkModeSlider.value = mkMode === 'onbody' ? '1' : '0';
+    document.querySelectorAll('[data-mk-display-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mkDisplayMode === mkMode);
+    });
+
+    const mwSum = mkWeights.color + mkWeights.shape + mkWeights.texture + mkWeights.meta;
+    [
+      ['color', 'slider-mw-color', 'val-mw-color'],
+      ['shape', 'slider-mw-shape', 'val-mw-shape'],
+      ['texture', 'slider-mw-texture', 'val-mw-texture'],
+      ['meta', 'slider-mw-meta', 'val-mw-meta'],
+    ].forEach(([k, sId, vId]) => {
+      const n = mkWeights[k];
+      const pct = mwSum > 0 ? Math.round((n / mwSum) * 100) : 0;
+      const sEl = $(sId);
+      const vEl = $(vId);
+      if (sEl) sEl.value = String(n);
+      if (vEl) vEl.textContent = `${n}（${pct}%）`;
+    });
+  }
+
+  let _saveSettingsTimer = null;
+  function commitAppSettings(patch, immediate) {
+    const prevClothMode = state.settings.display_image_mode;
+    const prevMkMode = state.settings.makeup_display_image_mode;
+    const next = Object.assign({}, state.settings, patch || {});
+    if (patch && patch.match_weights) {
+      next.match_weights = Object.assign({}, state.settings.match_weights, patch.match_weights);
+    }
+    if (patch && patch.makeup_match_weights) {
+      next.makeup_match_weights = Object.assign({}, state.settings.makeup_match_weights, patch.makeup_match_weights);
+    }
+    applyAppSettings(next);
+    if (state.settings.display_image_mode !== prevClothMode || state.settings.makeup_display_image_mode !== prevMkMode) {
+      if (state.codeHelper.analysis) refreshOutfitGridByScope('helper');
+      if (state.warehouse.viewAnalysis) refreshOutfitGridByScope('wh');
+    }
+    clearTimeout(_saveSettingsTimer);
+    const run = async () => {
+      const a = api();
+      if (!a || typeof a.save_app_settings !== 'function') return;
+      try {
+        await a.save_app_settings({
+          substitute_count: state.settings.substitute_count,
+          display_image_mode: state.settings.display_image_mode,
+          match_weights: state.settings.match_weights,
+          makeup_substitute_count: state.settings.makeup_substitute_count,
+          makeup_display_image_mode: state.settings.makeup_display_image_mode,
+          makeup_match_weights: state.settings.makeup_match_weights,
+        });
+      } catch (e) {
+        console.error('Save settings failed:', e);
+      }
+    };
+    if (immediate) {
+      run();
+    } else {
+      _saveSettingsTimer = setTimeout(run, 160);
+    }
+  }
+
+  function commitSubstituteCount(nextVal, immediate) {
+    const val = Math.max(1, Math.min(20, Number(nextVal) || 5));
+    commitAppSettings({ substitute_count: val }, immediate);
+  }
+
+  function renderSubTargetBar(it) {
+    const bar = $('sub-target-bar');
+    if (!bar) return;
+    const isMk = !!it.is_makeup;
+    const statusCls = it.match_status === 'yellow' ? 'yellow' : 'red';
+    const useOnbody = isMk
+      ? (state.settings.makeup_display_image_mode !== 'icon')
+      : (state.settings.display_image_mode === 'onbody');
+    const onbodyUrl = it.onbody_url || (isMk ? `/images/makeup_details/${it.id_str}.webp` : (it.base_id ? `/images/details/${it.base_id}.webp` : ''));
+    const fallbackThumb = it.thumb_url || '';
+
+    let visualHtml = '';
+    if (useOnbody && onbodyUrl) {
+      const mainImg = `<img class="onbody-img" src="${escapeHtml(onbodyUrl)}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.style.objectFit='contain';this.dataset.fb='';}" data-fb="${escapeHtml(fallbackThumb)}" alt="">`;
+      const insetIcon = !isMk && fallbackThumb ? `<img class="sub-inset-icon" src="${escapeHtml(fallbackThumb)}" alt="">` : '';
+      visualHtml = `<div class="sub-target-onbody status-${statusCls}">${mainImg}${insetIcon}</div>`;
+    } else {
+      const thumbImg = fallbackThumb
+        ? `<img src="${escapeHtml(fallbackThumb)}" alt="">`
+        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+      visualHtml = `<div class="sub-target-thumb-wrap status-${statusCls}">${thumbImg}</div>`;
+    }
+    const metaParts = [];
+    if (it.rarity_str) metaParts.push(escapeHtml(it.rarity_str));
+    metaParts.push(escapeHtml(it.category_name || ''));
+    if (it.variant_label) metaParts.push(escapeHtml(it.variant_label));
+    if (it.suit_name) metaParts.push(`《${escapeHtml(it.suit_name)}》`);
+
+    const tagPills = [];
+    if (it.style_zh) tagPills.push(`<span class="hover-tag-pill is-style">${escapeHtml(it.style_zh)}</span>`);
+    (it.tags_zh || []).forEach((tg) => {
+      tagPills.push(`<span class="hover-tag-pill">${escapeHtml(tg)}</span>`);
+    });
+
+    const targetDots = [];
+    if (it.is_dyed && it.dye_groups) {
+      const seen = new Set();
+      it.dye_groups.forEach((g) => {
+        (g.swatches || []).forEach((sw) => {
+          if (sw.hex && !seen.has(sw.hex) && targetDots.length < 6) {
+            seen.add(sw.hex);
+            targetDots.push(`<i class="hover-swatch-dot" style="background:${escapeHtml(sw.hex)};" title="${escapeHtml(g.palette_name || '')}"></i>`);
+          }
+        });
+      });
+    }
+    const swatchesHtml = targetDots.length
+      ? `<div class="sub-target-swatches"><span>目标染色</span>${targetDots.join('')}</div>`
+      : '';
+
+    bar.innerHTML = `
+      ${visualHtml}
+      <div class="sub-target-info">
+        <div class="sub-target-top">
+          <span class="sub-target-name">${escapeHtml(it.name || '')}</span>
+          <span class="sub-status-pill ${statusCls}">${escapeHtml(it.match_label || (statusCls === 'yellow' ? '缺染色' : '未拥有'))}</span>
+        </div>
+        <div class="sub-target-meta">${metaParts.filter(Boolean).join(' · ')}</div>
+        ${tagPills.length ? `<div class="hover-tags-row" style="margin-top:1px;">${tagPills.join('')}</div>` : ''}
+        ${swatchesHtml}
+      </div>
+      <button class="btn btn-secondary btn-sm" type="button" data-sub-open-detail="${escapeHtml(it.base_id || it.id_str || '')}" data-sub-is-makeup="${isMk ? '1' : '0'}">图鉴详情</button>
+    `;
+  }
+
+  function renderSubstituteResults(res) {
+    const bodyEl = $('sub-body');
+    const poolMeta = $('sub-pool-meta');
+    if (!bodyEl) return;
+
+    if (!res || !res.ok) {
+      if (poolMeta) poolMeta.textContent = '';
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || '暂无法获取平替推荐')}</p></div>`;
+      return;
+    }
+
+    const isMk = !!(res.is_makeup || (state.subModal.targetItem && state.subModal.targetItem.is_makeup));
+    const rawItems = res.items || [];
+    const totalCand = Number(res.total_candidates || 0);
+    if (poolMeta) {
+      poolMeta.textContent = totalCand > 0
+        ? `${isMk ? '妆容室同部位' : '衣柜同部位'} ${totalCand} 件 · 推荐前 ${rawItems.length} 件`
+        : (isMk ? '妆容室暂无同部位备选' : '衣柜暂无同部位备选');
+    }
+
+    const scope = state.subModal.scope || 'helper';
+    const adoptions = scope === 'wh' ? (state.warehouse.viewAdoptions || {}) : (state.codeHelper.adoptions || {});
+    const adoptedRec = adoptions[state.subModal.targetKey] || null;
+    const adoptedBaseId = adoptedRec ? adoptedRec.sub_base_id : '';
+
+    let items = rawItems.slice();
+    if (adoptedBaseId) {
+      const idx = items.findIndex((x) => x.base_id === adoptedBaseId);
+      if (idx > 0) {
+        const [picked] = items.splice(idx, 1);
+        items.unshift(picked);
+      } else if (idx === -1 && adoptedRec) {
+        items.unshift({
+          rank: 0,
+          id_str: adoptedRec.sub_id,
+          base_id: adoptedRec.sub_base_id,
+          name: adoptedRec.sub_name,
+          variant_type: 'base',
+          variant_label: adoptedRec.sub_variant_label || '原色',
+          variant_stamp: adoptedRec.sub_variant_stamp || '',
+          rarity_str: '',
+          style_zh: '',
+          tags_zh: [],
+          thumb_url: adoptedRec.sub_thumb_url || '',
+          onbody_url: adoptedRec.sub_onbody_url || (adoptedRec.sub_base_id ? `/images/details/${adoptedRec.sub_base_id}.webp` : ''),
+          match_pct: adoptedRec.match_pct || 0,
+          dye_advice_text: adoptedRec.sub_dye_advice_text || '',
+          reasons: [],
+        });
+      }
+    }
+
+    const blocks = [];
+    if (res.self_dye_hint) {
+      blocks.push(`<div class="sub-self-fallback">${escapeHtml(res.self_dye_hint)}</div>`);
+    }
+
+    if (!items.length) {
+      blocks.push(`
+        <div class="code-empty-hint">
+          <span class="title-star">✦</span>
+          <p>${escapeHtml(res.message || '衣柜中暂无可替代的同部位部件')}</p>
+        </div>
+      `);
+      bodyEl.innerHTML = blocks.join('');
+      return;
+    }
+
+    const useOnbody = isMk
+      ? (state.settings.makeup_display_image_mode !== 'icon')
+      : (state.settings.display_image_mode === 'onbody');
+    const cardsHtml = items.map((sub, listIdx) => {
+      const isAdopted = !!(adoptedBaseId && sub.base_id === adoptedBaseId);
+      const rankCls = isAdopted || sub.rank === 1 ? 'sub-rank top1' : 'sub-rank';
+      const scoreCls = sub.match_pct >= 84 ? 'sub-score-badge high' : (sub.match_pct >= 74 ? 'sub-score-badge mid' : 'sub-score-badge');
+      const stampCls = sub.variant_type === 'glow_up' ? 'glow' : 'evo';
+      const stampHtml = sub.variant_stamp
+        ? `<span class="tile-variant-stamp ${stampCls}">${escapeHtml(sub.variant_stamp)}</span>`
+        : '';
+      const obUrl = sub.onbody_url || (isMk ? `/images/makeup_details/${sub.id_str}.webp` : (sub.base_id ? `/images/details/${sub.base_id}.webp` : ''));
+      const fbUrl = sub.thumb_url || '';
+
+      let thumbBoxHtml = '';
+      if (useOnbody && obUrl) {
+        const mainImg = `<img class="onbody-img" src="${escapeHtml(obUrl)}" loading="lazy" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.style.objectFit='contain';this.dataset.fb='';}" data-fb="${escapeHtml(fbUrl)}" alt="">`;
+        const insetIcon = !isMk && fbUrl ? `<img class="sub-inset-icon" src="${escapeHtml(fbUrl)}" loading="lazy" alt="">` : '';
+        thumbBoxHtml = `<div class="sub-onbody-wrap">${mainImg}${insetIcon}${stampHtml}</div>`;
+      } else {
+        const iconImg = fbUrl ? `<img src="${escapeHtml(fbUrl)}" loading="lazy" alt="">` : '<div class="tile-thumb-fallback">?</div>';
+        thumbBoxHtml = `<div class="sub-thumb-wrap">${iconImg}${stampHtml}</div>`;
+      }
+
+      const metaItems = [];
+      if (sub.rarity_str) metaItems.push(escapeHtml(sub.rarity_str));
+      if (sub.style_zh) metaItems.push(`<span class="hover-tag-pill is-style">${escapeHtml(sub.style_zh)}</span>`);
+      (sub.tags_zh || []).slice(0, 4).forEach((tg) => {
+        metaItems.push(`<span class="hover-tag-pill">${escapeHtml(tg)}</span>`);
+      });
+
+      const dyeBoxHtml = sub.dye_advice_text
+        ? `<div class="sub-dye-text">${escapeHtml(sub.dye_advice_text)}</div>`
+        : '';
+
+      const reasonsHtml = (sub.reasons || []).map((r) => `<span class="sub-reason-chip">${escapeHtml(r)}</span>`).join('');
+      const adoptedTagHtml = isAdopted ? '<span class="sub-adopted-tag">已采纳</span>' : '';
+
+      return `
+        <div class="sub-card${isAdopted ? ' is-adopted' : ''}" data-sub-base-id="${escapeHtml(sub.base_id)}" data-sub-is-makeup="${isMk ? '1' : '0'}" data-sub-idx="${listIdx}">
+          <div class="${rankCls}">${isAdopted ? '★' : `#${sub.rank || listIdx + 1}`}</div>
+          ${thumbBoxHtml}
+          <div class="sub-info">
+            <div class="sub-name-row">
+              <span class="sub-name">${escapeHtml(sub.name)}</span>
+              <span class="sub-form-pill">可用 · ${escapeHtml(sub.variant_label)}</span>
+              ${adoptedTagHtml}
+            </div>
+            <div class="sub-meta-line">${metaItems.join(' ')}</div>
+            ${dyeBoxHtml}
+            ${reasonsHtml ? `<div class="sub-reasons-row">${reasonsHtml}</div>` : ''}
+          </div>
+          <div class="sub-score-col">
+            ${sub.match_pct ? `<span class="${scoreCls}">${sub.match_pct}%</span>` : ''}
+            <button class="sub-adopt-btn${isAdopted ? ' is-adopted' : ''}" type="button" data-sub-adopt="${escapeHtml(sub.base_id)}">${isAdopted ? '已采纳' : '采纳'}</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    blocks.push(`<div class="sub-list">${cardsHtml}</div>`);
+    bodyEl.innerHTML = blocks.join('');
+    state.subModal.renderedItems = items;
+  }
+
+  async function openSubstituteModal(targetItem, scope) {
+    const overlay = $('sub-overlay');
+    const bodyEl = $('sub-body');
+    const loadingBar = $('sub-loading-bar');
+    const poolMeta = $('sub-pool-meta');
+    if (!overlay || !bodyEl) return;
+
+    const seq = ++state.subModal.seq;
+    state.subModal.scope = scope || 'helper';
+    state.subModal.targetKey = `${targetItem.is_makeup ? 'm' : 'c'}_${targetItem.id_str}`;
+    state.subModal.targetItem = targetItem;
+    state.subModal.lastRes = null;
+    state.subModal.renderedItems = [];
+    hideOutfitHoverCard();
+
+    const isMk = !!targetItem.is_makeup;
+    const titleEl = $('sub-modal-title');
+    if (titleEl) titleEl.textContent = isMk ? '妆容平替推荐' : '衣柜平替推荐';
+    if (poolMeta) poolMeta.textContent = '';
+    renderSubTargetBar(targetItem);
+    bodyEl.innerHTML = '';
+    if (loadingBar) loadingBar.classList.remove('hidden');
+    overlay.classList.remove('hidden');
+
+    const a = api();
+    if (!a || typeof a.recommend_substitutes !== 'function') {
+      if (loadingBar) loadingBar.classList.add('hidden');
+      bodyEl.innerHTML = '<div class="code-empty-hint"><p>平替接口未就绪，请重启程序后再试。</p></div>';
+      return;
+    }
+
+    try {
+      const reqCount = isMk ? state.settings.makeup_substitute_count : state.settings.substitute_count;
+      const res = await a.recommend_substitutes(targetItem, reqCount);
+      if (seq !== state.subModal.seq) return;
+      if (loadingBar) loadingBar.classList.add('hidden');
+      state.subModal.lastRes = res;
+      renderSubstituteResults(res);
+    } catch (err) {
+      if (seq !== state.subModal.seq) return;
+      if (loadingBar) loadingBar.classList.add('hidden');
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>平替计算异常：${escapeHtml(err && err.message ? err.message : err)}</p></div>`;
+    }
+  }
+
+  function closeSubstituteModal() {
+    state.subModal.seq++;
+    state.subModal.targetItem = null;
+    state.subModal.lastRes = null;
+    state.subModal.renderedItems = [];
+    const overlay = $('sub-overlay');
+    if (overlay) overlay.classList.add('hidden');
+    const loadingBar = $('sub-loading-bar');
+    if (loadingBar) loadingBar.classList.add('hidden');
+  }
+
+  async function saveCustomOutfitFromScope(scope) {
+    const a = api();
+    if (!a || typeof a.save_custom_warehouse_outfit_code !== 'function') {
+      showToast('自定义保存接口未就绪，请重启程序');
+      return;
+    }
+    const isWh = scope === 'wh';
+    const analysis = isWh ? state.warehouse.viewAnalysis : state.codeHelper.analysis;
+    const code = isWh ? state.warehouse.viewCode : state.codeHelper.currentCode;
+    const adoptions = isWh ? state.warehouse.viewAdoptions : state.codeHelper.adoptions;
+    const customId = isWh ? (state.warehouse.viewCustomId || '') : '';
+    const repCnt = Object.keys(adoptions || {}).length;
+    if (!analysis || !code || repCnt === 0) return;
+
+    const res = await a.save_custom_warehouse_outfit_code({
+      code,
+      analysis,
+      replacements: adoptions,
+      custom_id: customId,
+    });
+    if (res && res.ok) {
+      if (isWh && res.item && res.item.id) {
+        state.warehouse.viewCustomId = res.item.id;
+      }
+      showToast(res.updated ? `已更新自定义搭配码（替换 ${repCnt} 件）` : `已保存到仓库 · 自定义搭配码（替换 ${repCnt} 件）`);
+      loadWarehouse();
+    } else {
+      showToast((res && res.error) || '自定义保存失败');
+    }
+  }
+
+  // ==================== Python 推送事件入口 ====================
+  window.__nikki_on_progress = (pct, text, busy) => renderProgress(pct, text, busy);
+  window.__nikki_on_makeup_progress = (pct, text, busy) => renderMakeupProgress(pct, text, busy);
+  window.__nikki_on_stats = (s) => renderStats(s);
+  window.__nikki_on_toast = (msg) => showToast(msg);
+  window.__nikki_on_nav = (nav) => switchNav(nav);
+  window.__nikki_on_ball_state = (visible) => {
+    $('ball-status-dot').classList.toggle('on', !!visible);
+    $('ball-toggle-text').textContent = visible ? '隐藏悬浮星' : '显示悬浮星';
+  };
+  window.__nikki_reload_gallery = (source) => {
+    if (source) {
+      state.source = source;
+      document.querySelectorAll('#page-wardrobe .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.source === source);
+      });
+    }
+    state.page = 0;
+    loadGallery(true);
+  };
+  window.__nikki_reload_makeup = (source) => {
+    if (source) {
+      state.mkSource = source;
+      document.querySelectorAll('#page-makeup .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mkSource === source);
+      });
+    }
+    state.mkPage = 0;
+    loadMakeupGallery(true);
+  };
+
+  // ==================== 事件绑定 ====================
+  function bindEvents() {
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => switchNav(btn.dataset.nav));
+    });
+
+    $('btn-toggle-ball').addEventListener('click', async () => {
+      const a = api();
+      if (!a) return;
+      const visible = await a.toggle_ball();
+      window.__nikki_on_ball_state(visible);
+    });
+
+    let confirmResolve = null;
+    function openConfirmModal(title, htmlBody, okText) {
+      $('confirm-title').textContent = title;
+      $('confirm-body').innerHTML = htmlBody;
+      $('btn-confirm-ok').textContent = okText || '确定';
+      $('confirm-overlay').classList.remove('hidden');
+      return new Promise((resolve) => {
+        confirmResolve = resolve;
+      });
+    }
+    function closeConfirmModal(val) {
+      $('confirm-overlay').classList.add('hidden');
+      if (confirmResolve) {
+        const fn = confirmResolve;
+        confirmResolve = null;
+        fn(val);
+      }
+    }
+    $('btn-confirm-cancel').addEventListener('click', () => closeConfirmModal(false));
+    $('btn-confirm-ok').addEventListener('click', () => closeConfirmModal(true));
+    $('confirm-overlay').addEventListener('click', (e) => {
+      if (e.target === $('confirm-overlay')) closeConfirmModal(false);
+    });
+
+    $('btn-open-captures').addEventListener('click', () => api()?.open_captures_dir());
+    $('btn-cleanup-captures').addEventListener('click', async () => {
+      const a = api();
+      if (!a) return;
+      const preview = await a.preview_cleanup_old_captures();
+      if (!preview || !preview.can_clean) {
+        if (preview && preview.message) showToast(preview.message);
+        return;
+      }
+      const ok = await openConfirmModal(
+        '确认清理旧录入数据',
+        `将保留最新一次录入：<br><span class="confirm-highlight">${escapeHtml(preview.latest)}</span><br>并永久删除其余 <b>${preview.old_count}</b> 份历史录入目录，确定继续吗？`,
+        '确认清理'
+      );
+      if (!ok) return;
+      const res = await a.execute_cleanup_old_captures();
+      if (res && res.message) showToast(res.message);
+      loadStats();
+    });
+    $('btn-open-library').addEventListener('click', () => {
+      state.source = 'all';
+      state.page = 0;
+      document.querySelectorAll('#page-wardrobe .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.source === 'all');
+      });
+      switchNav('wardrobe');
+    });
+    $('btn-start-match').addEventListener('click', () => api()?.start_match());
+
+    // 独立妆容录入/匹配 4 键操作
+    $('btn-open-mk-captures').addEventListener('click', () => api()?.open_makeup_captures_dir());
+    $('btn-cleanup-mk-captures').addEventListener('click', async () => {
+      const a = api();
+      if (!a) return;
+      const preview = await a.preview_cleanup_old_makeup_captures();
+      if (!preview || !preview.can_clean) {
+        if (preview && preview.message) showToast(preview.message);
+        return;
+      }
+      const ok = await openConfirmModal(
+        '确认清理旧妆容录入',
+        `将保留最新一次妆容录入：<br><span class="confirm-highlight">${escapeHtml(preview.latest)}</span><br>并永久删除其余 <b>${preview.old_count}</b> 份历史妆容录入目录，确定继续吗？`,
+        '确认清理'
+      );
+      if (!ok) return;
+      const res = await a.execute_cleanup_old_makeup_captures();
+      if (res && res.message) showToast(res.message);
+      loadStats();
+    });
+    $('btn-open-mk-library').addEventListener('click', () => {
+      state.mkSource = 'all';
+      state.mkPage = 0;
+      document.querySelectorAll('#page-makeup .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mkSource === 'all');
+      });
+      switchNav('makeup');
+    });
+    $('btn-start-mk-match').addEventListener('click', () => api()?.start_makeup_match());
+
+    // 妆容室筛选与分页
+    document.querySelectorAll('#page-makeup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.mkSource = btn.dataset.mkSource;
+        state.mkPage = 0;
+        document.querySelectorAll('#page-makeup .seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.mkSource === state.mkSource);
+        });
+        loadMakeupGallery(false);
+      });
+    });
+    $('mk-filter-cat').addEventListener('change', (e) => {
+      state.mkCat = e.target.value;
+      state.mkPage = 0;
+      loadMakeupGallery(false);
+    });
+    $('btn-open-makeup-filter').addEventListener('click', () => openFilterModal('makeup'));
+    let mkSearchTimer = null;
+    $('mk-filter-search').addEventListener('input', (e) => {
+      state.mkSearch = e.target.value.trim();
+      state.mkPage = 0;
+      clearTimeout(mkSearchTimer);
+      mkSearchTimer = setTimeout(() => loadMakeupGallery(false), 160);
+    });
+    $('btn-reset-mk-filter').addEventListener('click', () => {
+      state.mkCat = '全部';
+      state.mkRarities = [];
+      state.mkStyles = [];
+      state.mkSearch = '';
+      state.mkPage = 0;
+      $('mk-filter-cat').value = '全部';
+      $('mk-filter-search').value = '';
+      renderActiveFilterBar('makeup');
+      loadMakeupGallery(false);
+    });
+    $('btn-refresh-makeup').addEventListener('click', () => loadMakeupGallery(true));
+    $('btn-mk-prev-page').addEventListener('click', () => {
+      if (state.mkPage > 0) {
+        state.mkPage--;
+        $('makeup-grid-wrap').scrollTop = 0;
+        loadMakeupGallery(false);
+      }
+    });
+    $('btn-mk-next-page').addEventListener('click', () => {
+      if (state.mkPage < state.mkTotalPages - 1) {
+        state.mkPage++;
+        $('makeup-grid-wrap').scrollTop = 0;
+        loadMakeupGallery(false);
+      }
+    });
+    const mkPageSizeSel = $('makeup-page-size');
+    if (mkPageSizeSel) {
+      mkPageSizeSel.value = String(state.mkPageSize);
+      mkPageSizeSel.addEventListener('change', () => {
+        const nextSize = Number(mkPageSizeSel.value);
+        if (!MAKEUP_PAGE_SIZE_OPTIONS.includes(nextSize)) return;
+        state.mkPageSize = nextSize;
+        writeStoredPageSize('nikki_ps_makeup', nextSize);
+        state.mkPage = 0;
+        $('makeup-grid-wrap').scrollTop = 0;
+        loadMakeupGallery(false);
+      });
+    }
+    const doMkJump = () => {
+      const target = parseJumpPage($('makeup-page-jump'), state.mkTotalPages);
+      if (target === null || target === state.mkPage) return;
+      state.mkPage = target;
+      $('makeup-grid-wrap').scrollTop = 0;
+      loadMakeupGallery(false);
+    };
+    if ($('btn-mk-page-jump')) $('btn-mk-page-jump').addEventListener('click', doMkJump);
+    if ($('makeup-page-jump')) {
+      $('makeup-page-jump').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doMkJump();
+      });
+    }
+    $('makeup-grid').addEventListener('click', (e) => {
+      const card = e.target.closest('.cloth-card');
+      if (!card) return;
+      if (card.dataset.mkUnmatchedId) {
+        openMakeupUnmatchedDetail(card.dataset.mkUnmatchedId);
+      } else if (card.dataset.makeupId) {
+        openMakeupDetail(card.dataset.makeupId);
+      }
+    });
+
+    // 衣柜筛选
+    document.querySelectorAll('#page-wardrobe .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSrc = btn.dataset.source;
+        if (nextSrc === 'unmatched' && state.source !== 'unmatched') {
+          state.cat = '全部';
+          state.rarities = [];
+          state.tags = [];
+          state.tagMode = 'any';
+          state.search = '';
+          $('filter-cat').value = '全部';
+          $('filter-search').value = '';
+          renderActiveFilterBar('wardrobe');
+        }
+        state.source = nextSrc;
+        state.page = 0;
+        document.querySelectorAll('#page-wardrobe .seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.source === nextSrc);
+        });
+        loadGallery(false);
+      });
+    });
+
+    $('filter-cat').addEventListener('change', (e) => {
+      state.cat = e.target.value;
+      state.page = 0;
+      loadGallery(false);
+    });
+    $('btn-open-wardrobe-filter').addEventListener('click', () => openFilterModal('wardrobe'));
+
+    // 点击已选筛选快捷标签直接单项移除
+    ['wardrobe-active-chips', 'makeup-active-chips'].forEach((boxId) => {
+      $(boxId).addEventListener('click', (e) => {
+        const chip = e.target.closest('.active-chip');
+        if (!chip) return;
+        const sc = chip.dataset.rmScope;
+        const sec = chip.dataset.rmSec;
+        const val = chip.dataset.rmVal;
+        if (sc === 'makeup') {
+          if (sec === '1') state.mkRarities = state.mkRarities.filter((x) => x !== val);
+          else state.mkStyles = state.mkStyles.filter((x) => x !== val);
+          state.mkPage = 0;
+          renderActiveFilterBar('makeup');
+          loadMakeupGallery(false);
+        } else {
+          if (sec === '1') state.rarities = state.rarities.filter((x) => x !== val);
+          else state.tags = state.tags.filter((x) => x !== val);
+          state.page = 0;
+          renderActiveFilterBar('wardrobe');
+          loadGallery(false);
+        }
+      });
+    });
+
+    // 合并多选筛选弹窗交互
+    const toggleModalChip = (e) => {
+      const chip = e.target.closest('.filter-chip');
+      if (!chip) return;
+      const sec = chip.dataset.chipSec;
+      const val = chip.dataset.chipVal;
+      const arr = sec === '1' ? state.filterModal.draftSec1 : state.filterModal.draftSec2;
+      const idx = arr.indexOf(val);
+      if (idx >= 0) arr.splice(idx, 1);
+      else arr.push(val);
+      renderFilterModalBody();
+    };
+    $('filter-sec1-grid').addEventListener('click', toggleModalChip);
+    $('filter-sec2-grid').addEventListener('click', toggleModalChip);
+    $('btn-clear-sec1').addEventListener('click', () => {
+      state.filterModal.draftSec1 = [];
+      renderFilterModalBody();
+    });
+    $('btn-clear-sec2').addEventListener('click', () => {
+      state.filterModal.draftSec2 = [];
+      renderFilterModalBody();
+    });
+    $('filter-tag-mode-wrap').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mini-mode-btn');
+      if (!btn) return;
+      state.filterModal.draftTagMode = btn.dataset.tagMode;
+      renderFilterModalBody();
+    });
+    $('btn-modal-reset-filter').addEventListener('click', () => {
+      state.filterModal.draftSec1 = [];
+      state.filterModal.draftSec2 = [];
+      state.filterModal.draftTagMode = 'any';
+      renderFilterModalBody();
+    });
+    $('btn-modal-cancel-filter').addEventListener('click', closeFilterModal);
+    $('btn-close-filter-modal').addEventListener('click', closeFilterModal);
+    $('filter-overlay').addEventListener('click', (e) => {
+      if (e.target === $('filter-overlay')) closeFilterModal();
+    });
+    $('btn-modal-apply-filter').addEventListener('click', () => {
+      const fm = state.filterModal;
+      if (fm.scope === 'makeup') {
+        state.mkRarities = fm.draftSec1.slice();
+        state.mkStyles = fm.draftSec2.slice();
+        state.mkPage = 0;
+        renderActiveFilterBar('makeup');
+        closeFilterModal();
+        loadMakeupGallery(false);
+      } else {
+        state.rarities = fm.draftSec1.slice();
+        state.tags = fm.draftSec2.slice();
+        state.tagMode = fm.draftTagMode || 'any';
+        state.page = 0;
+        renderActiveFilterBar('wardrobe');
+        closeFilterModal();
+        loadGallery(false);
+      }
+    });
+
+    let searchTimer = null;
+    $('filter-search').addEventListener('input', (e) => {
+      state.search = e.target.value.trim();
+      state.page = 0;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadGallery(false), 160);
+    });
+
+    $('btn-reset-filter').addEventListener('click', () => {
+      state.cat = '全部';
+      state.rarities = [];
+      state.tags = [];
+      state.tagMode = 'any';
+      state.search = '';
+      state.page = 0;
+      $('filter-cat').value = '全部';
+      $('filter-search').value = '';
+      renderActiveFilterBar('wardrobe');
+      loadGallery(false);
+    });
+    $('btn-refresh-gallery').addEventListener('click', () => loadGallery(true));
+    $('btn-prev-page').addEventListener('click', () => {
+      if (state.page > 0) {
+        state.page--;
+        $('wardrobe-grid-wrap').scrollTop = 0;
+        loadGallery(false);
+      }
+    });
+    $('btn-next-page').addEventListener('click', () => {
+      if (state.page < state.totalPages - 1) {
+        state.page++;
+        $('wardrobe-grid-wrap').scrollTop = 0;
+        loadGallery(false);
+      }
+    });
+    const wardrobePageSizeSel = $('wardrobe-page-size');
+    if (wardrobePageSizeSel) {
+      wardrobePageSizeSel.value = String(state.pageSize);
+      wardrobePageSizeSel.addEventListener('change', () => {
+        const nextSize = Number(wardrobePageSizeSel.value);
+        if (!WARDROBE_PAGE_SIZE_OPTIONS.includes(nextSize)) return;
+        state.pageSize = nextSize;
+        writeStoredPageSize('nikki_ps_wardrobe', nextSize);
+        state.page = 0;
+        $('wardrobe-grid-wrap').scrollTop = 0;
+        loadGallery(false);
+      });
+    }
+    const doWardrobeJump = () => {
+      const target = parseJumpPage($('wardrobe-page-jump'), state.totalPages);
+      if (target === null || target === state.page) return;
+      state.page = target;
+      $('wardrobe-grid-wrap').scrollTop = 0;
+      loadGallery(false);
+    };
+    if ($('btn-wardrobe-page-jump')) $('btn-wardrobe-page-jump').addEventListener('click', doWardrobeJump);
+    if ($('wardrobe-page-jump')) {
+      $('wardrobe-page-jump').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doWardrobeJump();
+      });
+    }
+
+    $('wardrobe-grid').addEventListener('click', (e) => {
+      const card = e.target.closest('.cloth-card');
+      if (!card) return;
+      if (card.dataset.unmatchedId) {
+        openUnmatchedDetail(card.dataset.unmatchedId);
+      } else if (card.dataset.clothId) {
+        openClothDetail(card.dataset.clothId);
+      }
+    });
+
+    $('btn-close-detail').addEventListener('click', () => $('detail-overlay').classList.add('hidden'));
+    $('detail-overlay').addEventListener('click', (e) => {
+      if (e.target === $('detail-overlay')) $('detail-overlay').classList.add('hidden');
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if ($('tutorial-overlay') && !$('tutorial-overlay').classList.contains('hidden')) {
+          return;
+        }
+        hideOutfitHoverCard();
+        if (!$('detail-overlay').classList.contains('hidden')) {
+          $('detail-overlay').classList.add('hidden');
+          return;
+        }
+        if ($('sub-overlay') && !$('sub-overlay').classList.contains('hidden')) {
+          closeSubstituteModal();
+          return;
+        }
+        closeWarehouseViewModal();
+        closeFilterModal();
+        closeConfirmModal(false);
+        closeWarehouseEditModal();
+      }
+    });
+
+    // ==================== 搭配码辅助交互 ====================
+    const codeInput = $('code-helper-input');
+    codeInput.addEventListener('input', () => {
+      const raw = codeInput.value;
+      $('btn-clear-code').classList.toggle('hidden', !raw.trim());
+      if (!raw.trim()) {
+        state.codeHelper.seq++;
+        state.codeHelper.loading = false;
+        state.codeHelper.currentCode = '';
+        state.codeHelper.analysis = null;
+        state.codeHelper.itemMap = {};
+        state.codeHelper.adoptions = {};
+        setCodeLoading(false);
+        hideOutfitHoverCard();
+        setCodeStatus('', false);
+        renderCodeHelperEmpty();
+        syncCustomSaveButtons();
+      }
+      syncSaveCodeButton();
+    });
+    codeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const extracted = extractShareCodeLocal(codeInput.value);
+        const force = !!(extracted && extracted === state.codeHelper.currentCode && state.codeHelper.analysis);
+        parseOutfitCode(codeInput.value, force);
+      }
+    });
+
+    $('btn-clear-code').addEventListener('click', () => {
+      codeInput.value = '';
+      $('btn-clear-code').classList.add('hidden');
+      state.codeHelper.seq++;
+      state.codeHelper.loading = false;
+      state.codeHelper.currentCode = '';
+      state.codeHelper.analysis = null;
+      state.codeHelper.itemMap = {};
+      state.codeHelper.adoptions = {};
+      setCodeLoading(false);
+      hideOutfitHoverCard();
+      renderCodeHelperEmpty();
+      setCodeStatus('', false);
+      syncSaveCodeButton();
+      syncCustomSaveButtons();
+      codeInput.focus();
+    });
+
+    $('btn-parse-code').addEventListener('click', () => {
+      const extracted = extractShareCodeLocal(codeInput.value);
+      const force = !!(extracted && extracted === state.codeHelper.currentCode && state.codeHelper.analysis);
+      parseOutfitCode(codeInput.value, force);
+    });
+
+    $('btn-save-code').addEventListener('click', async () => {
+      const a = api();
+      const ch = state.codeHelper;
+      if (!a || !ch.analysis || !ch.analysis.ok || !ch.currentCode) return;
+      const res = await a.save_warehouse_outfit_code({
+        code: ch.currentCode,
+        analysis: ch.analysis,
+      });
+      if (res && res.ok) {
+        ch.analysis.saved_in_warehouse = true;
+        ch.analysis.saved_record = res.item;
+        syncSaveCodeButton();
+        showToast(res.updated ? `已更新仓库中的搭配码 ${ch.currentCode}` : `已保存到仓库 · 搭配码`);
+      } else {
+        showToast((res && res.error) || '保存失败，请重试');
+      }
+    });
+
+    $('code-helper-status').addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy-code]');
+      if (copyBtn) copyText(copyBtn.dataset.copyCode, `已复制搭配码：${copyBtn.dataset.copyCode}`);
+    });
+
+    ['code-result-body', 'wh-view-body'].forEach((bodyId) => {
+      const bodyEl = $(bodyId);
+      if (!bodyEl) return;
+      bodyEl.addEventListener('pointerover', (e) => {
+        const tile = e.target.closest('.outfit-tile');
+        if (!tile) return;
+        if (tile !== state.codeHelper.hoveredTile) {
+          showOutfitHoverCard(tile);
+        }
+      });
+      bodyEl.addEventListener('pointerleave', () => {
+        hideOutfitHoverCard();
+      });
+      bodyEl.addEventListener('scroll', () => {
+        hideOutfitHoverCard();
+      });
+      bodyEl.addEventListener('click', (e) => {
+        const tile = e.target.closest('.outfit-tile');
+        if (!tile || tile.dataset.found !== '1') return;
+        hideOutfitHoverCard();
+        if (tile.dataset.canSub === '1') {
+          const scope = tile.dataset.hoverScope || 'helper';
+          const itemMap = scope === 'wh' ? state.warehouse.viewItemMap : state.codeHelper.itemMap;
+          const it = itemMap[tile.dataset.itemKey];
+          if (it) {
+            openSubstituteModal(it, scope);
+            return;
+          }
+        }
+        if (tile.dataset.isMakeup === '1') {
+          openMakeupDetail(tile.dataset.itemId);
+        } else {
+          openClothDetail(tile.dataset.baseId);
+        }
+      });
+    });
+
+    // ==================== 仓库页面交互 ====================
+    document.querySelectorAll('#page-warehouse [data-wh-tab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        state.warehouse.tab = tabBtn.dataset.whTab || 'codes';
+        state.warehouse.page = 0;
+        document.querySelectorAll('#page-warehouse [data-wh-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.whTab === state.warehouse.tab);
+        });
+        $('warehouse-list-wrap').scrollTop = 0;
+        renderWarehouseList();
+      });
+    });
+
+    $('wh-search-input').addEventListener('input', (e) => {
+      state.warehouse.search = e.target.value.trim();
+      state.warehouse.page = 0;
+      clearTimeout(state.warehouse.searchTimer);
+      state.warehouse.searchTimer = setTimeout(() => loadWarehouse(), 160);
+    });
+
+    $('btn-refresh-warehouse').addEventListener('click', () => loadWarehouse());
+
+    if ($('btn-wh-prev-page')) {
+      $('btn-wh-prev-page').addEventListener('click', () => {
+        if (state.warehouse.page > 0) {
+          state.warehouse.page--;
+          $('warehouse-list-wrap').scrollTop = 0;
+          renderWarehouseList();
+        }
+      });
+    }
+    if ($('btn-wh-next-page')) {
+      $('btn-wh-next-page').addEventListener('click', () => {
+        if (state.warehouse.page < state.warehouse.totalPages - 1) {
+          state.warehouse.page++;
+          $('warehouse-list-wrap').scrollTop = 0;
+          renderWarehouseList();
+        }
+      });
+    }
+    const whPageSizeSel = $('warehouse-page-size');
+    if (whPageSizeSel) {
+      whPageSizeSel.value = String(state.warehouse.pageSize);
+      whPageSizeSel.addEventListener('change', () => {
+        const nextSize = Number(whPageSizeSel.value);
+        if (!WAREHOUSE_PAGE_SIZE_OPTIONS.includes(nextSize)) return;
+        state.warehouse.pageSize = nextSize;
+        writeStoredPageSize('nikki_ps_warehouse', nextSize);
+        state.warehouse.page = 0;
+        $('warehouse-list-wrap').scrollTop = 0;
+        renderWarehouseList();
+      });
+    }
+    const doWhJump = () => {
+      const target = parseJumpPage($('warehouse-page-jump'), state.warehouse.totalPages);
+      if (target === null || target === state.warehouse.page) return;
+      state.warehouse.page = target;
+      $('warehouse-list-wrap').scrollTop = 0;
+      renderWarehouseList();
+    };
+    if ($('btn-wh-page-jump')) $('btn-wh-page-jump').addEventListener('click', doWhJump);
+    if ($('warehouse-page-jump')) {
+      $('warehouse-page-jump').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doWhJump();
+      });
+    }
+
+    $('warehouse-code-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-wh-action]');
+      if (!btn) return;
+      const card = btn.closest('.wh-code-card');
+      const recId = card ? card.dataset.whId : '';
+      const code = card ? card.dataset.whCode : '';
+      const kind = card ? (card.dataset.whKind || 'codes') : 'codes';
+      const isCustom = kind === 'custom';
+      if (!recId) return;
+      const action = btn.dataset.whAction;
+
+      if (action === 'copy') {
+        copyText(code, `已复制搭配码：${code}`);
+        return;
+      }
+      const list = isCustom ? state.warehouse.customItems : state.warehouse.items;
+      const rec = list.find((x) => (isCustom ? x.id === recId : x.code === code));
+      if (action === 'view') {
+        if (rec) openWarehouseViewModal(rec, isCustom);
+        return;
+      }
+      if (action === 'edit') {
+        if (rec) openWarehouseEditModal(rec, kind);
+        return;
+      }
+      if (action === 'delete') {
+        const label = isCustom ? (rec ? rec.title : recId) : code;
+        const ok = await openConfirmModal(
+          isCustom ? '移除自定义搭配码' : '移除仓库搭配码',
+          `确定从仓库移除 <span class="confirm-highlight">${escapeHtml(label)}</span> 吗？`,
+          '确认移除'
+        );
+        if (!ok) return;
+        const res = isCustom
+          ? await api()?.delete_custom_warehouse_outfit_code(recId)
+          : await api()?.delete_warehouse_outfit_code(code);
+        if (res && res.ok) {
+          showToast(isCustom ? '已移除自定义搭配码' : `已移除搭配码 ${code}`);
+          if (!isCustom && state.codeHelper.currentCode === code && state.codeHelper.analysis) {
+            state.codeHelper.analysis.saved_in_warehouse = false;
+            syncSaveCodeButton();
+          }
+          loadWarehouse();
+        }
+      }
+    });
+
+    $('btn-close-wh-view').addEventListener('click', closeWarehouseViewModal);
+    $('wh-view-overlay').addEventListener('click', (e) => {
+      if (e.target === $('wh-view-overlay')) closeWarehouseViewModal();
+    });
+    $('wh-view-code-btn').addEventListener('click', () => {
+      const code = $('wh-view-code-btn').dataset.copyCode;
+      if (code) copyText(code, `已复制搭配码：${code}`);
+    });
+    $('btn-custom-save-code').addEventListener('click', () => saveCustomOutfitFromScope('helper'));
+    $('btn-wh-custom-save').addEventListener('click', () => saveCustomOutfitFromScope('wh'));
+
+    // ==================== 平替推荐弹窗交互 ====================
+    $('btn-close-sub').addEventListener('click', closeSubstituteModal);
+    $('sub-overlay').addEventListener('click', (e) => {
+      if (e.target === $('sub-overlay')) closeSubstituteModal();
+    });
+    $('sub-target-bar').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sub-open-detail]');
+      if (!btn) return;
+      const cid = btn.dataset.subOpenDetail;
+      if (!cid) return;
+      if (btn.dataset.subIsMakeup === '1') openMakeupDetail(cid);
+      else openClothDetail(cid);
+    });
+    $('sub-body').addEventListener('click', (e) => {
+      const adoptBtn = e.target.closest('[data-sub-adopt]');
+      if (adoptBtn) {
+        e.stopPropagation();
+        const subBaseId = adoptBtn.dataset.subAdopt;
+        const scope = state.subModal.scope || 'helper';
+        const targetKey = state.subModal.targetKey;
+        const targetItem = state.subModal.targetItem;
+        if (!targetKey || !targetItem) return;
+        const adoptions = scope === 'wh' ? state.warehouse.viewAdoptions : state.codeHelper.adoptions;
+        const cur = adoptions[targetKey];
+        if (cur && cur.sub_base_id === subBaseId) {
+          delete adoptions[targetKey];
+          showToast('已取消采纳');
+        } else {
+          const picked = (state.subModal.renderedItems || []).find((x) => x.base_id === subBaseId);
+          if (!picked) return;
+          adoptions[targetKey] = {
+            target_key: targetKey,
+            target_id: String(targetItem.id_str || targetItem.id || ''),
+            target_name: String(targetItem.name || ''),
+            sub_id: String(picked.id_str || picked.base_id),
+            sub_base_id: String(picked.base_id),
+            sub_name: String(picked.name || ''),
+            sub_variant_label: String(picked.variant_label || '原色'),
+            sub_variant_stamp: String(picked.variant_stamp || ''),
+            sub_thumb_url: String(picked.thumb_url || ''),
+            sub_onbody_url: String(picked.onbody_url || ''),
+            sub_dye_advice_text: String(picked.dye_advice_text || ''),
+            match_pct: Number(picked.match_pct || 0),
+          };
+          showToast(`已采纳：${picked.name}`);
+        }
+        if (state.subModal.lastRes) {
+          renderSubstituteResults(state.subModal.lastRes);
+        }
+        refreshOutfitGridByScope(scope);
+        return;
+      }
+      const card = e.target.closest('.sub-card');
+      if (!card) return;
+      const baseId = card.dataset.subBaseId;
+      if (!baseId) return;
+      if (card.dataset.subIsMakeup === '1') openMakeupDetail(baseId);
+      else openClothDetail(baseId);
+    });
+
+    // ==================== 设置页面交互 ====================
+    $('btn-sub-count-dec').addEventListener('click', () => {
+      commitSubstituteCount(state.settings.substitute_count - 1, true);
+    });
+    $('btn-sub-count-inc').addEventListener('click', () => {
+      commitSubstituteCount(state.settings.substitute_count + 1, true);
+    });
+    $('slider-sub-count').addEventListener('input', (e) => {
+      commitSubstituteCount(Number(e.target.value), false);
+    });
+    document.querySelectorAll('.setting-slider-scale .slider-tick').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitSubstituteCount(Number(btn.dataset.tick), true);
+      });
+    });
+    $('btn-reset-settings').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.reset_app_settings !== 'function') {
+        applyAppSettings({ substitute_count: 5, display_image_mode: 'icon' });
+        return;
+      }
+      const cfg = await a.reset_app_settings();
+      applyAppSettings(cfg);
+      showToast('已恢复默认设置');
+    });
+
+    $('slider-display-mode').addEventListener('input', (e) => {
+      const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
+      commitAppSettings({ display_image_mode: mode }, true);
+    });
+    document.querySelectorAll('[data-display-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ display_image_mode: btn.dataset.displayMode }, true);
+      });
+    });
+
+    document.querySelectorAll('.weight-slider').forEach((slider) => {
+      slider.addEventListener('input', (e) => {
+        const key = slider.dataset.weightKey;
+        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        commitAppSettings({ match_weights: { [key]: val } }, false);
+      });
+    });
+    $('btn-reset-weights').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.reset_match_weights !== 'function') {
+        applyAppSettings({ match_weights: DEFAULT_WEIGHTS });
+        return;
+      }
+      const cfg = await a.reset_match_weights();
+      applyAppSettings(cfg);
+      showToast('已恢复默认服装匹配因子权重');
+    });
+
+    // 妆容平替设置交互
+    $('btn-mk-sub-dec').addEventListener('click', () => {
+      commitAppSettings({ makeup_substitute_count: Math.max(1, state.settings.makeup_substitute_count - 1) }, true);
+    });
+    $('btn-mk-sub-inc').addEventListener('click', () => {
+      commitAppSettings({ makeup_substitute_count: Math.min(7, state.settings.makeup_substitute_count + 1) }, true);
+    });
+    $('slider-mk-sub-count').addEventListener('input', (e) => {
+      commitAppSettings({ makeup_substitute_count: Number(e.target.value) }, false);
+    });
+    document.querySelectorAll('[data-mk-tick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ makeup_substitute_count: Number(btn.dataset.mkTick) }, true);
+      });
+    });
+    $('slider-mk-display-mode').addEventListener('input', (e) => {
+      const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
+      commitAppSettings({ makeup_display_image_mode: mode }, true);
+    });
+    document.querySelectorAll('[data-mk-display-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ makeup_display_image_mode: btn.dataset.mkDisplayMode }, true);
+      });
+    });
+    $('btn-reset-mk-settings').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.reset_makeup_settings !== 'function') {
+        applyAppSettings({ makeup_substitute_count: 3, makeup_display_image_mode: 'onbody' });
+        return;
+      }
+      const cfg = await a.reset_makeup_settings();
+      applyAppSettings(cfg);
+      showToast('已恢复默认妆容平替设置');
+    });
+    document.querySelectorAll('.mk-weight-slider').forEach((slider) => {
+      slider.addEventListener('input', () => {
+        const key = slider.dataset.mkWeightKey;
+        const val = Math.max(0, Math.min(100, Number(slider.value) || 0));
+        commitAppSettings({ makeup_match_weights: { [key]: val } }, false);
+      });
+    });
+    $('btn-reset-mk-weights').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.reset_makeup_match_weights !== 'function') {
+        applyAppSettings({ makeup_match_weights: DEFAULT_MAKEUP_WEIGHTS });
+        return;
+      }
+      const cfg = await a.reset_makeup_match_weights();
+      applyAppSettings(cfg);
+      showToast('已恢复默认妆容匹配因子权重');
+    });
+
+    $('btn-wh-edit-cancel').addEventListener('click', closeWarehouseEditModal);
+    $('wh-edit-overlay').addEventListener('click', (e) => {
+      if (e.target === $('wh-edit-overlay')) closeWarehouseEditModal();
+    });
+    $('btn-wh-edit-save').addEventListener('click', async () => {
+      const key = state.warehouse.editingCode;
+      if (!key) return;
+      const title = $('wh-edit-title').value.trim();
+      const note = $('wh-edit-note').value.trim();
+      const res = state.warehouse.editingKind === 'custom'
+        ? await api()?.update_custom_warehouse_outfit_code(key, title, note)
+        : await api()?.update_warehouse_outfit_code(key, title, note);
+      if (res && res.ok) {
+        closeWarehouseEditModal();
+        showToast('已更新备注信息');
+        loadWarehouse();
+      } else {
+        showToast((res && res.error) || '更新失败');
+      }
+    });
+
+    // 自定义圆角图标与快捷方式图标
+    $('btn-pick-custom-icon').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.pick_custom_icon !== 'function') return;
+      const res = await a.pick_custom_icon();
+      if (res && res.ok) {
+        applyAppearance(res.appearance);
+        showToast(res.synced_desktop ? '已应用自定义圆角图标并同步桌面快捷方式' : '已应用自定义圆角图标');
+      } else if (res && res.error) {
+        showToast(res.error);
+      }
+    });
+    $('btn-sync-desktop-shortcut').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.apply_icon_to_shortcut !== 'function') return;
+      const res = await a.apply_icon_to_shortcut('desktop');
+      if (res && res.ok) {
+        showToast(res.created ? '已创建桌面快捷方式并应用当前图标' : '已更新桌面快捷方式图标');
+      } else {
+        showToast((res && res.error) || '同步桌面快捷方式失败');
+      }
+    });
+    $('btn-pick-shortcut-lnk').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.apply_icon_to_shortcut !== 'function') return;
+      const res = await a.apply_icon_to_shortcut('pick');
+      if (res && res.ok) {
+        showToast('已更新所选快捷方式图标');
+      } else if (res && res.error) {
+        showToast(res.error);
+      }
+    });
+    $('btn-reset-custom-icon').addEventListener('click', async () => {
+      const a = api();
+      if (!a || typeof a.reset_custom_icon !== 'function') return;
+      const res = await a.reset_custom_icon();
+      if (res && res.ok) {
+        applyAppearance(res.appearance);
+        showToast(res.synced_desktop ? '已恢复默认程序图标并同步桌面快捷方式' : '已恢复默认程序图标');
+      }
+    });
+
+    // 外观设置事件
+    $('btn-pick-backdrop').addEventListener('click', async () => {
+      const a = api();
+      if (!a) return;
+      const res = await a.pick_backdrop_image();
+      if (res && res.ok) {
+        applyAppearance(res.appearance);
+        showToast('已应用自定义底面');
+      }
+    });
+
+    $('btn-reset-backdrop').addEventListener('click', async () => {
+      const a = api();
+      if (!a) return;
+      const res = await a.reset_appearance();
+      if (res) {
+        applyAppearance(res);
+        showToast('已恢复默认手账纸纹底面');
+      }
+    });
+
+    document.querySelectorAll('.preset-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        state.appearance.preset = chip.dataset.preset;
+        applyAppearance(state.appearance);
+        saveAppearanceDebounced();
+      });
+    });
+
+    document.querySelectorAll('.surface-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.appearance.surface_mode = btn.dataset.surface;
+        if (state.appearance.preset !== 'custom') {
+          state.appearance.preset = btn.dataset.surface === 'dark' ? 'starlight' : 'atelier';
+        }
+        applyAppearance(state.appearance);
+        saveAppearanceDebounced();
+      });
+    });
+
+    document.querySelectorAll('.fit-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.appearance.fit_mode = btn.dataset.fit;
+        applyAppearance(state.appearance);
+        saveAppearanceDebounced();
+      });
+    });
+
+    $('slider-bg-opacity').addEventListener('input', (e) => {
+      state.appearance.bg_opacity = Number(e.target.value);
+      applyAppearance(state.appearance);
+      saveAppearanceDebounced();
+    });
+    $('slider-bg-blur').addEventListener('input', (e) => {
+      state.appearance.bg_blur = Number(e.target.value);
+      applyAppearance(state.appearance);
+      saveAppearanceDebounced();
+    });
+    $('slider-card-alpha').addEventListener('input', (e) => {
+      state.appearance.card_alpha = Number(e.target.value);
+      applyAppearance(state.appearance);
+      saveAppearanceDebounced();
+    });
+
+    // 奇想星悬浮件：仅保留大小调整（已改为纯静态）
+    if ($('slider-pet-scale')) {
+      $('slider-pet-scale').addEventListener('input', (e) => {
+        state.appearance.pet_scale = Number(e.target.value);
+        applyAppearance(state.appearance);
+        saveAppearanceDebounced();
+      });
+    }
+
+    // ==================== 服务页面交互 ====================
+    if ($('btn-open-tutorial')) {
+      $('btn-open-tutorial').addEventListener('click', () => openTutorialViewer());
+    }
+    if ($('btn-close-tutorial')) {
+      $('btn-close-tutorial').addEventListener('click', () => closeTutorialViewer());
+    }
+    if ($('tutorial-overlay')) {
+      $('tutorial-overlay').addEventListener('click', (e) => {
+        if (e.target === $('tutorial-overlay')) closeTutorialViewer();
+      });
+    }
+    if ($('btn-tutorial-prev')) {
+      $('btn-tutorial-prev').addEventListener('click', () => {
+        if (state.service.tutorialIndex > 0) {
+          state.service.tutorialIndex--;
+          renderTutorialSlide();
+        }
+      });
+    }
+    if ($('btn-tutorial-next')) {
+      $('btn-tutorial-next').addEventListener('click', () => {
+        if (state.service.tutorialIndex < (state.service.tutorials || []).length - 1) {
+          state.service.tutorialIndex++;
+          renderTutorialSlide();
+        }
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      const overlay = $('tutorial-overlay');
+      if (!overlay || overlay.classList.contains('hidden')) return;
+      if (e.key === 'Escape') {
+        closeTutorialViewer();
+      } else if (e.key === 'ArrowLeft' && state.service.tutorialIndex > 0) {
+        state.service.tutorialIndex--;
+        renderTutorialSlide();
+      } else if (e.key === 'ArrowRight' && state.service.tutorialIndex < (state.service.tutorials || []).length - 1) {
+        state.service.tutorialIndex++;
+        renderTutorialSlide();
+      }
+    });
+
+    if ($('btn-toggle-privacy')) {
+      $('btn-toggle-privacy').addEventListener('click', () => {
+        state.service.privacyExpanded = !state.service.privacyExpanded;
+        renderServiceDoc('privacy');
+      });
+    }
+    if ($('btn-toggle-notice')) {
+      $('btn-toggle-notice').addEventListener('click', () => {
+        state.service.noticeExpanded = !state.service.noticeExpanded;
+        renderServiceDoc('notice');
+      });
+    }
+    if ($('service-contacts-grid')) {
+      $('service-contacts-grid').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-contact-idx]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.contactIdx);
+        const target = (state.service.contacts || []).find((c) => c.index === idx);
+        if (target && target.body) {
+          copyText(target.body, `已复制「${target.title}」内容`);
+        }
+      });
+    }
+
+    // 个人数据导出 / 导入
+    if ($('btn-export-personal')) {
+      $('btn-export-personal').addEventListener('click', async () => {
+        const a = api();
+        if (!a || typeof a.export_personal_data !== 'function') return;
+        const res = await a.export_personal_data();
+        if (res && res.ok) {
+          showToast(`已导出 ${res.file_count || 0} 个个人数据文件`);
+        } else {
+          showToast((res && res.error) || '导出失败');
+        }
+      });
+    }
+    if ($('btn-import-personal')) {
+      $('btn-import-personal').addEventListener('click', async () => {
+        const a = api();
+        if (!a || typeof a.import_personal_data !== 'function') return;
+        const res = await a.import_personal_data();
+        if (res && res.cancelled) return;
+        if (res && res.ok) {
+          if (res.appearance) applyAppearance(res.appearance);
+          if (res.app_settings) applyAppSettings(res.app_settings);
+          await loadStats();
+          if (typeof loadWarehouse === 'function') loadWarehouse();
+          showToast(`已导入 ${res.count || 0} 个个人数据文件`);
+        } else {
+          showToast((res && res.error) || '导入失败');
+        }
+      });
+    }
+
+    // 版本号 / 更新状态点击
+    if ($('btn-update-status')) {
+      $('btn-update-status').addEventListener('click', async () => {
+        const a = api();
+        if (!a) return;
+        const cur = state.updateStatus;
+        if (cur && cur.has_update && typeof a.perform_update === 'function') {
+          const res = await a.perform_update();
+          if (res && res.ok) {
+            showToast(res.message || '更新已完成');
+            if (res.update_status) renderUpdateStatus(res.update_status);
+            loadStats();
+          } else {
+            showToast((res && res.error) || '更新失败');
+          }
+          return;
+        }
+        await loadUpdateStatus(true, true);
+      });
+    }
+
+    // 服务页：获取更新滑块开关
+    if ($('toggle-auto-update')) {
+      $('toggle-auto-update').addEventListener('change', async (e) => {
+        const enabled = !!e.target.checked;
+        state.settings.auto_update_enabled = enabled;
+        const a = api();
+        if (a && typeof a.save_app_settings === 'function') {
+          const cfg = await a.save_app_settings({ auto_update_enabled: enabled });
+          if (cfg) applyAppSettings(cfg);
+        }
+        await loadUpdateStatus(true, false);
+        showToast(enabled ? '已开启获取更新' : '已关闭获取更新');
+      });
+    }
+  }
+
+  // ==================== 页面 5：服务（教程、隐私政策、注意事项、联系方式） ====================
+  function getFirstLine(text, fallback) {
+    const raw = String(text || '').trim();
+    if (!raw) return fallback;
+    const first = raw.split(/\r?\n/).find((line) => line.trim().length > 0);
+    return first ? first.trim() : fallback;
+  }
+
+  function renderServiceDoc(kind) {
+    const isPrivacy = kind === 'privacy';
+    const textEl = $(isPrivacy ? 'service-privacy-text' : 'service-notice-text');
+    const btnEl = $(isPrivacy ? 'btn-toggle-privacy' : 'btn-toggle-notice');
+    if (!textEl || !btnEl) return;
+
+    const fullText = String((isPrivacy ? state.service.privacy : state.service.notice) || '').replace(/\u200b/g, '').trim();
+    const expanded = isPrivacy ? state.service.privacyExpanded : state.service.noticeExpanded;
+    const fallback = isPrivacy ? '暂未填写隐私政策内容' : '暂未填写注意事项内容';
+
+    textEl.classList.toggle('collapsed', !expanded);
+    textEl.textContent = expanded ? (fullText || fallback) : getFirstLine(fullText, fallback);
+
+    btnEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const labelEl = btnEl.querySelector('.service-toggle-label');
+    if (labelEl) labelEl.textContent = expanded ? '收起' : '展开';
+  }
+
+  function renderServicePage() {
+    const tutorials = state.service.tutorials || [];
+    const metaEl = $('service-tutorial-meta');
+    if (metaEl) {
+      metaEl.textContent = tutorials.length
+        ? `当前共 ${tutorials.length} 张教程图片，点击「查看」后可使用左右箭头依次翻阅。`
+        : '暂未检测到教程图片，请将图片放入 service/tutorial 文件夹后刷新查看。';
+    }
+
+    renderServiceDoc('privacy');
+    renderServiceDoc('notice');
+
+    const gridEl = $('service-contacts-grid');
+    if (gridEl) {
+      const contacts = state.service.contacts || [];
+      gridEl.innerHTML = contacts.map((item) => {
+        const title = escapeHtml(item.title || `联系方式 ${item.index}`);
+        const bodyRaw = item.body || '';
+        const bodyHtml = bodyRaw
+          ? escapeHtml(bodyRaw)
+          : '<span style="opacity:0.6;">暂未填写内容</span>';
+        const copyBtn = bodyRaw
+          ? `<button class="btn btn-secondary btn-sm service-contact-copy" type="button" data-contact-idx="${item.index}">复制</button>`
+          : '';
+        return `
+          <div class="service-contact-card">
+            <div class="service-contact-head">
+              <div class="service-contact-title">${title}</div>
+              ${copyBtn}
+            </div>
+            <div class="service-contact-body">${bodyHtml}</div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  async function fetchLocalServiceText(url) {
+    try {
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) return '';
+      return await resp.text();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function loadServiceContent() {
+    const a = api();
+    let loaded = false;
+    if (a && typeof a.get_service_content === 'function') {
+      try {
+        const res = await a.get_service_content();
+        if (res && (res.privacy || res.notice || (res.contacts && res.contacts.length) || (res.tutorials && res.tutorials.length))) {
+          state.service.tutorials = Array.isArray(res.tutorials) ? res.tutorials : [];
+          state.service.privacy = String(res.privacy || '');
+          state.service.notice = String(res.notice || '');
+          state.service.changelog = String(res.changelog || '');
+          state.service.appVersion = String(res.app_version || '1.0.0');
+          state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
+          loaded = true;
+        }
+      } catch (e) {
+        console.error('Load service content via API failed:', e);
+      }
+    }
+    if (!loaded) {
+      // 兜底：直接经由本地静态服务读取 service/*.txt，兼容旧版 exe 或接口不可用场景
+      const [priv, notc, chg, ...cTexts] = await Promise.all([
+        fetchLocalServiceText('/service/privacy.txt'),
+        fetchLocalServiceText('/service/notice.txt'),
+        fetchLocalServiceText('/service/changelog.txt'),
+        fetchLocalServiceText('/service/contacts/contact_1.txt'),
+        fetchLocalServiceText('/service/contacts/contact_2.txt'),
+        fetchLocalServiceText('/service/contacts/contact_3.txt'),
+        fetchLocalServiceText('/service/contacts/contact_4.txt'),
+        fetchLocalServiceText('/service/contacts/contact_5.txt'),
+      ]);
+      state.service.privacy = String(priv || '').trim();
+      state.service.notice = String(notc || '').trim();
+      state.service.changelog = String(chg || '').trim();
+      state.service.appVersion = state.service.appVersion || '1.0.0';
+      state.service.contacts = cTexts.map((raw, i) => {
+        const lines = String(raw || '').split(/\r?\n/);
+        const title = (lines[0] || '').trim() || `联系方式 ${i + 1}`;
+        const body = lines.slice(1).join('\n').trim();
+        return { index: i + 1, title, body, file: `service/contacts/contact_${i + 1}.txt` };
+      });
+    }
+    renderServicePage();
+  }
+
+  function renderTutorialSlide() {
+    const list = state.service.tutorials || [];
+    if (!list.length) return;
+    const idx = Math.min(Math.max(0, state.service.tutorialIndex), list.length - 1);
+    state.service.tutorialIndex = idx;
+    const cur = list[idx];
+
+    const imgEl = $('tutorial-img');
+    if (imgEl) imgEl.src = cur.url;
+    const cntEl = $('tutorial-counter');
+    if (cntEl) cntEl.textContent = `${idx + 1} / ${list.length}`;
+    const capEl = $('tutorial-caption');
+    if (capEl) capEl.textContent = cur.name || '';
+    const prevBtn = $('btn-tutorial-prev');
+    const nextBtn = $('btn-tutorial-next');
+    if (prevBtn) prevBtn.disabled = idx <= 0;
+    if (nextBtn) nextBtn.disabled = idx >= list.length - 1;
+  }
+
+  async function openTutorialViewer() {
+    await loadServiceContent();
+    const list = state.service.tutorials || [];
+    if (!list.length) {
+      showToast('教程文件夹中暂无图片，请先将图片放入 service/tutorial/');
+      return;
+    }
+    state.service.tutorialIndex = 0;
+    renderTutorialSlide();
+    const overlay = $('tutorial-overlay');
+    if (overlay) overlay.classList.remove('hidden');
+  }
+
+  function closeTutorialViewer() {
+    const overlay = $('tutorial-overlay');
+    if (overlay) overlay.classList.add('hidden');
+  }
+
+  // ==================== 全局输入框右键菜单（粘贴 / 复制 / 剪切 / 全选 / 清空） ====================
+  function isEditableTextTarget(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    const tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'textarea') return true;
+    if (tag !== 'input') return false;
+    const type = String(el.getAttribute('type') || 'text').toLowerCase();
+    return ['text', 'search', 'url', 'tel', 'email', 'password', 'number', ''].includes(type);
+  }
+
+  function initInputContextMenu() {
+    let menuEl = null;
+    let activeInput = null;
+    let savedStart = 0;
+    let savedEnd = 0;
+
+    function closeMenu() {
+      if (menuEl && menuEl.parentNode) {
+        menuEl.parentNode.removeChild(menuEl);
+      }
+      menuEl = null;
+      activeInput = null;
+    }
+
+    function dispatchValueChanged(el) {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function replaceSelection(el, text) {
+      const val = String(el.value || '');
+      const s = Math.max(0, Math.min(savedStart, val.length));
+      const end = Math.max(s, Math.min(savedEnd, val.length));
+      let insert = String(text || '');
+      const maxLen = el.maxLength;
+      if (typeof maxLen === 'number' && maxLen > 0) {
+        const remain = Math.max(0, maxLen - (val.length - (end - s)));
+        insert = insert.slice(0, remain);
+      }
+      try {
+        el.setRangeText(insert, s, end, 'end');
+      } catch (_) {
+        el.value = val.slice(0, s) + insert + val.slice(end);
+        const caret = s + insert.length;
+        try { el.setSelectionRange(caret, caret); } catch (__) {}
+      }
+      el.focus();
+      dispatchValueChanged(el);
+    }
+
+    async function readClipboard() {
+      const a = api();
+      if (a && typeof a.get_clipboard_text === 'function') {
+        try {
+          const res = await a.get_clipboard_text();
+          if (res && res.ok) return String(res.text || '');
+        } catch (_) {}
+      }
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        try {
+          return String(await navigator.clipboard.readText() || '');
+        } catch (_) {}
+      }
+      return '';
+    }
+
+    async function writeClipboard(text) {
+      const a = api();
+      if (a && typeof a.set_clipboard_text === 'function') {
+        try {
+          const res = await a.set_clipboard_text(String(text || ''));
+          if (res && res.ok) return true;
+        } catch (_) {}
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(String(text || ''));
+          return true;
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    document.addEventListener('contextmenu', (e) => {
+      const target = e.target && e.target.closest ? e.target.closest('input, textarea') : null;
+      if (!isEditableTextTarget(target)) {
+        closeMenu();
+        return;
+      }
+      e.preventDefault();
+      closeMenu();
+
+      activeInput = target;
+      const val = String(target.value || '');
+      let s = val.length;
+      let end = val.length;
+      try {
+        if (typeof target.selectionStart === 'number') s = target.selectionStart;
+        if (typeof target.selectionEnd === 'number') end = target.selectionEnd;
+      } catch (_) {}
+      savedStart = s;
+      savedEnd = end;
+      const hasSel = end > s;
+      const hasVal = val.length > 0;
+      const selectedText = hasSel ? val.slice(s, end) : '';
+
+      const menu = document.createElement('div');
+      menu.className = 'input-ctx-menu';
+
+      const makeItem = (label, shortcut, disabled, onClick) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'input-ctx-item';
+        btn.disabled = !!disabled;
+        const left = document.createElement('span');
+        left.textContent = label;
+        btn.appendChild(left);
+        if (shortcut) {
+          const right = document.createElement('span');
+          right.className = 'input-ctx-shortcut';
+          right.textContent = shortcut;
+          btn.appendChild(right);
+        }
+        btn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (btn.disabled) return;
+          const el = activeInput;
+          closeMenu();
+          if (el) onClick(el);
+        });
+        return btn;
+      };
+
+      menu.appendChild(makeItem('粘贴', 'Ctrl+V', false, async (el) => {
+        const txt = await readClipboard();
+        if (txt) {
+          replaceSelection(el, txt);
+        } else {
+          showToast('剪贴板为空');
+        }
+      }));
+      menu.appendChild(makeItem('复制', 'Ctrl+C', !hasSel, async () => {
+        if (selectedText) await writeClipboard(selectedText);
+      }));
+      menu.appendChild(makeItem('剪切', 'Ctrl+X', !hasSel, async (el) => {
+        if (!selectedText) return;
+        await writeClipboard(selectedText);
+        replaceSelection(el, '');
+      }));
+
+      const sep = document.createElement('div');
+      sep.className = 'input-ctx-sep';
+      menu.appendChild(sep);
+
+      menu.appendChild(makeItem('全选', 'Ctrl+A', !hasVal, (el) => {
+        el.focus();
+        try { el.select(); } catch (_) {}
+      }));
+      menu.appendChild(makeItem('清空', '', !hasVal, (el) => {
+        savedStart = 0;
+        savedEnd = String(el.value || '').length;
+        replaceSelection(el, '');
+      }));
+
+      document.body.appendChild(menu);
+      menuEl = menu;
+
+      const rect = menu.getBoundingClientRect();
+      const pad = 6;
+      let left = e.clientX;
+      let top = e.clientY;
+      if (left + rect.width + pad > window.innerWidth) {
+        left = Math.max(pad, window.innerWidth - rect.width - pad);
+      }
+      if (top + rect.height + pad > window.innerHeight) {
+        top = Math.max(pad, window.innerHeight - rect.height - pad);
+      }
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (menuEl && !menuEl.contains(e.target)) closeMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeMenu();
+    });
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+  }
+
+  function renderUpdateStatus(info) {
+    state.updateStatus = info || null;
+    const badgeEl = $('app-version-badge');
+    const btnEl = $('btn-update-status');
+    const descEl = $('service-update-desc');
+    if (badgeEl && info && info.app_version) {
+      badgeEl.textContent = `v${info.app_version}`;
+    }
+    if (btnEl) {
+      btnEl.classList.remove('is-latest', 'is-available', 'is-checking');
+      if (info && info.has_update) {
+        btnEl.classList.add('is-available');
+        btnEl.textContent = '需要更新';
+        btnEl.title = info.notes || '点击从更新源更新';
+      } else {
+        btnEl.classList.add('is-latest');
+        btnEl.textContent = '已是最新';
+        btnEl.title = (info && info.message) || '点击检查更新';
+      }
+    }
+    if (descEl && info) {
+      if (info.enabled === false) {
+        descEl.textContent = '已关闭获取更新，启动时不会自动检查更新';
+      } else if (info.has_update) {
+        descEl.textContent = `发现新版本 v${info.latest_version || info.app_version}，可前往「录入匹配管理」右上角点击更新`;
+      } else if (info.configured === false) {
+        descEl.textContent = '已开启获取更新（暂未配置远程更新仓库地址，架构已就绪）';
+      } else {
+        descEl.textContent = '开启后启动时自动检查新版本与最新图鉴数据';
+      }
+    }
+  }
+
+  async function loadUpdateStatus(forceCheck = false, notify = false) {
+    const a = api();
+    if (!a || typeof a.get_update_status !== 'function') return;
+    try {
+      const info = await a.get_update_status(!!forceCheck);
+      if (info) {
+        renderUpdateStatus(info);
+        if (notify) {
+          showToast(info.has_update ? '发现新版本，可点击「需要更新」升级' : (info.message || '当前已是最新版本'));
+        }
+      }
+    } catch (e) {
+      console.error('Check update status failed:', e);
+    }
+  }
+
+  function stripServiceLeadLine(raw) {
+    const lines = String(raw || '').replace(/\u200b/g, '').trim().split(/\r?\n/);
+    if (lines.length > 1 && lines[0].trim() === '展开查看详情') {
+      lines.shift();
+    }
+    return lines.join('\n').trim();
+  }
+
+  function initStartupNoticeModal(currentVersion, pendingSteps) {
+    const overlay = $('startup-notice-overlay');
+    const titleEl = $('startup-notice-title');
+    const stepEl = $('startup-notice-step');
+    const bodyEl = $('startup-notice-body');
+    const ackBtn = $('btn-startup-notice-ack');
+    if (!overlay || !titleEl || !stepEl || !bodyEl || !ackBtn) return;
+    if (!Array.isArray(pendingSteps) || !pendingSteps.length) return;
+
+    let stepIdx = 0;
+    let tutIdx = 0;
+    const tutorials = state.service.tutorials || [];
+
+    function renderStep() {
+      const stepKind = pendingSteps[stepIdx];
+      stepEl.textContent = `${stepIdx + 1} / ${pendingSteps.length}`;
+      if (stepKind === 'privacy_notice') {
+        titleEl.textContent = '隐私政策与注意事项';
+        ackBtn.textContent = '我已知晓，不再提示';
+        const priv = stripServiceLeadLine(state.service.privacy) || '暂无隐私政策内容。';
+        const notc = stripServiceLeadLine(state.service.notice) || '暂无注意事项内容。';
+        bodyEl.innerHTML = `
+          <div class="startup-section-label">隐私政策</div>
+          <div class="startup-text">${escapeHtml(priv)}</div>
+          <hr class="startup-divider">
+          <div class="startup-section-label">注意事项</div>
+          <div class="startup-text">${escapeHtml(notc)}</div>
+        `;
+      } else if (stepKind === 'tutorial') {
+        titleEl.textContent = '使用教程';
+        ackBtn.textContent = '我已知晓，不再提示';
+        if (!tutorials.length) {
+          bodyEl.innerHTML = `<div class="startup-text">暂未放置教程图片（可在「服务」页面查看教程说明）。</div>`;
+        } else {
+          const cur = tutorials[tutIdx] || tutorials[0];
+          bodyEl.innerHTML = `
+            <div class="startup-tutorial-stage">
+              <button id="startup-tut-prev" class="tutorial-nav-btn" type="button" aria-label="上一张" ${tutIdx <= 0 ? 'disabled' : ''}>‹</button>
+              <div class="startup-tutorial-img-wrap">
+                <img class="startup-tutorial-img" src="${escapeHtml(cur.url)}" alt="${escapeHtml(cur.name || '教程')}">
+              </div>
+              <button id="startup-tut-next" class="tutorial-nav-btn" type="button" aria-label="下一张" ${tutIdx >= tutorials.length - 1 ? 'disabled' : ''}>›</button>
+            </div>
+            <div class="startup-tutorial-counter mono">${tutIdx + 1} / ${tutorials.length}${cur.name ? ' · ' + escapeHtml(cur.name) : ''}</div>
+          `;
+          const pBtn = $('startup-tut-prev');
+          const nBtn = $('startup-tut-next');
+          if (pBtn) pBtn.addEventListener('click', () => { if (tutIdx > 0) { tutIdx--; renderStep(); } });
+          if (nBtn) nBtn.addEventListener('click', () => { if (tutIdx < tutorials.length - 1) { tutIdx++; renderStep(); } });
+        }
+      } else {
+        titleEl.textContent = '更新事项';
+        ackBtn.textContent = '我已知晓，本版本不再提示';
+        const chg = String(state.service.changelog || '').trim() || `当前版本 v${currentVersion} 已就绪。`;
+        bodyEl.innerHTML = `
+          <div class="startup-section-label">当前版本 v${escapeHtml(currentVersion)}</div>
+          <div class="startup-text">${escapeHtml(chg)}</div>
+        `;
+      }
+      bodyEl.scrollTop = 0;
+    }
+
+    ackBtn.onclick = async () => {
+      const stepKind = pendingSteps[stepIdx];
+      const a = api();
+      if (stepKind === 'privacy_notice') {
+        state.settings.ack_privacy_notice_forever = true;
+        if (a && typeof a.save_app_settings === 'function') {
+          try { await a.save_app_settings({ ack_privacy_notice_forever: true }); } catch (_) {}
+        }
+      } else if (stepKind === 'tutorial') {
+        state.settings.ack_tutorial_forever = true;
+        if (a && typeof a.save_app_settings === 'function') {
+          try { await a.save_app_settings({ ack_tutorial_forever: true }); } catch (_) {}
+        }
+      } else {
+        state.settings.startup_notice_ack_version = currentVersion;
+        if (a && typeof a.save_app_settings === 'function') {
+          try { await a.save_app_settings({ startup_notice_ack_version: currentVersion }); } catch (_) {}
+        }
+      }
+      if (stepIdx < pendingSteps.length - 1) {
+        stepIdx += 1;
+        renderStep();
+        return;
+      }
+      overlay.classList.add('hidden');
+    };
+
+    renderStep();
+    overlay.classList.remove('hidden');
+  }
+
+  async function bootstrap() {
+    bindEvents();
+    initInputContextMenu();
+    const a = api();
+    if (!a) return;
+    try {
+      const [appearance, appSettings] = await Promise.all([
+        a.get_appearance(),
+        typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 5 }),
+        initFilterOptions(),
+        loadStats(),
+        loadServiceContent(),
+      ]);
+      applyAppearance(appearance);
+      applyAppSettings(appSettings);
+      await loadUpdateStatus(false, false);
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.0.0';
+      const pendingSteps = [];
+      if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
+        pendingSteps.push('privacy_notice');
+      }
+      if (!(appSettings && appSettings.ack_tutorial_forever)) {
+        pendingSteps.push('tutorial');
+      }
+      if (String((appSettings && appSettings.startup_notice_ack_version) || '') !== curVer) {
+        pendingSteps.push('changelog');
+      }
+      if (pendingSteps.length) {
+        initStartupNoticeModal(curVer, pendingSteps);
+      }
+    } catch (e) {
+      console.error('Bootstrap failed:', e);
+    }
+  }
+
+  let _bootstrapped = false;
+  function _runBootstrapOnce() {
+    if (_bootstrapped) return;
+    _bootstrapped = true;
+    bootstrap();
+  }
+
+  if (window.pywebview && window.pywebview.api) {
+    _runBootstrapOnce();
+  } else {
+    window.addEventListener('pywebviewready', _runBootstrapOnce);
+  }
+})();

@@ -1,0 +1,1687 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import re
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
+from .paths import (
+    ICON_INDEX_JSON,
+    IMAGES_CLOTHES_DIR,
+    IMAGES_MAKEUPS_DIR,
+    OUTFIT_CODE_CACHE_DIR,
+    PALETTES_JSON,
+    WAREHOUSE_JSON,
+)
+
+SHARE_CODE_ALPHABET = "qT9aL4sXhR7wKdN2gFjZP5zYm8bEv1W0xU3oIc6tOrJukGpSfViHnDlBQMeyCA"
+UPSTREAM_BASE_URL = "https://x6cn-clothdiydata.nuanpaper.com/default/"
+SHARE_CODE_IN_TEXT_RE = re.compile(r"[A-Za-z0-9]{11}#")
+SHARE_CODE_FULL_RE = re.compile(r"^[A-Za-z0-9]{11}#$")
+SHARE_CODE_BARE_RE = re.compile(r"^[A-Za-z0-9]{11}$")
+URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"']+")
+_NATIVE_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|\[:|[{}\[\]]|-?\d+\s*:')
+
+# 服装大类标签映射
+CLOTH_TYPE_LABELS: dict[int, str] = {
+    10: "发型",
+    90: "连衣裙",
+    20: "外套",
+    30: "上衣",
+    41: "下装",
+    50: "袜子",
+    60: "鞋子",
+    71: "发饰",
+    72: "帽子",
+    73: "耳饰",
+    74: "颈饰",
+    75: "腕饰",
+    76: "项圈",
+    77: "手套",
+    78: "手持物",
+    79: "肤绘",
+    80: "全妆",
+    81: "底妆",
+    82: "眉妆",
+    83: "睫毛",
+    84: "美瞳",
+    85: "唇妆",
+    86: "肤色",
+    89: "幻形饰物",
+    92: "面饰",
+    93: "胸饰",
+    94: "挂饰",
+    95: "背饰",
+    96: "戒指",
+    97: "臂饰",
+}
+
+ITEM_ID_CATEGORY_TYPES: dict[int, int] = {
+    10: 10,
+    20: 20,
+    30: 30,
+    41: 41,
+    50: 50,
+    60: 60,
+    71: 71,
+    72: 72,
+    73: 73,
+    74: 74,
+    75: 75,
+    76: 76,
+    77: 77,
+    78: 78,
+    79: 79,
+    80: 80,
+    81: 81,
+    82: 82,
+    83: 83,
+    84: 84,
+    85: 85,
+    86: 86,
+    89: 89,
+    90: 90,
+    92: 92,
+    93: 93,
+    94: 94,
+    95: 95,
+    96: 96,
+    97: 97,
+    98: 76,
+}
+
+# 默认素体/素颜占位 ID（未入图鉴的纯默认底模）
+DEFAULT_BODY_PLACEHOLDER_IDS: set[int] = {
+    1020300042,
+    1020410042,
+    1020600042,
+    1020810042,
+    1020820042,
+    1020830042,
+    1020840042,
+    1020850042,
+}
+
+CLOTH_DISPLAY_ORDER = [
+    10, 90, 20, 30, 41, 50, 60,
+    71, 72, 73, 74, 76, 75, 77,
+    92, 93, 94, 95, 96, 97, 78, 79, 89,
+]
+CLOTH_ORDER_MAP = {ct: idx for idx, ct in enumerate(CLOTH_DISPLAY_ORDER)}
+MAKEUP_DISPLAY_ORDER = [81, 82, 83, 84, 85, 80]
+MAKEUP_ORDER_MAP = {ct: idx for idx, ct in enumerate(MAKEUP_DISPLAY_ORDER)}
+
+PALETTE_NAMES_FALLBACK: dict[int, str] = {
+    1: "围兜暖毛球",
+    2: "星夜时光树",
+    3: "星光果之梦",
+    4: "眼影鱼碎闪",
+    5: "春日满满星",
+    6: "飞球果飘飘",
+    7: "崖上的壁灯",
+    8: "风铃子腹语",
+    9: "风絮草飘飞时",
+    10: "雨夜路灯花",
+    11: "耳坠萤未眠",
+    12: "碧波裙摆湖",
+    13: "星荧草来信",
+    14: "丝巾蛾魅影",
+    15: "花伞藤萝之雨",
+    16: "兔耳草嫩蕊",
+    17: "裙撑萤之歌",
+    18: "名流鸦盛宴",
+    19: "绒绒衬衫毛团",
+}
+
+VARIANT_LABELS = {
+    "base": "原色",
+    "glow_up": "焕新",
+    "evolution_1": "1进",
+    "evolution_2": "2进",
+    "evolution_3": "满进",
+}
+
+VARIANT_SHORT_STAMPS = {
+    "base": "",
+    "glow_up": "焕",
+    "evolution_1": "1进",
+    "evolution_2": "2进",
+    "evolution_3": "满进",
+}
+
+
+def extract_share_code(raw_text: str) -> str | None:
+    """从用户输入、分享链接或完整分享文案中提取规范化搭配码。"""
+    if not raw_text:
+        return None
+    text = str(raw_text).replace("＃", "#").strip()
+    if not text:
+        return None
+
+    # 1. 优先解析分享链接中的 ?code= 参数
+    for url_match in URL_IN_TEXT_RE.finditer(text):
+        try:
+            parsed = urllib.parse.urlparse(url_match.group(0))
+            qs = urllib.parse.parse_qs(parsed.query)
+            for cand in qs.get("code", []):
+                c = cand.strip()
+                if SHARE_CODE_FULL_RE.fullmatch(c):
+                    return c
+                if SHARE_CODE_BARE_RE.fullmatch(c):
+                    return f"{c}#"
+        except Exception:
+            pass
+
+    # 2. 匹配文本中的 11 位+# 搭配码（兼容带文案粘贴）
+    m = SHARE_CODE_IN_TEXT_RE.search(text)
+    if m:
+        return m.group(0)
+
+    # 3. 纯 11 位字母数字自动补 #
+    compact = re.sub(r"\s+", "", text)
+    if SHARE_CODE_BARE_RE.fullmatch(compact):
+        return f"{compact}#"
+
+    return None
+
+
+def decode_share_code_id(code: str) -> str:
+    """将搭配码通过自定义 Base62 字母表解码为 OSS 对象 ID。"""
+    if not SHARE_CODE_FULL_RE.fullmatch(code):
+        raise ValueError(f"搭配码格式无效：{code}")
+
+    obj_id = 0
+    for ch in code[1:-1]:
+        digit = SHARE_CODE_ALPHABET.find(ch)
+        if digit < 0:
+            raise ValueError(f"搭配码包含非法字符：{ch}")
+        obj_id = obj_id * 62 + digit
+    return str(obj_id)
+
+
+def parse_native_outfit_payload(text: str) -> Any:
+    """将官方 OSS 返回的非标准 [:key:value] 映射转换为标准 JSON 并解析。"""
+    stack: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith('"'):
+            return token
+        if token in ("[:", "[", "{"):
+            stack.append(token)
+            return "{" if token == "[:" else token
+        if token in ("]", "}"):
+            if not stack:
+                raise ValueError("原生数据括号不匹配（多余闭合符）")
+            opening = stack.pop()
+            if token == "]" and opening in ("[", "[:"):
+                return "}" if opening == "[:" else "]"
+            if token == "}" and opening == "{":
+                return "}"
+            raise ValueError(f"原生数据括号不匹配：{opening} 与 {token}")
+        if stack and stack[-1] == "[:":
+            return f'"{token[:-1].strip()}":'
+        return token
+
+    converted = _NATIVE_TOKEN_RE.sub(_replace, text)
+    if stack:
+        raise ValueError("原生数据括号未闭合")
+    try:
+        return json.loads(converted)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"搭配数据 JSON 解析失败：{exc}") from exc
+
+
+def _open_url_smart(req: urllib.request.Request, timeout: float = 8.0) -> bytes:
+    """直连优先 + 系统代理兜底双路请求，避免开梯子拦截国内 OSS，同时兼容海外/代理环境。"""
+    direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    proxy_opener = urllib.request.build_opener()
+    last_exc: Exception | None = None
+    for opener in (direct_opener, proxy_opener):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 404):
+                raise
+            last_exc = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("网络请求失败")
+
+
+def fetch_outfit_payload(
+    code: str,
+    cache_dir: Path | None = OUTFIT_CODE_CACHE_DIR,
+    force_refresh: bool = False,
+    timeout: float = 10.0,
+) -> tuple[str, str, Any, bool]:
+    """根据搭配码拉取官方 OSS 数据（带本地缓存），返回 (obj_id, raw_text, parsed_data, from_cache)。"""
+    obj_id = decode_share_code_id(code)
+
+    primary_cache = cache_dir / f"{code}.json" if cache_dir is not None else None
+
+    if not force_refresh and primary_cache is not None and primary_cache.is_file():
+        try:
+            raw_text = primary_cache.read_text(encoding="utf-8")
+            parsed = parse_native_outfit_payload(raw_text)
+            return obj_id, raw_text, parsed, True
+        except Exception:
+            pass
+
+    url = f"{UPSTREAM_BASE_URL}{obj_id}.json"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+        },
+        method="GET",
+    )
+
+    try:
+        raw_bytes = _open_url_smart(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 404):
+            raise RuntimeError(f"未找到搭配码 {code} 对应的云端数据（HTTP {exc.code}），请核对搭配码是否正确或是否已失效。") from exc
+        raise RuntimeError(f"云端接口返回异常（HTTP {exc.code}）。") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"网络连接失败：{exc.reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError("请求官方搭配数据超时，请检查网络后重试。") from exc
+    except OSError as exc:
+        raise RuntimeError(f"网络连接失败：{exc}") from exc
+
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("云端返回内容不是有效的 UTF-8 文本。") from exc
+
+    parsed = parse_native_outfit_payload(raw_text)
+
+    if primary_cache is not None:
+        try:
+            primary_cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = primary_cache.with_suffix(".tmp")
+            tmp.write_text(raw_text, encoding="utf-8")
+            tmp.replace(primary_cache)
+        except OSError:
+            pass
+
+    return obj_id, raw_text, parsed, False
+
+
+def infer_cloth_type_from_item_id(item_id: int) -> int | None:
+    """按官方部件 ID 规则反推部位枚举。"""
+    if item_id <= 0:
+        return None
+    series = item_id // 10_000_000
+    if series not in (102, 202):
+        return None
+    if item_id == 1020790033:
+        return 96
+    cat = (item_id // 10_000) % 100
+    return ITEM_ID_CATEGORY_TYPES.get(cat)
+
+
+def _infer_variant_from_id(item_id: int) -> tuple[str, int, str]:
+    """当 icon_index 未收录时，按第 4 位数字推导形态与基准 ID。"""
+    s = str(item_id)
+    base_id = str((item_id // 10_000_000) * 10_000_000 + (item_id % 1_000_000))
+    if len(s) != 10 or s[:3] not in ("102", "202"):
+        return "base", 0, str(item_id)
+    d = s[3]
+    if d in ("2", "6", "7", "8"):
+        return "glow_up", 0, base_id
+    if d == "3":
+        return "evolution_1", 1, base_id
+    if d == "4":
+        return "evolution_2", 2, base_id
+    if d == "5":
+        return "evolution_3", 3, base_id
+    return "base", 0, str(item_id)
+
+
+def linear_rgb_to_hex(val: Any) -> str | None:
+    """将常见 Linear/sRGB 浮点或 0~255 字典/列表转换为 #rrggbb。"""
+    nums: list[float] | None = None
+    if isinstance(val, (list, tuple)) and len(val) >= 3:
+        if all(isinstance(x, (int, float)) for x in val[:3]):
+            nums = [float(x) for x in val[:3]]
+    elif isinstance(val, dict):
+        lower = {str(k).lower(): v for k, v in val.items()}
+        if all(k in lower for k in ("r", "g", "b")):
+            try:
+                nums = [float(lower["r"]), float(lower["g"]), float(lower["b"])]
+            except (TypeError, ValueError):
+                nums = None
+
+    if not nums:
+        return None
+
+    if max(nums) > 1.0:
+        rgb = [max(0, min(255, round(c))) for c in nums]
+    else:
+        rgb = []
+        for c in nums:
+            clamped = max(0.0, min(1.0, c))
+            srgb = 12.92 * clamped if clamped <= 0.0031308 else 1.055 * (clamped ** (1.0 / 2.4)) - 0.055
+            rgb.append(max(0, min(255, round(srgb * 255))))
+    return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+
+def grid_id_to_palette(grid_id: int) -> tuple[int, int | None]:
+    """将官方 ColorGridID（1..152 或负数拉条）映射为 (palette_id, slot 1..8)。"""
+    if grid_id > 0:
+        return (grid_id - 1) // 8 + 1, (grid_id - 1) % 8 + 1
+    return -1, None
+
+
+def _extract_content_root(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    content = data.get("Content")
+    if isinstance(content, dict) and isinstance(content.get("Content"), dict):
+        return content["Content"]
+    if isinstance(content, dict):
+        return content
+    return data
+
+
+def _extract_wearing_ids(data: Any, root: dict[str, Any]) -> list[int]:
+    for cand in (root.get("wearingClothes"), data.get("wearingClothes") if isinstance(data, dict) else None):
+        if isinstance(cand, list):
+            ids = [int(x) for x in cand if isinstance(x, (int, str)) and str(x).isdigit()]
+            if ids:
+                return ids
+
+    clothes = root.get("clothes") or (data.get("clothes") if isinstance(data, dict) else None)
+    if isinstance(clothes, list):
+        ids = []
+        for entry in clothes:
+            if isinstance(entry, dict):
+                cloth_obj = entry.get("cloth") if isinstance(entry.get("cloth"), dict) else entry
+                cid = cloth_obj.get("id") or cloth_obj.get("itemId")
+                if isinstance(cid, (int, str)) and str(cid).isdigit():
+                    ids.append(int(cid))
+        return ids
+    return []
+
+
+def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[dict[str, Any]]], dict[int, bool], dict[int, list[str]]]:
+    """
+    从官方原生 wearingDIYInfos 或历史 clothes[].diy 中提取每个部件的原始染色列表、
+    特效染标记与补充参数说明。
+    """
+    dyes_by_item: dict[int, list[dict[str, Any]]] = {}
+    special_by_item: dict[int, bool] = {}
+    notes_by_item: dict[int, list[str]] = {}
+
+    def _add_note(iid: int, note: str) -> None:
+        arr = notes_by_item.setdefault(iid, [])
+        if note and note not in arr:
+            arr.append(note)
+
+    # 1. 原生结构：wearingDIYInfos
+    diy_infos = root.get("wearingDIYInfos")
+    if isinstance(diy_infos, list):
+        by_item_raw: dict[int, list[dict[str, Any]]] = {}
+        for rec in diy_infos:
+            if not isinstance(rec, dict):
+                continue
+            cid = rec.get("TargetClothID")
+            if isinstance(cid, (int, str)) and str(cid).isdigit():
+                by_item_raw.setdefault(int(cid), []).append(rec)
+
+        for item_id, recs in by_item_raw.items():
+            max_primary = max(
+                (int(r.get("TargetGroupID", 0) or 0) for r in recs if int(r.get("FeatureTag", 0) or 0) == 1),
+                default=0,
+            )
+            for rec in recs:
+                ftag = int(rec.get("FeatureTag", 0) or 0)
+                tgroup = int(rec.get("TargetGroupID", 1) or 1)
+                core = rec.get("CoreData") if isinstance(rec.get("CoreData"), dict) else {}
+
+                if ftag == 1:
+                    area_num = tgroup
+                    _append_core_color_entry(dyes_by_item, item_id, area_num, ftag, core, "")
+                elif ftag == 3:
+                    area_num = max_primary + tgroup
+                    _append_core_color_entry(dyes_by_item, item_id, area_num, ftag, core, "")
+                elif ftag == 6:
+                    # 发型染色：区分主发色与真实双色渐变
+                    grid0 = core.get("ColorGridID0")
+                    tc0 = core.get("TargetColor0")
+                    if (isinstance(grid0, int) and grid0 != 0) or isinstance(tc0, dict):
+                        pid, slot = grid_id_to_palette(int(grid0)) if isinstance(grid0, int) and grid0 != 0 else (-1, None)
+                        hex_c = linear_rgb_to_hex(tc0) or ""
+                        dyes_by_item.setdefault(item_id, []).append(
+                            {
+                                "area_num": tgroup,
+                                "feature_tag": ftag,
+                                "palette_id": pid,
+                                "slot": slot,
+                                "hex": hex_c,
+                                "role": "主发色",
+                            }
+                        )
+                    grid1 = core.get("ColorGridID1")
+                    tc1 = core.get("TargetColor1")
+                    hair_mode = core.get("HairColorMode")
+                    has_second_color = (
+                        (isinstance(grid1, int) and grid1 > 0)
+                        or (isinstance(tc1, dict) and linear_rgb_to_hex(tc1) is not None)
+                        or (isinstance(hair_mode, int) and hair_mode in (2, 3))
+                    )
+                    if has_second_color:
+                        pid1, slot1 = grid_id_to_palette(int(grid1)) if isinstance(grid1, int) and grid1 != 0 else (-1, None)
+                        hex_c1 = linear_rgb_to_hex(tc1) or ""
+                        dyes_by_item.setdefault(item_id, []).append(
+                            {
+                                "area_num": tgroup,
+                                "feature_tag": ftag,
+                                "palette_id": pid1,
+                                "slot": slot1,
+                                "hex": hex_c1,
+                                "role": "渐变副色",
+                            }
+                        )
+                    if isinstance(hair_mode, int) and hair_mode > 1:
+                        _add_note(item_id, "双色渐变/挑染模式")
+                    rough = core.get("RoughnessOffset")
+                    if isinstance(rough, (int, float)) and abs(float(rough)) > 1e-4:
+                        _add_note(item_id, f"发丝光泽偏移 {float(rough):+.2f}")
+                elif ftag == 7:
+                    special_by_item[item_id] = True
+                    added = _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, "特效调色")
+                    if not added:
+                        _add_note(item_id, "含特效自定义调色（需满进解锁）")
+                else:
+                    _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, f"扩展区{ftag}")
+                    tex_id = core.get("TextureID") or core.get("texture_id")
+                    if tex_id is not None and str(tex_id) != "0":
+                        _add_note(item_id, f"织纹图案 #{tex_id}")
+                    tiling = core.get("Tiling") or core.get("tiling")
+                    if isinstance(tiling, (int, float)) and abs(float(tiling) - 1.0) > 1e-3:
+                        _add_note(item_id, f"图案缩放 {float(tiling):.2f}")
+                    rough = core.get("RoughnessOffset")
+                    if isinstance(rough, (int, float)) and abs(float(rough)) > 1e-4:
+                        _add_note(item_id, f"光泽偏移 {float(rough):+.2f}")
+
+    # 2. 兼容历史 clothes[].diy 格式
+    clothes_list = root.get("clothes") or (data.get("clothes") if isinstance(data, dict) else None)
+    if isinstance(clothes_list, list):
+        for entry in clothes_list:
+            if not isinstance(entry, dict):
+                continue
+            cloth_obj = entry.get("cloth") if isinstance(entry.get("cloth"), dict) else entry
+            cid = cloth_obj.get("id") or cloth_obj.get("itemId")
+            if not (isinstance(cid, (int, str)) and str(cid).isdigit()):
+                continue
+            item_id = int(cid)
+            diy = entry.get("diy")
+            if not isinstance(diy, dict):
+                continue
+            if diy.get("special_effect") or diy.get("specialEffect"):
+                special_by_item[item_id] = True
+                _add_note(item_id, "含特效自定义调色（需满进解锁）")
+            raw_od = diy.get("outfit_dye") or diy.get("outfitDye")
+            if isinstance(raw_od, list):
+                parsed_od: list[tuple[int, int, int, str]] = []
+                for idx_e, sub in enumerate(raw_od, start=1):
+                    if not isinstance(sub, dict):
+                        continue
+                    inner = next(iter(sub.values())) if len(sub) == 1 and isinstance(next(iter(sub.values())), dict) else sub
+                    tg = int(inner.get("target_group_id") or inner.get("targetGroupId") or idx_e)
+                    ft = int(inner.get("feature_tag") or inner.get("featureTag") or 1)
+                    cobj = inner.get("color") or inner.get("color_0") or inner
+                    if isinstance(cobj, dict):
+                        cg = cobj.get("color_grid") if cobj.get("color_grid") is not None else cobj.get("colorGrid")
+                        hx = linear_rgb_to_hex(cobj.get("rgba") or cobj) or ""
+                        if isinstance(cg, int) and cg != 0:
+                            parsed_od.append((tg, ft, cg, hx))
+                max_p = max((tg for tg, ft, _, _ in parsed_od if ft == 1), default=0)
+                for tg, ft, cg, hx in parsed_od:
+                    pid, slot = grid_id_to_palette(cg)
+                    dyes_by_item.setdefault(item_id, []).append(
+                        {
+                            "area_num": (max_p + tg) if ft == 3 else tg,
+                            "feature_tag": ft,
+                            "palette_id": pid,
+                            "slot": slot,
+                            "hex": hx,
+                            "role": "",
+                        }
+                    )
+
+    return dyes_by_item, special_by_item, notes_by_item
+
+
+def _append_core_color_entry(
+    dyes_by_item: dict[int, list[dict[str, Any]]],
+    item_id: int,
+    area_num: int,
+    ftag: int,
+    core: dict[str, Any],
+    role: str,
+) -> bool:
+    grid = core.get("ColorGridID")
+    if grid is None:
+        grid = core.get("ColorGridID0")
+    hex_c = linear_rgb_to_hex(core.get("TargetColor0")) or linear_rgb_to_hex(core)
+    has_grid = isinstance(grid, int) and grid != 0
+    if not has_grid and not hex_c:
+        return False
+    pid, slot = grid_id_to_palette(int(grid)) if has_grid else (-1, None)
+    dyes_by_item.setdefault(item_id, []).append(
+        {
+            "area_num": area_num,
+            "feature_tag": ftag,
+            "palette_id": pid,
+            "slot": slot,
+            "hex": hex_c or "",
+            "role": role,
+        }
+    )
+    return True
+
+
+def _quat_to_euler_deg(rot: dict[str, Any]) -> tuple[float, float, float]:
+    """将 UE 四元数 (X, Y, Z, W) 转为欧拉角（度）。"""
+    x = float(rot.get("X", 0.0) or 0.0)
+    y = float(rot.get("Y", 0.0) or 0.0)
+    z = float(rot.get("Z", 0.0) or 0.0)
+    w = float(rot.get("W", 1.0) if rot.get("W") is not None else 1.0)
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if norm > 1e-8:
+        x, y, z, w = x / norm, y / norm, z / norm, w / norm
+
+    sinr_cosp = 2.0 * (w * x + y * z)
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.degrees(math.atan2(sinr_cosp, cosr_cosp))
+
+    sinp = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+    pitch = math.degrees(math.asin(sinp))
+
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.degrees(math.atan2(siny_cosp, cosy_cosp))
+    return roll, pitch, yaw
+
+
+def _extract_customizations(data: Any, root: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """提取饰品微调（缩放/位移/旋转/隐藏/自动贴合）、版型切换与特效隐藏信息。"""
+    custom_by_item: dict[int, dict[str, Any]] = {}
+
+    def _ensure(iid: int) -> dict[str, Any]:
+        return custom_by_item.setdefault(
+            iid,
+            {"regions": [], "pattern_variant": None, "effect_hidden": False},
+        )
+
+    def _parse_bone_entry(region_label: str, entry: dict[str, Any], target: dict[str, Any]) -> None:
+        if not isinstance(entry, dict):
+            return
+        hidden = bool(entry.get("bHidden"))
+        cloth_match = entry.get("bEnableClothMatch")
+        offset = entry.get("Offset") if isinstance(entry.get("Offset"), dict) else {}
+
+        scale_obj = offset.get("Scale3D") if isinstance(offset.get("Scale3D"), dict) else {}
+        sx = float(scale_obj.get("X", 1.0) if scale_obj.get("X") is not None else 1.0)
+        sy = float(scale_obj.get("Y", 1.0) if scale_obj.get("Y") is not None else 1.0)
+        sz = float(scale_obj.get("Z", 1.0) if scale_obj.get("Z") is not None else 1.0)
+        if abs(sx - sy) < 1e-3 and abs(sy - sz) < 1e-3:
+            scale_text = f"{round(sx * 100)}%"
+        else:
+            scale_text = f"X {round(sx * 100)}% · Y {round(sy * 100)}% · Z {round(sz * 100)}%"
+
+        trans_obj = offset.get("Translation") if isinstance(offset.get("Translation"), dict) else {}
+        tx = float(trans_obj.get("X", 0.0) or 0.0)
+        ty = float(trans_obj.get("Y", 0.0) or 0.0)
+        tz = float(trans_obj.get("Z", 0.0) or 0.0)
+        if abs(tx) > 1e-3 or abs(ty) > 1e-3 or abs(tz) > 1e-3:
+            trans_text = f"X {tx:+.2f} · Y {ty:+.2f} · Z {tz:+.2f}"
+        else:
+            trans_text = "默认 (0)"
+
+        rot_obj = offset.get("Rotation") if isinstance(offset.get("Rotation"), dict) else {}
+        if rot_obj:
+            rx, ry, rz = _quat_to_euler_deg(rot_obj)
+            if abs(rx) > 0.05 or abs(ry) > 0.05 or abs(rz) > 0.05:
+                rot_text = f"X {rx:+.1f}° · Y {ry:+.1f}° · Z {rz:+.1f}°"
+            else:
+                rot_text = "默认 (0°)"
+        else:
+            rot_text = "默认 (0°)"
+
+        target["regions"].append(
+            {
+                "label": region_label,
+                "hidden": hidden,
+                "cloth_match": cloth_match if isinstance(cloth_match, bool) else None,
+                "scale_text": scale_text,
+                "translation_text": trans_text,
+                "rotation_text": rot_text,
+            }
+        )
+
+    att_map = root.get("attachmentData")
+    if isinstance(att_map, dict):
+        for k, val in att_map.items():
+            if not str(k).isdigit() or not val:
+                continue
+            iid = int(k)
+            target = _ensure(iid)
+            if isinstance(val, dict):
+                for p_idx, (pk, pv) in enumerate(val.items(), start=1):
+                    if not pv:
+                        continue
+                    if isinstance(pv, dict) and ("Offset" in pv or "BoneName" in pv or "bHidden" in pv):
+                        _parse_bone_entry(f"区域 {p_idx}", pv, target)
+                    elif isinstance(pv, dict):
+                        for b_idx, (_bk, bv) in enumerate(pv.items(), start=1):
+                            if isinstance(bv, dict):
+                                rlabel = f"版型{pk} · 区域{b_idx}" if len(val) > 1 else f"区域 {b_idx}"
+                                _parse_bone_entry(rlabel, bv, target)
+            elif isinstance(val, list):
+                for b_idx, bv in enumerate(val, start=1):
+                    if isinstance(bv, dict):
+                        _parse_bone_entry(f"区域 {b_idx}", bv, target)
+
+    # 兼容 clothes[].attachment_data
+    clothes_list = root.get("clothes") or (data.get("clothes") if isinstance(data, dict) else None)
+    if isinstance(clothes_list, list):
+        for entry in clothes_list:
+            if not isinstance(entry, dict):
+                continue
+            cloth_obj = entry.get("cloth") if isinstance(entry.get("cloth"), dict) else entry
+            cid = cloth_obj.get("id") or cloth_obj.get("itemId")
+            att = entry.get("attachment_data") or entry.get("attachmentData")
+            if isinstance(cid, (int, str)) and str(cid).isdigit() and isinstance(att, list) and att:
+                target = _ensure(int(cid))
+                for b_idx, bv in enumerate(att, start=1):
+                    if isinstance(bv, dict):
+                        _parse_bone_entry(f"区域 {b_idx}", bv, target)
+
+    # 版型切换 patternData
+    pat_map = root.get("patternData")
+    if isinstance(pat_map, dict):
+        for k, v in pat_map.items():
+            if str(k).isdigit() and isinstance(v, int) and v != 0:
+                _ensure(int(k))["pattern_variant"] = v
+
+    # 特效隐藏 nsHiddenData
+    ns_map = root.get("nsHiddenData")
+    if isinstance(ns_map, dict):
+        for k, v in ns_map.items():
+            if str(k).isdigit() and isinstance(v, int) and v != 0:
+                _ensure(int(k))["effect_hidden"] = True
+
+    return {
+        iid: info
+        for iid, info in custom_by_item.items()
+        if info["regions"] or info["pattern_variant"] is not None or info["effect_hidden"]
+    }
+
+
+class OutfitCodeAnalyzer:
+    """搭配码解析与个人衣柜/妆容匹配分析器。"""
+
+    def __init__(
+        self,
+        wardrobe_store: Any,
+        makeup_store: Any,
+        cache_dir: Path | None = OUTFIT_CODE_CACHE_DIR,
+    ) -> None:
+        self.wardrobe_store = wardrobe_store
+        self.makeup_store = makeup_store
+        self.cache_dir = cache_dir
+        self._icon_index: dict[str, dict[str, Any]] = {}
+        self._palettes_by_id: dict[int, dict[str, Any]] = {}
+        self._static_loaded = False
+        self._lock = threading.Lock()
+
+    def reload_static(self) -> None:
+        with self._lock:
+            self._static_loaded = False
+            self._icon_index = {}
+            self._palettes_by_id = {}
+        self._ensure_static()
+
+    def _ensure_static(self) -> None:
+        with self._lock:
+            if self._static_loaded:
+                return
+            if ICON_INDEX_JSON.exists():
+                try:
+                    self._icon_index = json.loads(ICON_INDEX_JSON.read_text(encoding="utf-8"))
+                except Exception:
+                    self._icon_index = {}
+            if PALETTES_JSON.exists():
+                try:
+                    pdata = json.loads(PALETTES_JSON.read_text(encoding="utf-8"))
+                    for p in pdata.get("palettes", []):
+                        pid = int(p["id"])
+                        colors = [
+                            f"#{c['hex'][0]}"
+                            for c in p.get("colors", [])
+                            if isinstance(c.get("hex"), list) and c["hex"]
+                        ]
+                        self._palettes_by_id[pid] = {
+                            "id": pid,
+                            "name": p.get("name") or PALETTE_NAMES_FALLBACK.get(pid, f"色盘 {pid}"),
+                            "colors": colors,
+                        }
+                except Exception:
+                    self._palettes_by_id = {}
+            self._static_loaded = True
+
+    def _palette_name(self, pid: int) -> str:
+        if pid < 0:
+            return "自由拉条"
+        p = self._palettes_by_id.get(pid)
+        if p:
+            return p["name"]
+        return PALETTE_NAMES_FALLBACK.get(pid, f"色盘 {pid}")
+
+    def _palette_slot_hex(self, pid: int, slot: int | None) -> str:
+        if pid <= 0 or slot is None:
+            return ""
+        p = self._palettes_by_id.get(pid)
+        if not p:
+            return ""
+        cols = p.get("colors", [])
+        if 1 <= slot <= len(cols):
+            return cols[slot - 1]
+        return ""
+
+    def analyze_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
+        """解析搭配码并返回 Box1（搭配码自身详情）与 Box2（个人衣柜/妆容匹配）结构化结果。"""
+        code = extract_share_code(raw_text)
+        if not code:
+            raise ValueError("未识别到有效搭配码")
+
+        obj_id, _raw, parsed, from_cache = fetch_outfit_payload(
+            code, cache_dir=self.cache_dir, force_refresh=force_refresh
+        )
+        return self.analyze_payload(code=code, obj_id=obj_id, data=parsed, from_cache=from_cache)
+
+    def analyze_from_cache_only(self, code: str) -> dict[str, Any] | None:
+        """仅从本地缓存分析（供仓库列表展示实时匹配摘要，不发起网络请求）。"""
+        norm = extract_share_code(code)
+        if not norm or self.cache_dir is None:
+            return None
+        cp = self.cache_dir / f"{norm}.json"
+        if cp.is_file():
+            try:
+                raw = cp.read_text(encoding="utf-8")
+                parsed = parse_native_outfit_payload(raw)
+                obj_id = decode_share_code_id(norm)
+                return self.analyze_payload(code=norm, obj_id=obj_id, data=parsed, from_cache=True)
+            except Exception:
+                pass
+        return None
+
+    def analyze_payload(
+        self,
+        code: str,
+        obj_id: str,
+        data: Any,
+        from_cache: bool = True,
+    ) -> dict[str, Any]:
+        self._ensure_static()
+        self.wardrobe_store.reload(force=False)
+        self.makeup_store.reload(force=False)
+
+        root = _extract_content_root(data)
+        wearing_ids = _extract_wearing_ids(data, root)
+        dyes_by_item, special_by_item, notes_by_item = _extract_raw_dyes(data, root)
+        custom_by_item = _extract_customizations(data, root)
+
+        clothes_items: list[dict[str, Any]] = []
+        makeup_items: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+
+        for item_id in wearing_ids:
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+
+            sid = str(item_id)
+            cloth_type = infer_cloth_type_from_item_id(item_id)
+            if cloth_type == 86:
+                continue
+
+            idx_entry = self._icon_index.get(sid)
+            mk_entry = self.makeup_store.all_by_id.get(sid)
+            in_cloth_catalog = idx_entry is not None or sid in self.wardrobe_store.all_by_id
+
+            if not in_cloth_catalog and mk_entry is None and item_id in DEFAULT_BODY_PLACEHOLDER_IDS:
+                continue
+
+            is_makeup = (mk_entry is not None) or (cloth_type in (80, 81, 82, 83, 84, 85))
+            if is_makeup:
+                item_obj = self._build_makeup_item(item_id, cloth_type, mk_entry)
+                makeup_items.append(item_obj)
+            else:
+                item_obj = self._build_cloth_item(
+                    item_id=item_id,
+                    cloth_type=cloth_type,
+                    idx_entry=idx_entry,
+                    raw_dyes=dyes_by_item.get(item_id, []),
+                    has_special_effect=special_by_item.get(item_id, False),
+                    dye_notes=notes_by_item.get(item_id, []),
+                    custom_info=custom_by_item.get(item_id),
+                )
+                clothes_items.append(item_obj)
+
+        clothes_items.sort(
+            key=lambda x: (
+                CLOTH_ORDER_MAP.get(x["cloth_type"] if x["cloth_type"] is not None else 999, 900),
+                x["id"],
+            )
+        )
+        makeup_items.sort(
+            key=lambda x: (
+                MAKEUP_ORDER_MAP.get(x["cloth_type"] if x["cloth_type"] is not None else 999, 900),
+                x["id"],
+            )
+        )
+
+        all_items = clothes_items + makeup_items
+        summary = {
+            "total": len(all_items),
+            "clothes_count": len(clothes_items),
+            "makeup_count": len(makeup_items),
+            "dyed_count": sum(1 for x in clothes_items if x["is_dyed"]),
+            "customized_count": sum(1 for x in clothes_items if x["is_customized"]),
+            "ok_count": sum(1 for x in all_items if x["match_status"] == "ok"),
+            "red_count": sum(1 for x in all_items if x["match_status"] == "red"),
+            "yellow_count": sum(1 for x in all_items if x["match_status"] == "yellow"),
+            "green_count": sum(1 for x in all_items if x["match_status"] == "green"),
+        }
+
+        suggested_title = self._suggest_title(code, clothes_items)
+
+        return {
+            "ok": True,
+            "code": code,
+            "object_id": obj_id,
+            "from_cache": from_cache,
+            "suggested_title": suggested_title,
+            "clothes_items": clothes_items,
+            "makeup_items": makeup_items,
+            "summary": summary,
+        }
+
+    def _suggest_title(self, code: str, clothes_items: list[dict[str, Any]]) -> str:
+        # 优先取连衣裙、上衣或发型的名称/套装名作为默认可读标题
+        for pref_ct in (90, 30, 10):
+            for it in clothes_items:
+                if it.get("cloth_type") == pref_ct and it.get("found"):
+                    suit = it.get("suit_name")
+                    return f"{suit} · 搭配" if suit else f"{it['name']} · 搭配"
+        return f"搭配 {code}"
+
+    def _build_makeup_item(
+        self,
+        item_id: int,
+        cloth_type: int | None,
+        mk_entry: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        sid = str(item_id)
+        owned = sid in self.makeup_store.my_by_id
+        if mk_entry:
+            name = mk_entry.get("name", sid)
+            cat_name = mk_entry.get("category_name") or CLOTH_TYPE_LABELS.get(cloth_type or 0, "妆容")
+            rarity_str = format_rarity(mk_entry.get("rarity")) or ""
+            style_zh = str(mk_entry.get("style_zh") or "")
+            set_name = mk_entry.get("set_name") or ""
+            if (IMAGES_MAKEUPS_DIR / f"{sid}.webp").is_file():
+                thumb_url = f"/images/makeups/{sid}.webp"
+            else:
+                thumb_url = ""
+            found = True
+        else:
+            name = f"未知妆容 #{sid}"
+            cat_name = CLOTH_TYPE_LABELS.get(cloth_type or 0, "妆容")
+            rarity_str = ""
+            style_zh = ""
+            set_name = ""
+            thumb_url = ""
+            found = False
+
+        status = "ok" if owned else "red"
+        status_label = "已拥有" if owned else "未拥有"
+        if owned:
+            missing_reasons = []
+        else:
+            mk_hint = f"未拥有该妆容（{cat_name}）"
+            if set_name:
+                mk_hint += f"，所属《{set_name}》"
+            missing_reasons = [mk_hint]
+
+        return {
+            "id": item_id,
+            "id_str": sid,
+            "base_id": sid,
+            "is_makeup": True,
+            "cloth_type": cloth_type,
+            "name": name,
+            "base_name": name,
+            "category_name": f"妆容/{cat_name}" if not cat_name.startswith("妆容") else cat_name,
+            "category_short": cat_name,
+            "rarity_str": rarity_str,
+            "style_zh": style_zh,
+            "tags_zh": [],
+            "suit_name": set_name,
+            "variant_type": "base",
+            "variant_label": "常规妆" if not (mk_entry and mk_entry.get("is_evolved")) else "满进妆",
+            "variant_stamp": "",
+            "thumb_url": thumb_url,
+            "onbody_url": f"/images/makeup_details/{sid}.webp" if found else "",
+            "found": found,
+            "is_dyed": False,
+            "has_special_effect": False,
+            "has_slider_dye": False,
+            "palette_count": 0,
+            "dye_area_count": 0,
+            "dye_groups": [],
+            "dye_notes": [],
+            "is_customized": False,
+            "custom_summary": None,
+            "match_status": status,
+            "match_label": status_label,
+            "owns_base": owned,
+            "owns_exact_variant": owned,
+            "dye_satisfied": True,
+            "missing_reasons": missing_reasons,
+        }
+
+    def _build_cloth_item(
+        self,
+        item_id: int,
+        cloth_type: int | None,
+        idx_entry: dict[str, Any] | None,
+        raw_dyes: list[dict[str, Any]],
+        has_special_effect: bool,
+        dye_notes: list[str],
+        custom_info: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        sid = str(item_id)
+        if idx_entry:
+            base_id = str(idx_entry.get("base_id") or sid)
+            variant_type = str(idx_entry.get("variant_type") or "base")
+            req_evo = int(idx_entry.get("evolution_stage", 0) or 0)
+            variant_name = idx_entry.get("variant_name") or ""
+            cat_name = idx_entry.get("category_name") or CLOTH_TYPE_LABELS.get(cloth_type or 0, "未知部位")
+        else:
+            variant_type, req_evo, base_id = _infer_variant_from_id(item_id)
+            variant_name = ""
+            cat_name = CLOTH_TYPE_LABELS.get(cloth_type or 0, "未知部位")
+
+        full = self.wardrobe_store.all_by_id.get(base_id) or self.wardrobe_store.all_by_id.get(sid)
+        if full:
+            base_id = str(full["id"])
+            cat_name = full.get("category_name") or cat_name
+        found = full is not None or idx_entry is not None
+
+        base_name = (full.get("name") if full else "") or (idx_entry.get("base_name") if idx_entry else "") or f"未知部件 #{sid}"
+        display_name = variant_name or base_name
+        rarity_str = format_rarity(full.get("version") or full.get("rarity")) if full else ""
+        style_zh = str(full.get("style_zh") or "") if full else ""
+        tags_zh = list(full.get("tags_zh") or format_tags(full.get("tag_ids"))) if full else []
+        suit_obj = full.get("suit") if full else None
+        suit_name = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+        suit_completed = bool(isinstance(suit_obj, dict) and str(suit_obj.get("id", "")) in self.wardrobe_store.completed_suit_ids)
+
+        # 确认本地衣柜拥有状态
+        my_rec = self.wardrobe_store.my_by_id.get(base_id)
+        owns_base = my_rec is not None
+        my_glowed = bool(my_rec.get("glowed_up")) if my_rec else False
+        my_evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0
+
+        if not owns_base:
+            owns_exact_variant = False
+        elif variant_type == "base":
+            owns_exact_variant = True
+        else:
+            owned_ids = set(str(x) for x in my_rec.get("owned_icon_ids", []))
+            known_vids: set[str] = {base_id}
+            if full:
+                if full.get("glow_up") and full["glow_up"].get("id"):
+                    known_vids.add(str(full["glow_up"]["id"]))
+                for ev in full.get("evolutions", []):
+                    if ev.get("id"):
+                        known_vids.add(str(ev["id"]))
+            if owned_ids & known_vids:
+                owns_exact_variant = sid in owned_ids
+            elif variant_type == "glow_up":
+                owns_exact_variant = my_glowed
+            else:
+                owns_exact_variant = my_evo >= req_evo and req_evo > 0
+
+        # 染色色盘与解锁条件分析
+        palette_tier_map: dict[int, str] = {}
+        if full and isinstance(full.get("dye_palettes"), dict):
+            for tk, plist in full["dye_palettes"].items():
+                if not isinstance(plist, list):
+                    continue
+                for p in plist:
+                    if isinstance(p, dict) and p.get("id") is not None:
+                        palette_tier_map[int(p["id"])] = tk
+
+        max_evo_stage = max((int(e.get("stage", 0) or 0) for e in ((full or {}).get("evolutions") or [])), default=3)
+        dye_groups, palette_ids, has_slider_dye = self._aggregate_dyes(
+            raw_dyes=raw_dyes,
+            palette_tier_map=palette_tier_map,
+            owns_base=owns_base,
+            suit_completed=suit_completed,
+            my_glowed=my_glowed,
+            my_evo=my_evo,
+            max_evo_stage=max_evo_stage,
+        )
+
+        is_dyed = bool(dye_groups or has_special_effect or dye_notes)
+        cur_evo_txt = f"当前仅{my_evo}进" if my_evo > 0 else "当前未进化"
+
+        suit_prog_txt = ""
+        if isinstance(suit_obj, dict) and suit_obj.get("id"):
+            sid_suit = str(suit_obj["id"])
+            suit_rec = next((s for s in self.wardrobe_store.suits_list if str(s.get("id", "")) == sid_suit), None)
+            if suit_rec:
+                parts = [str(p) for p in suit_rec.get("piece_ids", suit_rec.get("cloth_ids", []))]
+                if parts:
+                    have_cnt = sum(1 for p in parts if p in self.wardrobe_store.my_by_id)
+                    suit_prog_txt = f"（当前 {have_cnt}/{len(parts)} 件）"
+
+        owned_forms: list[str] = []
+        if owns_base:
+            owned_forms.append("原色")
+            if my_glowed:
+                owned_forms.append("焕新")
+            for st_i in range(1, my_evo + 1):
+                owned_forms.append("满进" if (st_i == max_evo_stage and max_evo_stage >= 3) else f"{st_i}进")
+        owned_forms_txt = "、".join(owned_forms) if owned_forms else "无"
+
+        missing_dye_reasons: list[str] = []
+        if is_dyed and owns_base:
+            if has_special_effect and my_evo < max_evo_stage:
+                missing_dye_reasons.append(f"特效染色需满进（{max_evo_stage}进，{cur_evo_txt}）")
+            if has_slider_dye and my_evo < max_evo_stage:
+                missing_dye_reasons.append(f"自由拉条色盘需满进（{max_evo_stage}进，{cur_evo_txt}）")
+            for dg in dye_groups:
+                if dg["palette_id"] > 0 and dg["unlocked"] is False:
+                    tk = dg["tier_key"]
+                    if tk == "tier_1" and suit_name:
+                        reason = f"需集齐套装《{suit_name}》{suit_prog_txt}"
+                    elif tk == "tier_2":
+                        reason = "需完成焕新（当前未焕新）"
+                    elif tk == "tier_3":
+                        reason = f"需进化至1进（{cur_evo_txt}）"
+                    elif tk == "tier_4":
+                        reason = f"需进化至2进（{cur_evo_txt}）"
+                    elif tk == "tier_5":
+                        reason = f"需满进解锁（{cur_evo_txt}）"
+                    else:
+                        reason = dg["unlock_hint"]
+                    missing_dye_reasons.append(f"色盘「{dg['palette_name']}」{reason}")
+
+        # 去重保持顺序
+        missing_dye_reasons = list(dict.fromkeys(missing_dye_reasons))
+        dye_satisfied = len(missing_dye_reasons) == 0
+
+        v_txt = VARIANT_LABELS.get(variant_type, "原色")
+        missing_reasons: list[str] = []
+        if not owns_base:
+            match_status = "red"
+            match_label = f"未拥有（{v_txt}）" if variant_type != "base" else "未拥有"
+            if variant_type == "base":
+                msg = f"未拥有该部件（原色）"
+            else:
+                msg = f"未拥有该部件，搭配码使用「{v_txt}」形态（原件：{base_name}）"
+            if suit_name:
+                msg += f" · 套装《{suit_name}》"
+            missing_reasons.append(msg)
+        elif is_dyed and not dye_satisfied:
+            match_status = "yellow"
+            match_label = "缺染色条件"
+            missing_reasons.extend(missing_dye_reasons)
+            if not owns_exact_variant:
+                missing_reasons.append(f"同时缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）")
+        elif not owns_exact_variant:
+            match_status = "green"
+            match_label = f"缺少{v_txt}"
+            missing_reasons.append(f"缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）")
+        else:
+            match_status = "ok"
+            match_label = "已拥有"
+
+        cshort = cat_name.split("/")[-1] if "/" in cat_name else cat_name
+        if (IMAGES_CLOTHES_DIR / f"{sid}.webp").is_file():
+            thumb_url = f"/images/clothes/{sid}.webp"
+        elif (IMAGES_CLOTHES_DIR / f"{base_id}.webp").is_file():
+            thumb_url = f"/images/clothes/{base_id}.webp"
+        else:
+            thumb_url = ""
+
+        return {
+            "id": item_id,
+            "id_str": sid,
+            "base_id": base_id,
+            "is_makeup": False,
+            "cloth_type": cloth_type,
+            "name": display_name,
+            "base_name": base_name,
+            "category_name": cat_name,
+            "category_short": cshort,
+            "rarity_str": rarity_str,
+            "style_zh": style_zh,
+            "tags_zh": tags_zh,
+            "suit_name": suit_name,
+            "variant_type": variant_type,
+            "variant_label": VARIANT_LABELS.get(variant_type, "原色"),
+            "variant_stamp": VARIANT_SHORT_STAMPS.get(variant_type, ""),
+            "thumb_url": thumb_url,
+            "onbody_url": f"/images/details/{base_id}.webp" if full else "",
+            "found": found,
+            "is_dyed": is_dyed,
+            "has_special_effect": has_special_effect,
+            "has_slider_dye": has_slider_dye,
+            "palette_count": len(palette_ids),
+            "dye_area_count": len({(d["feature_tag"], d["area_num"]) for d in raw_dyes}),
+            "dye_groups": dye_groups,
+            "dye_notes": dye_notes,
+            "is_customized": custom_info is not None,
+            "custom_summary": custom_info,
+            "match_status": match_status,
+            "match_label": match_label,
+            "owns_base": owns_base,
+            "owns_exact_variant": owns_exact_variant,
+            "dye_satisfied": dye_satisfied,
+            "missing_reasons": missing_reasons,
+        }
+
+    def _aggregate_dyes(
+        self,
+        raw_dyes: list[dict[str, Any]],
+        palette_tier_map: dict[int, str],
+        owns_base: bool,
+        suit_completed: bool,
+        my_glowed: bool,
+        my_evo: int,
+        max_evo_stage: int,
+    ) -> tuple[list[dict[str, Any]], list[int], bool]:
+        if not raw_dyes:
+            return [], [], False
+
+        grouped: dict[int, dict[str, Any]] = {}
+        has_slider = False
+
+        for d in raw_dyes:
+            pid = int(d.get("palette_id", -1))
+            slot = d.get("slot")
+            hex_c = d.get("hex") or self._palette_slot_hex(pid, slot) or "#cccccc"
+            area_num = int(d.get("area_num", 1) or 1)
+            role = d.get("role") or ""
+            if pid < 0:
+                has_slider = True
+
+            if pid not in grouped:
+                if pid < 0:
+                    tier_key = "slider"
+                    tier_label, unlock_hint = "满进解锁", f"需进化至{max_evo_stage}进/满进"
+                    unlocked = owns_base and (my_evo >= max_evo_stage)
+                else:
+                    tier_key = palette_tier_map.get(pid, "")
+                    if tier_key:
+                        tier_label, unlock_hint = TIER_RULES.get(tier_key, (tier_key, "需满足解锁条件"))
+                        unlocked = is_tier_unlocked(tier_key, owns_base, suit_completed, my_glowed, my_evo)
+                    else:
+                        tier_label, unlock_hint = "", ""
+                        unlocked = None
+
+                grouped[pid] = {
+                    "palette_id": pid,
+                    "palette_name": self._palette_name(pid),
+                    "tier_key": tier_key,
+                    "tier_label": tier_label,
+                    "unlock_hint": unlock_hint,
+                    "unlocked": unlocked,
+                    "_swatch_map": {},
+                }
+
+            skey = (slot, hex_c, role)
+            sw_map = grouped[pid]["_swatch_map"]
+            if skey not in sw_map:
+                sw_map[skey] = {
+                    "slot": slot,
+                    "hex": hex_c,
+                    "role": role,
+                    "areas": [],
+                }
+            if area_num not in sw_map[skey]["areas"]:
+                sw_map[skey]["areas"].append(area_num)
+
+        out_groups: list[dict[str, Any]] = []
+        for pid, g in grouped.items():
+            swatches = []
+            for sw in g["_swatch_map"].values():
+                areas = sorted(sw["areas"])
+                if len(areas) == 1:
+                    area_text = f"区域{areas[0]:02d}"
+                elif len(areas) <= 3:
+                    area_text = "区域" + "/".join(f"{a:02d}" for a in areas)
+                else:
+                    area_text = f"共{len(areas)}个区域"
+                swatches.append(
+                    {
+                        "slot": sw["slot"],
+                        "hex": sw["hex"],
+                        "role": sw["role"],
+                        "areas": areas,
+                        "area_text": area_text,
+                    }
+                )
+            out_groups.append(
+                {
+                    "palette_id": pid,
+                    "palette_name": g["palette_name"],
+                    "tier_key": g["tier_key"],
+                    "tier_label": g["tier_label"],
+                    "unlock_hint": g["unlock_hint"],
+                    "unlocked": g["unlocked"],
+                    "swatches": swatches,
+                }
+            )
+
+        return out_groups, list(grouped.keys()), has_slider
+
+
+class _WarehouseStore:
+    """仓库持久化存储（当前包含「搭配码」子分区）。"""
+
+    def __init__(self, path: Path = WAREHOUSE_JSON) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = {"version": 2, "outfit_codes": [], "custom_outfit_codes": []}
+        self._loaded = False
+
+    def reload(self) -> None:
+        with self._lock:
+            self._load(force=True)
+
+    def _load(self, force: bool = False) -> dict[str, Any]:
+        if self._loaded and not force:
+            return self._data
+        if self.path.exists():
+            try:
+                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    codes = loaded.get("outfit_codes")
+                    customs = loaded.get("custom_outfit_codes")
+                    self._data = {
+                        "version": 2,
+                        "outfit_codes": codes if isinstance(codes, list) else [],
+                        "custom_outfit_codes": customs if isinstance(customs, list) else [],
+                    }
+                    self._loaded = True
+                    return self._data
+            except Exception:
+                pass
+        self._data = {"version": 2, "outfit_codes": [], "custom_outfit_codes": []}
+        self._loaded = True
+        return self._data
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def has_outfit_code(self, code: str) -> bool:
+        norm = extract_share_code(code) or code
+        with self._lock:
+            data = self._load(force=False)
+            return any(rec.get("code") == norm for rec in data["outfit_codes"])
+
+    def get_outfit_code(self, code: str) -> dict[str, Any] | None:
+        norm = extract_share_code(code) or code
+        with self._lock:
+            data = self._load(force=False)
+            for rec in data["outfit_codes"]:
+                if rec.get("code") == norm:
+                    return dict(rec)
+        return None
+
+    def save_outfit_code(
+        self,
+        code: str,
+        analysis: dict[str, Any],
+        title: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        norm = extract_share_code(code)
+        if not norm:
+            raise ValueError("无效搭配码，无法保存至仓库。")
+
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        summary = analysis.get("summary") or {}
+        clothes_items = analysis.get("clothes_items") or []
+        makeup_items = analysis.get("makeup_items") or []
+
+        preview_items = []
+        for it in (clothes_items + makeup_items)[:8]:
+            preview_items.append(
+                {
+                    "id": str(it.get("id", "")),
+                    "name": it.get("name", ""),
+                    "thumb_url": it.get("thumb_url", ""),
+                    "is_makeup": bool(it.get("is_makeup")),
+                }
+            )
+
+        with self._lock:
+            data = self._load(force=False)
+            existing_idx = next(
+                (i for i, rec in enumerate(data["outfit_codes"]) if rec.get("code") == norm),
+                None,
+            )
+            if existing_idx is not None:
+                old = data["outfit_codes"][existing_idx]
+                rec = {
+                    "id": norm,
+                    "code": norm,
+                    "title": title.strip() if title.strip() else (old.get("title") or analysis.get("suggested_title") or f"搭配 {norm}"),
+                    "note": note.strip() if note else old.get("note", ""),
+                    "created_at": old.get("created_at") or now,
+                    "updated_at": now,
+                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
+                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
+                    "dyed_count": int(summary.get("dyed_count", 0)),
+                    "customized_count": int(summary.get("customized_count", 0)),
+                    "preview_items": preview_items,
+                }
+                data["outfit_codes"][existing_idx] = rec
+                updated = True
+            else:
+                rec = {
+                    "id": norm,
+                    "code": norm,
+                    "title": title.strip() or analysis.get("suggested_title") or f"搭配 {norm}",
+                    "note": note.strip(),
+                    "created_at": now,
+                    "updated_at": now,
+                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
+                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
+                    "dyed_count": int(summary.get("dyed_count", 0)),
+                    "customized_count": int(summary.get("customized_count", 0)),
+                    "preview_items": preview_items,
+                }
+                data["outfit_codes"].append(rec)
+                updated = False
+
+            self._save()
+            return {"ok": True, "updated": updated, "item": dict(rec), "count": len(data["outfit_codes"])}
+
+    def update_outfit_code_meta(self, code: str, title: str, note: str) -> dict[str, Any]:
+        norm = extract_share_code(code) or code
+        with self._lock:
+            data = self._load(force=False)
+            for rec in data["outfit_codes"]:
+                if rec.get("code") == norm:
+                    rec["title"] = title.strip() or f"搭配 {norm}"
+                    rec["note"] = note.strip()
+                    rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "item": dict(rec)}
+        return {"ok": False, "error": "未找到该搭配码记录"}
+
+    def delete_outfit_code(self, code: str) -> dict[str, Any]:
+        norm = extract_share_code(code) or code
+        with self._lock:
+            data = self._load(force=False)
+            before = len(data["outfit_codes"])
+            data["outfit_codes"] = [rec for rec in data["outfit_codes"] if rec.get("code") != norm]
+            removed = before - len(data["outfit_codes"])
+            if removed > 0:
+                self._save()
+                return {"ok": True, "removed": removed, "count": len(data["outfit_codes"])}
+        return {"ok": False, "error": "未找到该搭配码记录", "count": len(data["outfit_codes"])}
+
+    def list_outfit_codes(
+        self,
+        search: str = "",
+        analyzer: OutfitCodeAnalyzer | None = None,
+    ) -> dict[str, Any]:
+        kw = (search or "").strip().lower()
+        with self._lock:
+            data = self._load(force=False)
+            all_recs = [dict(r) for r in data["outfit_codes"]]
+
+        all_recs.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
+        total_all = len(all_recs)
+
+        filtered = []
+        for rec in all_recs:
+            if kw:
+                hay = " ".join(
+                    [
+                        str(rec.get("code", "")),
+                        str(rec.get("title", "")),
+                        str(rec.get("note", "")),
+                        " ".join(str(p.get("name", "")) for p in rec.get("preview_items", [])),
+                    ]
+                ).lower()
+                if kw not in hay:
+                    continue
+            if analyzer is not None:
+                cached = analyzer.analyze_from_cache_only(rec.get("code", ""))
+                if cached and cached.get("ok"):
+                    rec["live_summary"] = cached["summary"]
+            filtered.append(rec)
+
+        return {
+            "ok": True,
+            "total": total_all,
+            "filtered_total": len(filtered),
+            "items": filtered,
+        }
+
+    # -------------------- 自定义搭配码子分区（含手动采纳平替） --------------------
+    def save_custom_outfit_code(
+        self,
+        source_code: str,
+        analysis: dict[str, Any],
+        replacements: dict[str, dict[str, Any]],
+        custom_id: str = "",
+        title: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        norm = extract_share_code(source_code) or source_code.strip()
+        if not norm:
+            raise ValueError("缺少原搭配码，无法自定义保存。")
+        clean_rep: dict[str, dict[str, Any]] = {}
+        if isinstance(replacements, dict):
+            for k, v in replacements.items():
+                if not isinstance(v, dict):
+                    continue
+                clean_rep[str(k)] = {
+                    "target_key": str(k),
+                    "target_id": str(v.get("target_id") or ""),
+                    "target_name": str(v.get("target_name") or ""),
+                    "sub_id": str(v.get("sub_id") or v.get("id_str") or ""),
+                    "sub_base_id": str(v.get("sub_base_id") or v.get("base_id") or ""),
+                    "sub_name": str(v.get("sub_name") or v.get("name") or ""),
+                    "sub_variant_label": str(v.get("sub_variant_label") or v.get("variant_label") or "原色"),
+                    "sub_variant_stamp": str(v.get("sub_variant_stamp") or v.get("variant_stamp") or ""),
+                    "sub_thumb_url": str(v.get("sub_thumb_url") or v.get("thumb_url") or ""),
+                    "sub_onbody_url": str(v.get("sub_onbody_url") or v.get("onbody_url") or ""),
+                    "sub_dye_advice_text": str(v.get("sub_dye_advice_text") or v.get("dye_advice_text") or ""),
+                    "match_pct": int(v.get("match_pct") or 0),
+                }
+        if not clean_rep:
+            raise ValueError("尚未采纳任何平替部件。")
+
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        summary = analysis.get("summary") or {}
+        clothes_items = analysis.get("clothes_items") or []
+        makeup_items = analysis.get("makeup_items") or []
+
+        preview_items = []
+        for it in (clothes_items + makeup_items)[:8]:
+            key = f"{'m' if it.get('is_makeup') else 'c'}_{it.get('id_str', it.get('id', ''))}"
+            rep = clean_rep.get(key)
+            if rep:
+                preview_items.append(
+                    {
+                        "id": rep["sub_id"],
+                        "name": rep["sub_name"],
+                        "thumb_url": rep["sub_thumb_url"],
+                        "is_makeup": bool(it.get("is_makeup")),
+                        "is_replaced": True,
+                    }
+                )
+            else:
+                preview_items.append(
+                    {
+                        "id": str(it.get("id", "")),
+                        "name": it.get("name", ""),
+                        "thumb_url": it.get("thumb_url", ""),
+                        "is_makeup": bool(it.get("is_makeup")),
+                        "is_replaced": False,
+                    }
+                )
+
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.setdefault("custom_outfit_codes", [])
+            existing_idx = None
+            if custom_id:
+                existing_idx = next((i for i, r in enumerate(lst) if r.get("id") == custom_id), None)
+
+            base_title = analysis.get("suggested_title") or f"搭配 {norm}"
+            default_title = f"{base_title}（自定义）" if not base_title.endswith("（自定义）") else base_title
+
+            if existing_idx is not None:
+                old = lst[existing_idx]
+                rec = {
+                    "id": old["id"],
+                    "code": norm,
+                    "title": title.strip() if title.strip() else (old.get("title") or default_title),
+                    "note": note.strip() if note else old.get("note", ""),
+                    "created_at": old.get("created_at") or now,
+                    "updated_at": now,
+                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
+                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
+                    "dyed_count": int(summary.get("dyed_count", 0)),
+                    "customized_count": int(summary.get("customized_count", 0)),
+                    "replaced_count": len(clean_rep),
+                    "replacements": clean_rep,
+                    "preview_items": preview_items,
+                }
+                lst[existing_idx] = rec
+                updated = True
+            else:
+                new_id = f"custom_{norm.rstrip('#')}_{dt.datetime.now().strftime('%Y%m%d%H%M%S')}"
+                rec = {
+                    "id": new_id,
+                    "code": norm,
+                    "title": title.strip() or default_title,
+                    "note": note.strip(),
+                    "created_at": now,
+                    "updated_at": now,
+                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
+                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
+                    "dyed_count": int(summary.get("dyed_count", 0)),
+                    "customized_count": int(summary.get("customized_count", 0)),
+                    "replaced_count": len(clean_rep),
+                    "replacements": clean_rep,
+                    "preview_items": preview_items,
+                }
+                lst.append(rec)
+                updated = False
+
+            self._save()
+            return {"ok": True, "updated": updated, "item": dict(rec), "count": len(lst)}
+
+    def update_custom_outfit_code_meta(self, custom_id: str, title: str, note: str) -> dict[str, Any]:
+        with self._lock:
+            data = self._load(force=False)
+            for rec in data.get("custom_outfit_codes", []):
+                if rec.get("id") == custom_id:
+                    rec["title"] = title.strip() or rec.get("title") or f"自定义搭配 {rec.get('code', '')}"
+                    rec["note"] = note.strip()
+                    rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "item": dict(rec)}
+        return {"ok": False, "error": "未找到该自定义搭配记录"}
+
+    def delete_custom_outfit_code(self, custom_id: str) -> dict[str, Any]:
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.get("custom_outfit_codes", [])
+            before = len(lst)
+            data["custom_outfit_codes"] = [rec for rec in lst if rec.get("id") != custom_id]
+            removed = before - len(data["custom_outfit_codes"])
+            if removed > 0:
+                self._save()
+                return {"ok": True, "removed": removed, "count": len(data["custom_outfit_codes"])}
+        return {"ok": False, "error": "未找到该自定义搭配记录", "count": len(data.get("custom_outfit_codes", []))}
+
+    def list_custom_outfit_codes(
+        self,
+        search: str = "",
+        analyzer: OutfitCodeAnalyzer | None = None,
+    ) -> dict[str, Any]:
+        kw = (search or "").strip().lower()
+        with self._lock:
+            data = self._load(force=False)
+            all_recs = [dict(r) for r in data.get("custom_outfit_codes", [])]
+
+        all_recs.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
+        total_all = len(all_recs)
+
+        filtered = []
+        for rec in all_recs:
+            if kw:
+                rep_names = " ".join(
+                    str(v.get("sub_name", "")) + " " + str(v.get("target_name", ""))
+                    for v in (rec.get("replacements") or {}).values()
+                    if isinstance(v, dict)
+                )
+                hay = " ".join(
+                    [
+                        str(rec.get("code", "")),
+                        str(rec.get("title", "")),
+                        str(rec.get("note", "")),
+                        rep_names,
+                        " ".join(str(p.get("name", "")) for p in rec.get("preview_items", [])),
+                    ]
+                ).lower()
+                if kw not in hay:
+                    continue
+            if analyzer is not None:
+                cached = analyzer.analyze_from_cache_only(rec.get("code", ""))
+                if cached and cached.get("ok"):
+                    rec["live_summary"] = cached["summary"]
+            filtered.append(rec)
+
+        return {
+            "ok": True,
+            "total": total_all,
+            "filtered_total": len(filtered),
+            "items": filtered,
+        }

@@ -1,0 +1,366 @@
+"""
+NIKKI++ 自动更新框架与个人数据导出/导入（本地迁移）工具
+
+远程更新清单 JSON 约定格式（挂在私有/发布地址上即可启用）：
+{
+  "app_version": "1.0.1",
+  "data_version": "3.0.2",
+  "notes": "更新说明文本",
+  "package_url": "https://example.com/nikki_update_1.0.1.zip",
+  "sha256": "可选的压缩包 sha256 校验值"
+}
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
+
+APP_VERSION = "1.0.0"
+
+# 远程更新清单地址（指向仓库 update/update_manifest.json）
+UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
+
+
+def cleanup_old_update_files(base_dir: Path | None = None) -> int:
+    """清理上次热更新替换可执行文件/DLL 后遗留的 .old 临时文件。"""
+    root = (base_dir or ROOT_DIR).resolve()
+    removed = 0
+    for old_p in root.rglob("*.old"):
+        try:
+            if old_p.is_file():
+                old_p.unlink()
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+PERSONAL_RELATIVE_FILES: tuple[str, ...] = (
+    "data/my_wardrobe.json",
+    "data/my_wardrobe.csv",
+    "data/my_makeups.json",
+    "data/my_makeups.csv",
+    "data/warehouse.json",
+    "data/unmatched.json",
+    "data/unmatched_makeups.json",
+    "app_settings.json",
+    "appearance_config.json",
+    "recorder_config.json",
+)
+
+PERSONAL_ALLOWLIST: frozenset[str] = frozenset(PERSONAL_RELATIVE_FILES)
+
+# 更新覆盖时严禁触碰的个人数据/截图/设置/自定义主题路径，确保更新只替换程序与公开图鉴
+PROTECTED_USER_PREFIXES: tuple[str, ...] = (
+    "captures/",
+    "captures_makeup/",
+    "exports/",
+    "data/unmatched/",
+    "data/unmatched_makeups/",
+    "data/outfit_code_cache/",
+    "assets/custom_",
+)
+
+
+def _is_protected_user_path(norm_rel: str) -> bool:
+    low = norm_rel.replace("\\", "/").lstrip("/").lower()
+    if low in {p.lower() for p in PERSONAL_RELATIVE_FILES}:
+        return True
+    return any(low.startswith(pref.lower()) for pref in PROTECTED_USER_PREFIXES)
+
+
+def _parse_ver(v: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for seg in str(v or "").strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in seg if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+        else:
+            break
+    return tuple(parts) if parts else (0,)
+
+
+def _read_local_data_version() -> str:
+    if META_JSON.is_file():
+        try:
+            obj = json.loads(META_JSON.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return str(obj.get("game_version") or "")
+        except Exception:
+            pass
+    return ""
+
+
+def get_local_version_info() -> dict[str, Any]:
+    return {
+        "app_version": APP_VERSION,
+        "data_version": _read_local_data_version(),
+        "configured": bool(UPDATE_MANIFEST_URL.strip()),
+    }
+
+
+def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, Any]:
+    local_data_ver = _read_local_data_version()
+    base: dict[str, Any] = {
+        "ok": True,
+        "enabled": bool(enabled),
+        "configured": bool(UPDATE_MANIFEST_URL.strip()),
+        "has_update": False,
+        "status": "up_to_date",
+        "label": "已是最新",
+        "app_version": APP_VERSION,
+        "data_version": local_data_ver,
+        "latest_version": APP_VERSION,
+        "latest_data_version": local_data_ver,
+        "package_url": "",
+        "sha256": "",
+        "notes": "",
+        "message": "",
+    }
+    if not enabled:
+        base["status"] = "disabled"
+        base["message"] = "已关闭获取更新"
+        return base
+
+    manifest_url = UPDATE_MANIFEST_URL.strip()
+    if not manifest_url:
+        base["message"] = "暂未配置远程更新源"
+        return base
+
+    try:
+        req = urllib.request.Request(
+            manifest_url,
+            headers={"User-Agent": f"NIKKI++/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        remote = json.loads(raw)
+        if not isinstance(remote, dict):
+            raise ValueError("更新清单格式无效")
+        latest_app = str(remote.get("app_version") or APP_VERSION).strip()
+        latest_data = str(remote.get("data_version") or local_data_ver).strip()
+        pkg_url = str(remote.get("package_url") or "").strip()
+        sha = str(remote.get("sha256") or "").strip().lower()
+        notes = str(remote.get("notes") or "").strip()
+
+        has_app_upd = _parse_ver(latest_app) > _parse_ver(APP_VERSION)
+        has_data_upd = bool(latest_data) and _parse_ver(latest_data) > _parse_ver(local_data_ver)
+        has_update = has_app_upd or has_data_upd
+
+        base.update(
+            {
+                "has_update": has_update,
+                "status": "update_available" if has_update else "up_to_date",
+                "label": "需要更新" if has_update else "已是最新",
+                "latest_version": latest_app,
+                "latest_data_version": latest_data,
+                "package_url": pkg_url,
+                "sha256": sha,
+                "notes": notes,
+                "message": "发现新版本，点击即可更新" if has_update else "当前已是最新版本",
+            }
+        )
+        return base
+    except Exception as exc:
+        base["ok"] = False
+        base["status"] = "up_to_date"
+        base["message"] = f"检查更新失败：{exc}"
+        return base
+
+
+def _is_safe_rel_path(member_name: str) -> Path | None:
+    norm = member_name.replace("\\", "/").lstrip("/")
+    if not norm or norm.endswith("/"):
+        return None
+    if ":" in norm or norm.startswith("/"):
+        return None
+    parts = norm.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return Path(*parts)
+
+
+def apply_update(package_url: str, sha256: str = "", timeout: float = 30.0) -> dict[str, Any]:
+    url = str(package_url or "").strip()
+    if not url:
+        return {"ok": False, "error": "暂未配置远程更新仓库地址"}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            blob = resp.read()
+        expected = str(sha256 or "").strip().lower()
+        if expected:
+            actual = hashlib.sha256(blob).hexdigest().lower()
+            if actual != expected:
+                return {"ok": False, "error": "更新包校验失败（SHA256 不匹配）"}
+
+        updated_files = 0
+        skipped_protected = 0
+        replaced_locked = 0
+        root_resolved = ROOT_DIR.resolve()
+        with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
+            members = [info for info in zf.infolist() if not info.is_dir()]
+            # 若发布包把所有文件放在单一顶层目录（例如 NIKKI++/）内，自动剥离该前缀
+            top_segments = {
+                info.filename.replace("\\", "/").lstrip("/").split("/")[0]
+                for info in members
+                if "/" in info.filename.replace("\\", "/").lstrip("/")
+            }
+            strip_prefix = ""
+            if len(top_segments) == 1:
+                only_top = next(iter(top_segments))
+                if all(
+                    info.filename.replace("\\", "/").lstrip("/").startswith(only_top + "/")
+                    for info in members
+                ):
+                    strip_prefix = only_top + "/"
+
+            for info in members:
+                raw_name = info.filename.replace("\\", "/").lstrip("/")
+                if strip_prefix and raw_name.startswith(strip_prefix):
+                    raw_name = raw_name[len(strip_prefix) :]
+                rel = _is_safe_rel_path(raw_name)
+                if rel is None:
+                    continue
+                if _is_protected_user_path(rel.as_posix()):
+                    skipped_protected += 1
+                    continue
+                target = (root_resolved / rel).resolve()
+                if not target.is_relative_to(root_resolved):
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data_bytes = zf.read(info.filename)
+                try:
+                    target.write_bytes(data_bytes)
+                except PermissionError:
+                    # Windows 下正在运行的 exe/pyd/dll 无法直接覆盖，先改名为 .old 再写入新文件
+                    backup = target.with_name(target.name + ".old")
+                    try:
+                        if backup.exists():
+                            backup.unlink()
+                    except Exception:
+                        pass
+                    target.rename(backup)
+                    target.write_bytes(data_bytes)
+                    replaced_locked += 1
+                updated_files += 1
+        msg = f"更新已完成（已更新 {updated_files} 个文件，已保留全部个人数据与设置）"
+        if replaced_locked > 0:
+            msg += "；主程序已更新，请重启 NIKKI++ 生效"
+        return {
+            "ok": True,
+            "updated_files": updated_files,
+            "skipped_protected": skipped_protected,
+            "requires_restart": replaced_locked > 0,
+            "message": msg,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"更新失败：{exc}"}
+
+
+def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
+    found: list[tuple[str, Path]] = []
+    for rel in PERSONAL_RELATIVE_FILES:
+        p = base_dir / rel
+        if p.is_file():
+            found.append((rel, p))
+    assets_dir = base_dir / "assets"
+    if assets_dir.is_dir():
+        for p in sorted(assets_dir.iterdir()):
+            if p.is_file() and p.name.startswith("custom_"):
+                found.append((f"assets/{p.name}", p))
+    return found
+
+
+def export_personal_data(
+    base_dir: Path | None = None,
+    out_dir: Path | None = None,
+    reveal_in_explorer: bool = True,
+) -> dict[str, Any]:
+    root = (base_dir or ROOT_DIR).resolve()
+    export_dir = (out_dir or (root / "exports")).resolve()
+    export_dir.mkdir(parents=True, exist_ok=True)
+
+    files = _collect_personal_files(root)
+    ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    zip_path = export_dir / f"NIKKI++_个人数据_{ts}.zip"
+
+    manifest = {
+        "app_version": APP_VERSION,
+        "data_version": _read_local_data_version(),
+        "exported_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "files": [rel for rel, _ in files],
+    }
+
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        for rel, full_p in files:
+            zf.write(full_p, arcname=rel)
+
+    if reveal_in_explorer and sys.platform == "win32":
+        try:
+            subprocess.Popen(["explorer", "/select,", str(zip_path)])
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "path": str(zip_path),
+        "dir": str(export_dir),
+        "file_count": len(files),
+    }
+
+
+def _is_allowed_personal_member(norm_rel: str) -> bool:
+    if norm_rel in PERSONAL_ALLOWLIST:
+        return True
+    if norm_rel.startswith("assets/custom_") and "/" not in norm_rel[len("assets/"):]:
+        return True
+    return False
+
+
+def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[str, Any]:
+    zp = Path(zip_path)
+    if not zp.is_file():
+        return {"ok": False, "error": "所选备份文件不存在"}
+
+    root = (base_dir or ROOT_DIR).resolve()
+    restored: list[str] = []
+    try:
+        with zipfile.ZipFile(zp, "r") as zf:
+            for info in zf.infolist():
+                rel = _is_safe_rel_path(info.filename)
+                if rel is None:
+                    continue
+                norm_rel = rel.as_posix()
+                if not _is_allowed_personal_member(norm_rel):
+                    continue
+                target = (root / rel).resolve()
+                if not target.is_relative_to(root):
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info.filename))
+                restored.append(norm_rel)
+    except zipfile.BadZipFile:
+        return {"ok": False, "error": "文件不是有效的 ZIP 备份包"}
+    except Exception as exc:
+        return {"ok": False, "error": f"导入失败：{exc}"}
+
+    if not restored:
+        return {"ok": False, "error": "备份包中未找到可恢复的个人数据文件"}
+
+    return {
+        "ok": True,
+        "restored_files": restored,
+        "count": len(restored),
+    }

@@ -1,0 +1,1126 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="atelier">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NIKKI++</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 可自定义半透明内置底面层 -->
+    <div id="backdrop-layer" class="backdrop-layer">
+      <div id="backdrop-image" class="backdrop-image"></div>
+      <div class="backdrop-vignette"></div>
+      <div class="paper-grain"></div>
+    </div>
+
+    <!-- 左侧导航栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img id="brand-icon-img" class="brand-mark-img" src="/assets/app_icon.png" alt="" width="30" height="30">
+          <span class="brand-name">NIKKI++</span>
+        </div>
+
+        <nav class="nav-list" aria-label="主导航">
+          <button class="nav-item active" data-nav="manage" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M4 7.2H15.5M12.5 4.2L15.5 7.2L12.5 10.2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M16 12.8H4.5M7.5 9.8L4.5 12.8L7.5 15.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>录入匹配管理</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="wardrobe" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M10 5.5C10 4.3 10.8 3.5 11.8 3.5C12.8 3.5 13.4 4.2 13.4 5C13.4 5.9 12.5 6.4 10 7.3L3.2 11.4C2.5 11.8 2.8 12.9 3.6 12.9H16.4C17.2 12.9 17.5 11.8 16.8 11.4L10 7.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M5.5 15.5H14.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="2 2"/>
+            </svg>
+            <span>衣柜管理</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="makeup" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="11.2" r="5.6" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M7.2 6.3C7.9 4.5 9.1 3.6 10 3.6C10.9 3.6 12.1 4.5 12.8 6.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+              <path d="M10 8.5L10.6 10.2L12.3 10.8L10.6 11.4L10 13.1L9.4 11.4L7.7 10.8L9.4 10.2L10 8.5Z" fill="currentColor"/>
+            </svg>
+            <span>妆容室</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="code-helper" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M4.5 4.2H11.3L16.3 9.2L10.2 15.3L5.2 10.3V4.9C5.2 4.5 4.9 4.2 4.5 4.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <circle cx="8" cy="7.4" r="1.1" fill="currentColor"/>
+              <path d="M9.8 11.6L11.7 9.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+            </svg>
+            <span>搭配码辅助</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="warehouse" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <rect x="3.2" y="4.2" width="13.6" height="4.2" rx="1.2" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M4.2 8.4V15.2C4.2 15.8 4.7 16.2 5.3 16.2H14.7C15.3 16.2 15.8 15.8 15.8 15.2V8.4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M8.3 11.6H11.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            <span>仓库</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="appearance" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <rect x="3" y="4" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/>
+              <circle cx="7.4" cy="8.2" r="1.2" fill="currentColor"/>
+              <path d="M3.5 14L8.2 10.3L11.2 12.8L13.8 10.7L16.5 13.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>外观</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="settings" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="2.7" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M10 3.2V5.1M10 14.9V16.8M3.2 10H5.1M14.9 10H16.8M5.2 5.2L6.5 6.5M13.5 13.5L14.8 14.8M14.8 5.2L13.5 6.5M6.5 13.5L5.2 14.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            <span>设置</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="service" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="6.6" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M8.1 7.8C8.1 6.7 9 5.9 10.1 5.9C11.2 5.9 12 6.6 12 7.6C12 8.4 11.4 8.9 10.6 9.3C10.1 9.6 9.9 9.9 9.9 10.6V11.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              <circle cx="10" cy="13.7" r="0.9" fill="currentColor"/>
+            </svg>
+            <span>服务</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button id="btn-toggle-ball" class="ball-toggle-btn" type="button">
+          <span id="ball-status-dot" class="status-dot on"></span>
+          <span id="ball-toggle-text">隐藏悬浮星</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <main class="main-stage">
+      <!-- ==================== 页面 1：录入匹配管理 ==================== -->
+      <section id="page-manage" class="page active">
+        <header class="page-header">
+          <h1 class="page-title">录入匹配管理</h1>
+          <div class="version-status-bar">
+            <span id="app-version-badge" class="version-pill mono">v1.0.0</span>
+            <button id="btn-update-status" class="update-status-btn is-latest" type="button" title="点击检查或更新">已是最新</button>
+          </div>
+        </header>
+
+        <!-- 卡片 1：全量数据概览（统一按游戏全形态口径，服装与妆容分列） -->
+        <div class="atelier-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span>衣柜与妆容概览</h2>
+            <div class="card-head-right">
+              <span id="stat-grand-pill" class="subtle-pill">合计：— 件</span>
+              <button id="btn-export-personal" class="btn btn-secondary btn-xs" type="button">导出个人数据</button>
+              <button id="btn-import-personal" class="btn btn-secondary btn-xs" type="button">导入个人数据</button>
+            </div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-cell">
+              <div class="stat-label">服装总库（全形态）</div>
+              <div class="stat-value mono" id="stat-lib-clothes">—</div>
+              <div class="stat-sub" id="stat-lib-meta">原件 — · 焕新 — · 进化 —</div>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-cell">
+              <div class="stat-label">我的衣柜（全形态）</div>
+              <div class="stat-value mono accent" id="stat-my-total">—</div>
+              <div class="stat-sub" id="stat-my-meta">原件 — · 焕新 — · 进化 — · 未匹配 —</div>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-cell">
+              <div class="stat-label">我的妆容 / 总库</div>
+              <div class="stat-value mono" id="stat-makeup-total">—</div>
+              <div class="stat-sub" id="stat-makeup-meta">套装 — · 未匹配 —</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 卡片 2：服装数据与匹配操作 + 独立进度条 -->
+        <div class="atelier-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span>服装数据与匹配</h2>
+            <span id="stat-latest-pill" class="subtle-pill">最新录入：—</span>
+          </div>
+          <div class="action-rows">
+            <div class="action-row-1">
+              <button id="btn-open-captures" class="btn btn-secondary btn-grow" type="button">查看录入数据</button>
+              <button id="btn-cleanup-captures" class="btn btn-danger-ghost" type="button">清理除最新数据外的录入</button>
+            </div>
+            <div class="action-row-2">
+              <button id="btn-open-library" class="btn btn-secondary" type="button">查看总匹配库</button>
+              <button id="btn-start-match" class="btn btn-primary" type="button">开始匹配 / 重新匹配</button>
+            </div>
+          </div>
+          <div class="inline-progress">
+            <div class="inline-prog-head">
+              <span id="progress-text" class="progress-text">就绪</span>
+              <span id="progress-pct" class="mono progress-pct">0%</span>
+            </div>
+            <div class="thread-track">
+              <div id="progress-bar" class="thread-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 卡片 3：妆容数据与匹配操作 + 独立进度条（数据独立不杂糅） -->
+        <div class="atelier-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span>妆容数据与匹配</h2>
+            <span id="stat-mk-latest-pill" class="subtle-pill">最新录入：—</span>
+          </div>
+          <div class="action-rows">
+            <div class="action-row-1">
+              <button id="btn-open-mk-captures" class="btn btn-secondary btn-grow" type="button">查看妆容录入数据</button>
+              <button id="btn-cleanup-mk-captures" class="btn btn-danger-ghost" type="button">清理除最新外的妆容录入</button>
+            </div>
+            <div class="action-row-2">
+              <button id="btn-open-mk-library" class="btn btn-secondary" type="button">查看妆容总库</button>
+              <button id="btn-start-mk-match" class="btn btn-primary" type="button">开始妆容匹配 / 重新匹配</button>
+            </div>
+          </div>
+          <div class="inline-progress">
+            <div class="inline-prog-head">
+              <span id="mk-progress-text" class="progress-text">就绪</span>
+              <span id="mk-progress-pct" class="mono progress-pct">0%</span>
+            </div>
+            <div class="thread-track">
+              <div id="mk-progress-bar" class="thread-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 2：衣柜管理 ==================== -->
+      <section id="page-wardrobe" class="page">
+        <header class="page-header">
+          <h1 class="page-title">衣柜管理</h1>
+          <div class="legend-strip">
+            <span class="legend-item"><i class="legend-swatch base"></i>原色</span>
+            <span class="legend-item"><i class="legend-swatch glow"></i>焕新</span>
+            <span class="legend-item"><i class="legend-swatch evo"></i>进化</span>
+          </div>
+        </header>
+
+        <!-- 筛选工具栏 -->
+        <div class="atelier-card filter-bar">
+          <div class="filter-row-top">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" data-source="my" type="button">我的衣柜 <span id="cnt-my" class="mono">0</span></button>
+              <button class="seg-btn" data-source="all" type="button">全量总库 <span id="cnt-all" class="mono">0</span></button>
+              <button class="seg-btn" data-source="unmatched" type="button">未匹配 <span id="cnt-unmatched" class="mono">0</span></button>
+            </div>
+
+            <div class="filter-top-right">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input id="filter-search" type="text" placeholder="搜索服装或套装名称">
+              </div>
+              <button id="btn-refresh-gallery" class="btn btn-secondary btn-sm" type="button">刷新</button>
+            </div>
+          </div>
+
+          <div class="filter-row-bottom">
+            <label class="select-wrap">
+              <span>部位</span>
+              <select id="filter-cat"></select>
+            </label>
+            <button id="btn-open-wardrobe-filter" class="filter-trigger-btn" type="button">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M3 4.5H17L11.8 10.6V15.4L8.2 17V10.6L3 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              </svg>
+              <span>星级与标签筛选</span>
+              <span id="wardrobe-filter-badge" class="filter-count-badge mono hidden">0</span>
+            </button>
+            <div id="wardrobe-active-chips" class="active-filter-chips"></div>
+            <button id="btn-reset-filter" class="btn-link" type="button">重置筛选</button>
+            <span id="filter-summary" class="filter-summary mono">共 0 件</span>
+          </div>
+        </div>
+
+        <!-- 服装网格 -->
+        <div id="wardrobe-grid-wrap" class="grid-scroll">
+          <div id="wardrobe-grid" class="wardrobe-grid"></div>
+          <div id="wardrobe-empty" class="empty-state hidden">
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M24 8L27.5 20.5L40 24L27.5 27.5L24 40L20.5 27.5L8 24L20.5 20.5L24 8Z" stroke="var(--gold)" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            <p id="empty-text">当前筛选条件下暂无服装</p>
+          </div>
+        </div>
+
+        <!-- 分页栏 -->
+        <footer class="pager-bar">
+          <button id="btn-prev-page" class="btn btn-secondary btn-sm" type="button">上一页</button>
+          <div class="pager-center">
+            <span id="pager-info" class="mono pager-info">第 1 / 1 页</span>
+            <label class="pager-size-wrap">
+              <span>每页</span>
+              <select id="wardrobe-page-size" class="pager-select mono" aria-label="衣柜每页显示数量">
+                <option value="20">20</option>
+                <option value="36" selected>36</option>
+                <option value="60">60</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+              <span>件</span>
+            </label>
+            <div class="pager-jump-wrap">
+              <span>跳至</span>
+              <input id="wardrobe-page-jump" class="pager-jump-input mono" type="text" inputmode="numeric" placeholder="页码" aria-label="衣柜跳转页码">
+              <span>页</span>
+              <button id="btn-wardrobe-page-jump" class="btn btn-secondary btn-sm pager-jump-btn" type="button">跳转</button>
+            </div>
+          </div>
+          <button id="btn-next-page" class="btn btn-secondary btn-sm" type="button">下一页</button>
+        </footer>
+      </section>
+
+      <!-- ==================== 页面 2.5：妆容室（完全独立于服装库） ==================== -->
+      <section id="page-makeup" class="page">
+        <header class="page-header">
+          <h1 class="page-title">妆容室</h1>
+          <div class="legend-strip">
+            <span class="legend-item"><i class="legend-swatch base"></i>常规妆</span>
+            <span class="legend-item"><i class="legend-swatch evo"></i>满进妆</span>
+          </div>
+        </header>
+
+        <div class="atelier-card filter-bar">
+          <div class="filter-row-top">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" data-mk-source="my" type="button">我的妆容 <span id="mk-cnt-my" class="mono">0</span></button>
+              <button class="seg-btn" data-mk-source="all" type="button">妆容总库 <span id="mk-cnt-all" class="mono">0</span></button>
+              <button class="seg-btn" data-mk-source="unmatched" type="button">未匹配 <span id="mk-cnt-unmatched" class="mono">0</span></button>
+            </div>
+
+            <div class="filter-top-right">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input id="mk-filter-search" type="text" placeholder="搜索妆容或所属套装名称">
+              </div>
+              <button id="btn-refresh-makeup" class="btn btn-secondary btn-sm" type="button">刷新</button>
+            </div>
+          </div>
+
+          <div class="filter-row-bottom">
+            <label class="select-wrap">
+              <span>部位</span>
+              <select id="mk-filter-cat"></select>
+            </label>
+            <button id="btn-open-makeup-filter" class="filter-trigger-btn" type="button">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M3 4.5H17L11.8 10.6V15.4L8.2 17V10.6L3 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              </svg>
+              <span>星级与风格筛选</span>
+              <span id="makeup-filter-badge" class="filter-count-badge mono hidden">0</span>
+            </button>
+            <div id="makeup-active-chips" class="active-filter-chips"></div>
+            <button id="btn-reset-mk-filter" class="btn-link" type="button">重置筛选</button>
+            <span id="mk-filter-summary" class="filter-summary mono">共 0 件</span>
+          </div>
+        </div>
+
+        <div id="makeup-grid-wrap" class="grid-scroll">
+          <div id="makeup-grid" class="wardrobe-grid"></div>
+          <div id="makeup-empty" class="empty-state hidden">
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M24 8L27.5 20.5L40 24L27.5 27.5L24 40L20.5 27.5L8 24L20.5 20.5L24 8Z" stroke="var(--gold)" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            <p id="mk-empty-text">暂无妆容记录，可点击悬浮星「妆容录入」</p>
+          </div>
+        </div>
+
+        <footer class="pager-bar">
+          <button id="btn-mk-prev-page" class="btn btn-secondary btn-sm" type="button">上一页</button>
+          <div class="pager-center">
+            <span id="mk-pager-info" class="mono pager-info">第 0 / 0 页</span>
+            <label class="pager-size-wrap">
+              <span>每页</span>
+              <select id="makeup-page-size" class="pager-select mono" aria-label="妆容每页显示数量">
+                <option value="20">20</option>
+                <option value="36" selected>36</option>
+                <option value="60">60</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+              <span>件</span>
+            </label>
+            <div class="pager-jump-wrap">
+              <span>跳至</span>
+              <input id="makeup-page-jump" class="pager-jump-input mono" type="text" inputmode="numeric" placeholder="页码" aria-label="妆容跳转页码">
+              <span>页</span>
+              <button id="btn-mk-page-jump" class="btn btn-secondary btn-sm pager-jump-btn" type="button">跳转</button>
+            </div>
+          </div>
+          <button id="btn-mk-next-page" class="btn btn-secondary btn-sm" type="button">下一页</button>
+        </footer>
+      </section>
+
+      <!-- ==================== 页面 2.7：搭配码辅助 ==================== -->
+      <section id="page-code-helper" class="page">
+        <header class="page-header">
+          <h1 class="page-title">搭配码辅助</h1>
+        </header>
+
+        <div class="atelier-card code-input-card">
+          <div class="code-input-row">
+            <div class="code-input-wrap">
+              <input id="code-helper-input" type="text" placeholder="输入或粘贴搭配码" autocomplete="off" spellcheck="false">
+              <button id="btn-clear-code" class="code-clear-btn hidden" type="button" title="清空输入" aria-label="清空输入">×</button>
+            </div>
+            <button id="btn-parse-code" class="btn btn-secondary" type="button">解析</button>
+            <button id="btn-save-code" class="btn btn-primary" type="button" disabled>保存到仓库</button>
+          </div>
+          <div id="code-loading-bar" class="code-loading-bar hidden" aria-hidden="true">
+            <div class="thread-track code-loading-track">
+              <div class="thread-fill-indeterminate"></div>
+            </div>
+          </div>
+          <div id="code-helper-status" class="code-status-line hidden"></div>
+        </div>
+
+        <div id="code-result-panel" class="atelier-card code-panel">
+          <div class="card-head code-panel-head">
+            <h2 class="card-title"><span class="title-star">✦</span>搭配部件与匹配</h2>
+            <div class="code-legend-group">
+              <span class="code-legend-pill"><i class="mini-corner-dot dye">染</i>已染色</span>
+              <span class="code-legend-pill"><i class="mini-corner-dot custom">自</i>自定义</span>
+              <span class="code-legend-sep" aria-hidden="true"></span>
+              <span class="match-legend-item red"><i class="match-dot"></i>未拥有 <b id="match-cnt-red" class="mono">0</b></span>
+              <span class="match-legend-item yellow"><i class="match-dot"></i>缺染色 <b id="match-cnt-yellow" class="mono">0</b></span>
+              <span class="match-legend-item green"><i class="match-dot"></i>缺形态 <b id="match-cnt-green" class="mono">0</b></span>
+              <button id="btn-custom-save-code" class="btn btn-primary btn-sm custom-save-btn hidden" type="button">自定义保存</button>
+            </div>
+          </div>
+          <div id="code-result-body" class="code-panel-body">
+            <div class="code-empty-hint">
+              <span class="title-star">✦</span>
+              <p>输入搭配码后点击解析</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 2.8：仓库 ==================== -->
+      <section id="page-warehouse" class="page">
+        <header class="page-header">
+          <h1 class="page-title">仓库</h1>
+        </header>
+
+        <div class="atelier-card filter-bar">
+          <div class="filter-row-top">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" data-wh-tab="codes" type="button">搭配码 <span id="wh-cnt-codes" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-tab="custom" type="button">自定义搭配码 <span id="wh-cnt-custom" class="mono">0</span></button>
+            </div>
+            <div class="filter-top-right">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input id="wh-search-input" type="text" placeholder="搜索搭配码、名称或备注">
+              </div>
+              <button id="btn-refresh-warehouse" class="btn btn-secondary btn-sm" type="button">刷新</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="warehouse-list-wrap" class="grid-scroll">
+          <div id="warehouse-code-list" class="wh-code-grid"></div>
+          <div id="warehouse-empty" class="empty-state hidden">
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M24 8L27.5 20.5L40 24L27.5 27.5L24 40L20.5 27.5L8 24L20.5 20.5L24 8Z" stroke="var(--gold)" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            <p id="wh-empty-text">暂无已保存的搭配码</p>
+          </div>
+        </div>
+
+        <footer class="pager-bar">
+          <button id="btn-wh-prev-page" class="btn btn-secondary btn-sm" type="button">上一页</button>
+          <div class="pager-center">
+            <span id="wh-pager-info" class="mono pager-info">第 0 / 0 页（共 0 条）</span>
+            <label class="pager-size-wrap">
+              <span>每页</span>
+              <select id="warehouse-page-size" class="pager-select mono" aria-label="仓库每页显示数量">
+                <option value="6">6</option>
+                <option value="12" selected>12</option>
+                <option value="24">24</option>
+                <option value="48">48</option>
+              </select>
+              <span>条</span>
+            </label>
+            <div class="pager-jump-wrap">
+              <span>跳至</span>
+              <input id="warehouse-page-jump" class="pager-jump-input mono" type="text" inputmode="numeric" placeholder="页码" aria-label="仓库跳转页码">
+              <span>页</span>
+              <button id="btn-wh-page-jump" class="btn btn-secondary btn-sm pager-jump-btn" type="button">跳转</button>
+            </div>
+          </div>
+          <button id="btn-wh-next-page" class="btn btn-secondary btn-sm" type="button">下一页</button>
+        </footer>
+      </section>
+
+      <!-- ==================== 页面 3：外观（4 套差异化明暗主题 + 自定义半透明底面） ==================== -->
+      <section id="page-appearance" class="page">
+        <header class="page-header">
+          <h1 class="page-title">外观</h1>
+        </header>
+
+        <div class="appearance-layout">
+          <!-- 左列：底面预览与主题选择 -->
+          <div class="atelier-card appearance-col">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>内置底面与主题</h2>
+            </div>
+
+            <div class="mini-preview-frame">
+              <div id="mini-preview-bg" class="mini-preview-bg"></div>
+              <div class="mini-preview-ui">
+                <div class="mini-side"></div>
+                <div class="mini-main">
+                  <div class="mini-card"></div>
+                  <div class="mini-card short"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="appearance-actions">
+              <button id="btn-pick-backdrop" class="btn btn-primary" type="button">选择本地图片…</button>
+              <button id="btn-reset-backdrop" class="btn btn-secondary" type="button">恢复默认</button>
+            </div>
+
+            <div class="preset-block">
+              <div class="sub-label">主题预设（含暗色）</div>
+              <div class="preset-grid">
+                <button class="preset-chip" data-preset="atelier" type="button">
+                  <span class="preset-thumb preset-atelier"></span>
+                  <span>奇想暖纱</span>
+                </button>
+                <button class="preset-chip" data-preset="starlight" type="button">
+                  <span class="preset-thumb preset-starlight"></span>
+                  <span>星夜祈愿</span>
+                </button>
+                <button class="preset-chip" data-preset="wishing" type="button">
+                  <span class="preset-thumb preset-wishing"></span>
+                  <span>花愿晴空</span>
+                </button>
+                <button class="preset-chip" data-preset="velvet" type="button">
+                  <span class="preset-thumb preset-velvet"></span>
+                  <span>绯红丝绒</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右列：透明度、模糊、前景明暗与填充调节 -->
+          <div class="atelier-card appearance-col">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>融合与层次</h2>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-row">
+                <div class="slider-head">
+                  <label for="slider-bg-opacity">底面不透明度</label>
+                  <span id="val-bg-opacity" class="mono">48%</span>
+                </div>
+                <input id="slider-bg-opacity" class="atelier-slider" type="range" min="0" max="100" value="48">
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-head">
+                  <label for="slider-bg-blur">背景柔化模糊</label>
+                  <span id="val-bg-blur" class="mono">2px</span>
+                </div>
+                <input id="slider-bg-blur" class="atelier-slider" type="range" min="0" max="20" value="2">
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-head">
+                  <label for="slider-card-alpha">前景卡片不透明度</label>
+                  <span id="val-card-alpha" class="mono">84%</span>
+                </div>
+                <input id="slider-card-alpha" class="atelier-slider" type="range" min="52" max="98" value="84">
+              </div>
+            </div>
+
+            <div class="fit-block">
+              <div class="sub-label">前景明暗（配自定义底图）</div>
+              <div class="segmented surface-seg">
+                <button class="seg-btn active" data-surface="light" type="button">亮色磨砂</button>
+                <button class="seg-btn" data-surface="dark" type="button">暗色磨砂</button>
+              </div>
+            </div>
+
+            <div class="fit-block">
+              <div class="sub-label">底图填充方式</div>
+              <div class="segmented fit-seg">
+                <button class="seg-btn active" data-fit="cover" type="button">铺满裁切</button>
+                <button class="seg-btn" data-fit="contain" type="button">完整适应</button>
+                <button class="seg-btn" data-fit="center" type="button">居中显示</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 悬浮星与联动进度条控制（仅保留大小调整） -->
+        <div class="atelier-card pet-settings-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span>奇想星悬浮件</h2>
+          </div>
+
+          <div class="pet-controls-grid">
+            <div class="slider-row">
+              <div class="slider-head">
+                <label for="slider-pet-scale">悬浮星与进度条大小</label>
+                <span id="val-pet-scale" class="mono">100%</span>
+              </div>
+              <input id="slider-pet-scale" class="atelier-slider" type="range" min="70" max="160" step="5" value="100">
+            </div>
+          </div>
+        </div>
+
+        <!-- 软件圆角图标与快捷方式图标自定义 -->
+        <div class="atelier-card icon-settings-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span>软件图标与快捷方式</h2>
+            <span id="icon-mode-pill" class="subtle-pill">跟随程序默认</span>
+          </div>
+          <div class="icon-setting-row">
+            <div class="icon-preview-box">
+              <img id="icon-preview-img" src="/assets/app_icon.png" alt="应用图标">
+            </div>
+            <div class="icon-setting-info">
+              <p class="setting-item-desc">默认使用程序自带圆角图标；可上传任意本地图片自动裁切为圆角图标，并同步修改桌面或任意快捷方式的显示图标。</p>
+              <div class="icon-setting-actions">
+                <button id="btn-pick-custom-icon" class="btn btn-primary btn-sm" type="button">选择自定义图标…</button>
+                <button id="btn-sync-desktop-shortcut" class="btn btn-secondary btn-sm" type="button">同步桌面快捷方式</button>
+                <button id="btn-pick-shortcut-lnk" class="btn btn-secondary btn-sm" type="button">修改指定快捷方式…</button>
+                <button id="btn-reset-custom-icon" class="btn btn-secondary btn-sm" type="button">恢复默认</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 4：设置 ==================== -->
+      <section id="page-settings" class="page">
+        <header class="page-header">
+          <h1 class="page-title">设置</h1>
+        </header>
+
+        <div class="settings-stack">
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>服装平替</h2>
+              <button id="btn-reset-settings" class="btn-link" type="button">恢复默认</button>
+            </div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" for="slider-sub-count">平替推荐数量</label>
+                <p class="setting-item-desc">点击缺件或缺染色的服装部件时，按推荐度从高到低展示的衣柜平替数量。</p>
+              </div>
+              <div class="setting-item-control">
+                <div class="setting-stepper" role="group" aria-label="平替推荐数量">
+                  <button id="btn-sub-count-dec" class="stepper-btn" type="button" aria-label="减少">−</button>
+                  <span id="val-sub-count" class="stepper-val mono">5</span>
+                  <button id="btn-sub-count-inc" class="stepper-btn" type="button" aria-label="增加">+</button>
+                </div>
+                <span class="setting-unit">件</span>
+              </div>
+            </div>
+
+            <div class="setting-slider-wrap">
+              <input id="slider-sub-count" class="atelier-slider" type="range" min="1" max="20" step="1" value="5">
+              <div class="setting-slider-scale mono">
+                <button class="slider-tick" type="button" data-tick="1" style="--tick-ratio: 0;">1</button>
+                <button class="slider-tick" type="button" data-tick="5" style="--tick-ratio: 0.210526;">5</button>
+                <button class="slider-tick" type="button" data-tick="10" style="--tick-ratio: 0.473684;">10</button>
+                <button class="slider-tick" type="button" data-tick="15" style="--tick-ratio: 0.736842;">15</button>
+                <button class="slider-tick" type="button" data-tick="20" style="--tick-ratio: 1;">20</button>
+              </div>
+            </div>
+
+            <div class="setting-divider"></div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" for="slider-display-mode">服装展示图片</label>
+                <p class="setting-item-desc">控制衣柜管理、搭配码辅助与平替弹窗中的服装预览形式（底层始终融合部件图与上身图双视角比对）。</p>
+              </div>
+              <div class="mode-slider-box">
+                <button class="mode-slider-label active" type="button" data-display-mode="icon">部件图</button>
+                <input id="slider-display-mode" class="atelier-slider mode-toggle-slider" type="range" min="0" max="1" step="1" value="0" aria-label="服装展示图片模式">
+                <button class="mode-slider-label" type="button" data-display-mode="onbody">效果图</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>服装匹配因子权重</h2>
+              <button id="btn-reset-weights" class="btn-link" type="button">恢复默认权重</button>
+            </div>
+            <p class="setting-item-desc weight-intro">可自由调节各维度权重（0–100，设为 0 即不参与排序）；底层双视角比对始终生效。</p>
+
+            <div class="weight-slider-list">
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-w-shape">版型轮廓观感 <span class="weight-sub">长短、宽窄、剪影与上身廓形</span></label>
+                  <span id="val-w-shape" class="mono weight-val">42（42%）</span>
+                </div>
+                <input id="slider-w-shape" class="atelier-slider weight-slider" data-weight-key="shape" type="range" min="0" max="100" step="1" value="42">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-w-struct">剪裁与光影结构 <span class="weight-sub">褶皱、层次、领口发丝与细节繁复度</span></label>
+                  <span id="val-w-struct" class="mono weight-val">26（26%）</span>
+                </div>
+                <input id="slider-w-struct" class="atelier-slider weight-slider" data-weight-key="struct" type="range" min="0" max="100" step="1" value="26">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-w-color">色盘与配色观感 <span class="weight-sub">原色/染后目标色与已解锁色盘可达性</span></label>
+                  <span id="val-w-color" class="mono weight-val">27（27%）</span>
+                </div>
+                <input id="slider-w-color" class="atelier-slider weight-slider" data-weight-key="color" type="range" min="0" max="100" step="1" value="27">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-w-rarity">星级精细度 <span class="weight-sub">弱属性参考</span></label>
+                  <span id="val-w-rarity" class="mono weight-val">5（5%）</span>
+                </div>
+                <input id="slider-w-rarity" class="atelier-slider weight-slider" data-weight-key="rarity" type="range" min="0" max="100" step="1" value="5">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-w-style-tag">属性与标签 <span class="weight-sub">默认关闭（0），按需开启</span></label>
+                  <span id="val-w-style-tag" class="mono weight-val">0（0%）</span>
+                </div>
+                <input id="slider-w-style-tag" class="atelier-slider weight-slider" data-weight-key="style_tag" type="range" min="0" max="100" step="1" value="0">
+              </div>
+            </div>
+          </div>
+
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>妆容平替</h2>
+              <button id="btn-reset-mk-settings" class="btn-link" type="button">恢复默认</button>
+            </div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" for="slider-mk-sub-count">妆容平替推荐数量</label>
+                <p class="setting-item-desc">点击未拥有的妆容部件时，从妆容室按上脸妆效匹配度推荐的数量（默认 3，最高 7）。</p>
+              </div>
+              <div class="setting-item-control">
+                <div class="setting-stepper" role="group" aria-label="妆容平替推荐数量">
+                  <button id="btn-mk-sub-dec" class="stepper-btn" type="button" aria-label="减少">−</button>
+                  <span id="val-mk-sub-count" class="stepper-val mono">3</span>
+                  <button id="btn-mk-sub-inc" class="stepper-btn" type="button" aria-label="增加">+</button>
+                </div>
+                <span class="setting-unit">件</span>
+              </div>
+            </div>
+
+            <div class="setting-slider-wrap">
+              <input id="slider-mk-sub-count" class="atelier-slider" type="range" min="1" max="7" step="1" value="3">
+              <div class="setting-slider-scale mono" id="mk-sub-count-scale">
+                <button class="slider-tick" type="button" data-mk-tick="1" style="--tick-ratio: 0;">1</button>
+                <button class="slider-tick" type="button" data-mk-tick="3" style="--tick-ratio: 0.333333;">3</button>
+                <button class="slider-tick" type="button" data-mk-tick="5" style="--tick-ratio: 0.666667;">5</button>
+                <button class="slider-tick" type="button" data-mk-tick="7" style="--tick-ratio: 1;">7</button>
+              </div>
+            </div>
+
+            <div class="setting-divider"></div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" for="slider-mk-display-mode">妆容展示图片</label>
+                <p class="setting-item-desc">默认展示上脸实妆效果图；推荐计算始终仅基于上脸效果图进行。</p>
+              </div>
+              <div class="mode-slider-box">
+                <button class="mode-slider-label" type="button" data-mk-display-mode="icon">部件图</button>
+                <input id="slider-mk-display-mode" class="atelier-slider mode-toggle-slider" type="range" min="0" max="1" step="1" value="1" aria-label="妆容展示图片模式">
+                <button class="mode-slider-label active" type="button" data-mk-display-mode="onbody">效果图</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>妆容匹配因子权重</h2>
+              <button id="btn-reset-mk-weights" class="btn-link" type="button">恢复默认权重</button>
+            </div>
+            <p class="setting-item-desc weight-intro">基于上脸实妆效果图自动定位五官着妆区域；可自由调节各维度权重（设为 0 即不参与排序）。</p>
+
+            <div class="weight-slider-list">
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-mw-color">妆色与色系观感 <span class="weight-sub">唇色、瞳色、眼影与腮红主色调</span></label>
+                  <span id="val-mw-color" class="mono weight-val">46（46%）</span>
+                </div>
+                <input id="slider-mw-color" class="atelier-slider mk-weight-slider" data-mk-weight-key="color" type="range" min="0" max="100" step="1" value="46">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-mw-shape">妆形与落位范围 <span class="weight-sub">眉形弧度、睫毛卷翘、眼妆与面纹落位</span></label>
+                  <span id="val-mw-shape" class="mono weight-val">28（28%）</span>
+                </div>
+                <input id="slider-mw-shape" class="atelier-slider mk-weight-slider" data-mk-weight-key="shape" type="range" min="0" max="100" step="1" value="28">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-mw-texture">浓淡与光影质感 <span class="weight-sub">水光镜面、珠光细闪、哑光柔雾与浓密度</span></label>
+                  <span id="val-mw-texture" class="mono weight-val">20（20%）</span>
+                </div>
+                <input id="slider-mw-texture" class="atelier-slider mk-weight-slider" data-mk-weight-key="texture" type="range" min="0" max="100" step="1" value="20">
+              </div>
+
+              <div class="weight-row">
+                <div class="slider-head">
+                  <label for="slider-mw-meta">星级与风格 <span class="weight-sub">弱参考，设为 0 即完全按上脸观感</span></label>
+                  <span id="val-mw-meta" class="mono weight-val">6（6%）</span>
+                </div>
+                <input id="slider-mw-meta" class="atelier-slider mk-weight-slider" data-mk-weight-key="meta" type="range" min="0" max="100" step="1" value="6">
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 5：服务 ==================== -->
+      <section id="page-service" class="page">
+        <header class="page-header">
+          <h1 class="page-title">服务</h1>
+        </header>
+
+        <div class="settings-stack">
+          <!-- 1. 教程（图片轮播查看） -->
+          <div class="atelier-card">
+            <div class="service-tutorial-row">
+              <div class="service-tutorial-info">
+                <h2 class="card-title"><span class="title-star">✦</span>教程</h2>
+                <p id="service-tutorial-meta" class="setting-item-desc">点击右侧「查看」按顺序浏览图文使用教程。</p>
+              </div>
+              <button id="btn-open-tutorial" class="btn btn-primary btn-sm" type="button">查看</button>
+            </div>
+          </div>
+
+          <!-- 2. 隐私政策（默认首行 + 下拉展开全部） -->
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>隐私政策</h2>
+            </div>
+            <div class="service-doc-row">
+              <div id="service-privacy-text" class="service-doc-text collapsed">正在加载隐私政策…</div>
+              <button id="btn-toggle-privacy" class="btn btn-secondary btn-sm service-toggle-btn" type="button" aria-expanded="false">
+                <span class="service-toggle-label">展开</span>
+                <svg class="service-toggle-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3. 注意事项（默认首行 + 下拉展开全部） -->
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>注意事项</h2>
+            </div>
+            <div class="service-doc-row">
+              <div id="service-notice-text" class="service-doc-text collapsed">正在加载注意事项…</div>
+              <button id="btn-toggle-notice" class="btn btn-secondary btn-sm service-toggle-btn" type="button" aria-expanded="false">
+                <span class="service-toggle-label">展开</span>
+                <svg class="service-toggle-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 4. 联系方式（五个框） -->
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span>联系方式</h2>
+            </div>
+            <div id="service-contacts-grid" class="service-contacts-grid"></div>
+          </div>
+
+          <!-- 5. 获取更新开关 -->
+          <div class="atelier-card">
+            <div class="card-head service-update-head">
+              <div>
+                <h2 class="card-title"><span class="title-star">✦</span>获取更新</h2>
+                <div id="service-update-desc" class="service-update-desc">开启后启动时自动检查新版本与最新图鉴数据</div>
+              </div>
+              <label class="toggle-switch" aria-label="获取更新开关">
+                <input id="toggle-auto-update" type="checkbox" checked>
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== 服装详情弹窗 ==================== -->
+  <div id="detail-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="detail-sheet">
+      <button id="btn-close-detail" class="modal-close" type="button" aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+          <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+
+      <div id="detail-body" class="detail-scroll"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 统一风格确认弹窗（彻底取代系统/Tk叶子弹窗） ==================== -->
+  <div id="confirm-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="confirm-sheet">
+      <div class="confirm-head">
+        <span class="title-star">✦</span>
+        <h3 id="confirm-title" class="confirm-title">确认操作</h3>
+      </div>
+      <div id="confirm-body" class="confirm-body"></div>
+      <div class="confirm-actions">
+        <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-confirm-ok" class="btn btn-primary" type="button">确认清理</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 星级与标签 / 风格合并多选筛选弹窗 ==================== -->
+  <div id="filter-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="filter-sheet">
+      <div class="filter-modal-head">
+        <div class="filter-modal-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 id="filter-modal-title" class="confirm-title">星级与标签筛选</h3>
+        </div>
+        <button id="btn-close-filter-modal" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="filter-modal-body">
+        <!-- 板块 1：星级多选 -->
+        <div class="filter-section">
+          <div class="filter-sec-head">
+            <span class="filter-sec-title">星级</span>
+            <span id="filter-sec1-meta" class="filter-sec-meta">不限（可多选）</span>
+            <button id="btn-clear-sec1" class="btn-link filter-sec-clear hidden" type="button">清空</button>
+          </div>
+          <div id="filter-sec1-grid" class="filter-chip-grid"></div>
+        </div>
+
+        <!-- 板块 2：标签 / 风格多选 -->
+        <div class="filter-section">
+          <div class="filter-sec-head">
+            <span id="filter-sec2-title" class="filter-sec-title">标签</span>
+            <span id="filter-sec2-meta" class="filter-sec-meta">不限（可多选）</span>
+            <div id="filter-tag-mode-wrap" class="mini-mode-seg hidden" role="group" aria-label="多标签匹配方式">
+              <button class="mini-mode-btn active" data-tag-mode="any" type="button">任一满足</button>
+              <button class="mini-mode-btn" data-tag-mode="all" type="button">全部满足</button>
+            </div>
+            <button id="btn-clear-sec2" class="btn-link filter-sec-clear hidden" type="button">清空</button>
+          </div>
+          <div id="filter-sec2-grid" class="filter-chip-grid filter-chip-scroll"></div>
+        </div>
+      </div>
+
+      <div class="filter-modal-foot">
+        <button id="btn-modal-reset-filter" class="btn btn-secondary btn-sm" type="button">重置筛选</button>
+        <div class="filter-modal-foot-right">
+          <button id="btn-modal-cancel-filter" class="btn btn-secondary btn-sm" type="button">取消</button>
+          <button id="btn-modal-apply-filter" class="btn btn-primary btn-sm" type="button">确定筛选</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 仓库搭配码查看弹窗（复用搭配码辅助框） ==================== -->
+  <div id="wh-view-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="wh-view-sheet">
+      <div class="wh-view-head">
+        <div class="wh-view-title-group">
+          <span class="title-star">✦</span>
+          <h3 id="wh-view-title" class="confirm-title">搭配详情</h3>
+          <button id="wh-view-code-btn" class="code-chip-copy" type="button" title="点击复制搭配码"></button>
+        </div>
+        <button id="btn-close-wh-view" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="wh-view-bar">
+        <div class="wh-view-bar-row">
+          <div class="code-legend-group">
+            <span class="code-legend-pill"><i class="mini-corner-dot dye">染</i>已染色</span>
+            <span class="code-legend-pill"><i class="mini-corner-dot custom">自</i>自定义</span>
+            <span class="code-legend-sep" aria-hidden="true"></span>
+            <span class="match-legend-item red"><i class="match-dot"></i>未拥有 <b id="wh-match-cnt-red" class="mono">0</b></span>
+            <span class="match-legend-item yellow"><i class="match-dot"></i>缺染色 <b id="wh-match-cnt-yellow" class="mono">0</b></span>
+            <span class="match-legend-item green"><i class="match-dot"></i>缺形态 <b id="wh-match-cnt-green" class="mono">0</b></span>
+          </div>
+          <button id="btn-wh-custom-save" class="btn btn-primary btn-sm custom-save-btn hidden" type="button">自定义保存</button>
+        </div>
+        <div id="wh-view-loading-bar" class="code-loading-bar hidden" aria-hidden="true">
+          <div class="thread-track code-loading-track">
+            <div class="thread-fill-indeterminate"></div>
+          </div>
+        </div>
+      </div>
+      <div id="wh-view-body" class="code-panel-body wh-view-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 部件智能平替推荐弹窗 ==================== -->
+  <div id="sub-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="sub-sheet">
+      <div class="sub-head">
+        <div class="sub-title-group">
+          <span class="title-star">✦</span>
+          <h3 id="sub-modal-title" class="confirm-title">衣柜平替推荐</h3>
+          <span id="sub-pool-meta" class="sub-pool-meta mono"></span>
+        </div>
+        <button id="btn-close-sub" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="sub-target-bar" class="sub-target-bar"></div>
+      <div id="sub-loading-bar" class="sub-loading-wrap hidden" aria-hidden="true">
+        <div class="thread-track code-loading-track">
+          <div class="thread-fill-indeterminate"></div>
+        </div>
+      </div>
+      <div id="sub-body" class="code-panel-body sub-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 部件悬停详情浮层 ==================== -->
+  <div id="outfit-hover-card" class="outfit-hover-card hidden" role="tooltip"></div>
+
+  <!-- ==================== 仓库搭配码名称/备注编辑弹窗 ==================== -->
+  <div id="wh-edit-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="confirm-sheet">
+      <div class="confirm-head">
+        <span class="title-star">✦</span>
+        <h3 class="confirm-title">编辑搭配码信息</h3>
+      </div>
+      <div class="wh-edit-body">
+        <label class="wh-field">
+          <span>搭配名称</span>
+          <input id="wh-edit-title" type="text" maxlength="40" placeholder="搭配名称">
+        </label>
+        <label class="wh-field">
+          <span>个人备注</span>
+          <textarea id="wh-edit-note" rows="3" maxlength="120" placeholder="备注（选填）"></textarea>
+        </label>
+      </div>
+      <div class="confirm-actions">
+        <button id="btn-wh-edit-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-wh-edit-save" class="btn btn-primary" type="button">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 教程图片查看弹窗 ==================== -->
+  <div id="tutorial-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="使用教程">
+    <div class="tutorial-sheet">
+      <div class="tutorial-head">
+        <div class="tutorial-title-group">
+          <span class="title-star">✦</span>
+          <h3 class="confirm-title">使用教程</h3>
+          <span id="tutorial-counter" class="tutorial-counter mono">1 / 1</span>
+          <span id="tutorial-caption" class="tutorial-caption"></span>
+        </div>
+        <button id="btn-close-tutorial" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="tutorial-stage">
+        <button id="btn-tutorial-prev" class="tutorial-nav-btn" type="button" aria-label="上一张">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <path d="M12.5 4.5L7 10L12.5 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div class="tutorial-img-wrap">
+          <img id="tutorial-img" class="tutorial-img" src="" alt="教程图片">
+        </div>
+        <button id="btn-tutorial-next" class="tutorial-nav-btn" type="button" aria-label="下一张">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <path d="M7.5 4.5L13 10L7.5 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 启动三步提示弹窗（隐私政策与注意事项 / 教程 / 更新事项） ==================== -->
+  <div id="startup-notice-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="启动须知">
+    <div class="startup-sheet">
+      <div class="startup-head">
+        <div class="startup-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 id="startup-notice-title" class="confirm-title">隐私政策与注意事项</h3>
+        </div>
+        <span id="startup-notice-step" class="version-pill mono">1 / 3</span>
+      </div>
+      <div id="startup-notice-body" class="startup-body"></div>
+      <div class="startup-foot">
+        <button id="btn-startup-notice-ack" class="btn btn-primary startup-ack-btn" type="button">我已知晓，本版本不再提醒</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="toast-box" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

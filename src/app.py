@@ -1,0 +1,2828 @@
+#!/usr/bin/env python3
+"""
+NIKKI++
+手账工坊风半透明 WebView2 主界面 + 可自定义半透明内置底面 + 原生 Win32 置顶悬浮球（内核零改动）
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote, urlparse
+
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageTk
+import webview
+
+from core.gallery import (
+    CAT_FILTER_OPTIONS,
+    RARITY_FILTER_OPTIONS,
+    TAG_NAMES,
+    TIER_RULES,
+    _mute_hex,
+    format_rarity,
+    format_tags,
+    is_tier_unlocked,
+    load_tag_names,
+)
+from core.makeup_matcher import MAKEUP_CATS, StreamingMakeupMatcher, run_makeup_match
+from core.matcher import StreamingMatcher, run_match
+from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
+from core.updater import (
+    APP_VERSION,
+    apply_update,
+    check_for_updates,
+    cleanup_old_update_files,
+    export_personal_data,
+    get_local_version_info,
+    import_personal_data,
+)
+from core.paths import (
+    APP_ICON_ICO,
+    APP_ICON_PNG,
+    APP_SETTINGS_JSON,
+    ASSETS_DIR,
+    CAPTURES_DIR,
+    CAPTURES_MAKEUP_DIR,
+    CLOTHES_JSON,
+    CUSTOM_APP_ICON_ICO,
+    CUSTOM_APP_ICON_PNG,
+    DEFAULT_APP_ICON_ICO,
+    DEFAULT_APP_ICON_PNG,
+    IMAGES_CLOTHES_DIR,
+    IMAGES_DETAILS_DIR,
+    IMAGES_MAKEUP_DETAILS_DIR,
+    IMAGES_MAKEUPS_DIR,
+    MAKEUP_CATALOG_JSON,
+    MAKEUP_META_JSON,
+    MAKEUP_SETS_JSON,
+    META_JSON,
+    MY_MAKEUPS_JSON,
+    MY_WARDROBE_JSON,
+    ROOT_DIR,
+    SERVICE_CHANGELOG_TXT,
+    SERVICE_CONTACTS_DIR,
+    SERVICE_DIR,
+    SERVICE_NOTICE_TXT,
+    SERVICE_PRIVACY_TXT,
+    SERVICE_TUTORIAL_DIR,
+    SUITS_JSON,
+    UNMATCHED_DIR,
+    UNMATCHED_JSON,
+    UNMATCHED_MAKEUPS_DIR,
+    UNMATCHED_MAKEUPS_JSON,
+)
+from core.recorder import (
+    OVERLAY_THEMES,
+    CaptureConfirmDialog,
+    CaptureController,
+    FloatingBallWindow,
+    RegionSelectorOverlay,
+    apply_noactivate_topmost,
+    show_toast,
+)
+from core.recommender import (
+    DEFAULT_MAKEUP_WEIGHTS,
+    DEFAULT_MATCH_WEIGHTS,
+    MakeupSubstituteRecommender,
+    SubstituteRecommender,
+)
+from core.win_style import _hex_to_colorref, apply_app_icon
+
+UI_DIR = ROOT_DIR / "ui"
+APPEARANCE_CONFIG_PATH = ROOT_DIR / "appearance_config.json"
+
+DEFAULT_APP_SETTINGS: dict[str, Any] = {
+    "substitute_count": 5,
+    "display_image_mode": "icon",
+    "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
+    "makeup_substitute_count": 3,
+    "makeup_display_image_mode": "onbody",
+    "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
+    "auto_update_enabled": True,
+    "record_mode": "full",
+    "skip_incremental_sort_tip": False,
+    "ack_privacy_notice_forever": False,
+    "ack_tutorial_forever": False,
+    "startup_notice_ack_version": "",
+}
+
+DEFAULT_APPEARANCE: dict[str, Any] = {
+    "preset": "atelier",
+    "surface_mode": "light",
+    "custom_image": "",
+    "custom_icon": "",
+    "bg_opacity": 48,
+    "bg_blur": 2,
+    "card_alpha": 84,
+    "fit_mode": "cover",
+    "pet_scale": 100,
+    "anim_intensity": 100,
+    "anim_fps": 20,
+}
+
+
+class _WardrobeStore:
+    """只读衣柜数据缓存，直接复用 core/paths.py 与 core/gallery.py 规则，不改动内核。"""
+
+    def __init__(self) -> None:
+        self.all_clothes: list[dict[str, Any]] = []
+        self.all_by_id: dict[str, dict[str, Any]] = {}
+        self.suits_list: list[dict[str, Any]] = []
+        self.completed_suit_ids: set[str] = set()
+        self.my_clothes: list[dict[str, Any]] = []
+        self.my_by_id: dict[str, dict[str, Any]] = {}
+        self.unmatched_items: list[dict[str, Any]] = []
+        self.unmatched_by_id: dict[str, dict[str, Any]] = {}
+        self._static_loaded = False
+        self._my_mtime = -1.0
+        self._unmatched_mtime = -1.0
+        self._lock = threading.Lock()
+
+    def reload(self, force: bool = False) -> None:
+        with self._lock:
+            static_reloaded = False
+            if force or not self._static_loaded:
+                if CLOTHES_JSON.exists():
+                    try:
+                        self.all_clothes = json.loads(CLOTHES_JSON.read_text(encoding="utf-8"))
+                        self.all_by_id = {str(c["id"]): c for c in self.all_clothes}
+                    except Exception:
+                        self.all_clothes = []
+                        self.all_by_id = {}
+                if SUITS_JSON.exists():
+                    try:
+                        self.suits_list = json.loads(SUITS_JSON.read_text(encoding="utf-8"))
+                    except Exception:
+                        self.suits_list = []
+                self._static_loaded = True
+                static_reloaded = True
+
+            if MY_WARDROBE_JSON.exists():
+                mt = MY_WARDROBE_JSON.stat().st_mtime
+                if force or mt != self._my_mtime:
+                    try:
+                        data = json.loads(MY_WARDROBE_JSON.read_text(encoding="utf-8"))
+                        self.my_clothes = data.get("wardrobe", data.get("clothes", []))
+                        self.my_by_id = {str(c["id"]): c for c in self.my_clothes}
+                    except Exception:
+                        self.my_clothes = []
+                        self.my_by_id = {}
+                    self._my_mtime = mt
+                    self._recompute_completed_suits()
+                elif static_reloaded:
+                    self._recompute_completed_suits()
+            elif self.my_clothes:
+                self.my_clothes = []
+                self.my_by_id = {}
+                self.completed_suit_ids = set()
+
+            if UNMATCHED_JSON.exists():
+                umt = UNMATCHED_JSON.stat().st_mtime
+                if force or umt != self._unmatched_mtime:
+                    try:
+                        udata = json.loads(UNMATCHED_JSON.read_text(encoding="utf-8"))
+                        self.unmatched_items = udata.get("items", []) if isinstance(udata, dict) else udata
+                        self.unmatched_by_id = {str(u["id"]): u for u in self.unmatched_items}
+                    except Exception:
+                        self.unmatched_items = []
+                        self.unmatched_by_id = {}
+                    self._unmatched_mtime = umt
+            elif self.unmatched_items:
+                self.unmatched_items = []
+                self.unmatched_by_id = {}
+
+    def _recompute_completed_suits(self) -> None:
+        owned_ids = set(self.my_by_id.keys())
+        done: set[str] = set()
+        for s in self.suits_list:
+            sid = str(s.get("id", ""))
+            parts = [str(p) for p in s.get("piece_ids", s.get("cloth_ids", []))]
+            if sid and parts and all(pid in owned_ids for pid in parts):
+                done.add(sid)
+        self.completed_suit_ids = done
+
+    @staticmethod
+    def _count_item_variants(item: dict[str, Any], full: dict[str, Any], is_my: bool) -> int:
+        if is_my:
+            oids = item.get("owned_icon_ids")
+            if isinstance(oids, list) and len(oids) > 0:
+                return len(oids)
+            return 1 + (1 if item.get("glowed_up") else 0) + int(item.get("evolution_stage", 0) or 0)
+        return 1 + (1 if full.get("glow_up") else 0) + len(full.get("evolutions") or [])
+
+    def query(
+        self,
+        source: str,
+        cat: str,
+        rarity: str,
+        tag: str,
+        search: str,
+        page: int,
+        page_size: int,
+        force: bool = False,
+        rarities: list[str] | None = None,
+        tags: list[str] | None = None,
+        tag_mode: str = "any",
+    ) -> dict[str, Any]:
+        self.reload(force=force)
+        kw = (search or "").strip().lower()
+        my_var_total = sum(self._count_item_variants(x, self.all_by_id.get(str(x["id"]), x), True) for x in self.my_clothes)
+        all_var_total = sum(self._count_item_variants(x, x, False) for x in self.all_clothes)
+        counts = {
+            "my": my_var_total,
+            "my_base": len(self.my_clothes),
+            "all": all_var_total,
+            "all_base": len(self.all_clothes),
+            "unmatched": len(self.unmatched_items),
+        }
+
+        if source == "unmatched":
+            filtered = []
+            for rec in self.unmatched_items:
+                cname = rec.get("detected_category", "")
+                if cat != "全部":
+                    if cat == "饰品(全部)":
+                        if not cname.startswith("饰品"):
+                            continue
+                    elif cname != cat:
+                        continue
+                if kw:
+                    hit = (
+                        kw in rec.get("best_guess_name", "").lower()
+                        or kw in cname.lower()
+                        or kw in rec.get("source_folder", "").lower()
+                    )
+                    if not hit:
+                        continue
+                filtered.append(rec)
+
+            total = len(filtered)
+            total_pages = max(1, (total + page_size - 1) // page_size) if total else 0
+            page = max(0, min(page, max(0, total_pages - 1)))
+            chunk = filtered[page * page_size : (page + 1) * page_size]
+            items = [
+                {
+                    "id": str(u["id"]),
+                    "detected_category": u.get("detected_category", ""),
+                    "best_score": float(u.get("best_score", 0.0) or 0.0),
+                    "thumb_url": f"/images/unmatched/{u['file']}",
+                }
+                for u in chunk
+            ]
+            return {
+                "source": source,
+                "counts": counts,
+                "total": total,
+                "total_variants": total,
+                "page": page,
+                "total_pages": total_pages,
+                "items": items,
+            }
+
+        src = self.my_clothes if source == "my" else self.all_clothes
+        rar_map = {"星冕": 8, "奇迹(8)": 8, "5星": 5, "4星": 4, "3星": 3, "2星": 2}
+        target_rars: set[int] = set()
+        if isinstance(rarities, list) and rarities:
+            for r in rarities:
+                rv = rar_map.get(str(r).strip())
+                if rv is not None:
+                    target_rars.add(rv)
+        else:
+            rv = rar_map.get(rarity)
+            if rv is not None:
+                target_rars.add(rv)
+
+        target_tags: list[str] = []
+        if isinstance(tags, list) and tags:
+            target_tags = [str(t).strip() for t in tags if str(t).strip() and str(t).strip() != "全部标签"]
+        else:
+            t_single = (tag or "全部标签").strip()
+            if t_single and t_single != "全部标签":
+                target_tags = [t_single]
+        match_all_tags = str(tag_mode or "any").lower() == "all"
+
+        filtered = []
+        filtered_variants = 0
+        is_my = source == "my"
+        for item in src:
+            cid = str(item["id"])
+            full = self.all_by_id.get(cid, item)
+            cname = item.get("category_name", "")
+            if cat != "全部":
+                if cat == "饰品(全部)":
+                    if not cname.startswith("饰品"):
+                        continue
+                elif cname != cat:
+                    continue
+            if target_rars:
+                item_rar = item.get("rarity") or full.get("rarity") or full.get("version")
+                if item_rar not in target_rars:
+                    continue
+            if target_tags:
+                item_tags = set(format_tags(full.get("tag_ids") or item.get("tag_ids")))
+                if match_all_tags:
+                    if not all(t in item_tags for t in target_tags):
+                        continue
+                else:
+                    if not any(t in item_tags for t in target_tags):
+                        continue
+            if kw:
+                name_hit = kw in item.get("name", "").lower()
+                suit_hit = bool(item.get("suit") and kw in item["suit"].get("name", "").lower())
+                if not (name_hit or suit_hit):
+                    continue
+            filtered.append(item)
+            filtered_variants += self._count_item_variants(item, full, is_my)
+
+        total = len(filtered)
+        total_pages = max(1, (total + page_size - 1) // page_size) if total else 0
+        page = max(0, min(page, max(0, total_pages - 1)))
+        chunk = filtered[page * page_size : (page + 1) * page_size]
+
+        out_items = []
+        for item in chunk:
+            cid = str(item["id"])
+            full = self.all_by_id.get(cid, item)
+            my_rec = self.my_by_id.get(cid)
+            owned = bool(my_rec) or bool(item.get("owned"))
+            glowed = bool(my_rec.get("glowed_up")) if my_rec else bool(item.get("glowed_up"))
+            evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else int(item.get("evolution_stage", 0) or 0)
+            rarity_val = item.get("rarity") or full.get("rarity") or full.get("version")
+            cname = item.get("category_name", "")
+            cshort = cname.split("/")[-1] if "/" in cname else cname
+            out_items.append(
+                {
+                    "id": cid,
+                    "name": item.get("name", ""),
+                    "rarity_str": format_rarity(rarity_val) or "未知",
+                    "category_short": cshort,
+                    "owned": owned,
+                    "glowed_up": glowed,
+                    "evolution_stage": evo,
+                    "thumb_url": f"/images/clothes/{cid}.webp",
+                }
+            )
+
+        return {
+            "source": source,
+            "counts": counts,
+            "total": total,
+            "total_variants": filtered_variants,
+            "page": page,
+            "total_pages": total_pages,
+            "items": out_items,
+        }
+
+    def get_cloth_detail(self, cloth_id: str) -> dict[str, Any] | None:
+        self.reload(force=False)
+        cid = str(cloth_id)
+        full = self.all_by_id.get(cid)
+        my_rec = self.my_by_id.get(cid)
+        item = my_rec or full
+        if not item:
+            return None
+        info = full or item
+
+        is_owned = bool(my_rec) or bool(item.get("owned"))
+        is_glowed = bool(my_rec.get("glowed_up")) if my_rec else bool(item.get("glowed_up"))
+        evo_stage = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else int(item.get("evolution_stage", 0) or 0)
+
+        suit_obj = info.get("suit")
+        suit_completed = bool(suit_obj and str(suit_obj.get("id", "")) in self.completed_suit_ids)
+        suit_display = suit_obj["name"] if suit_obj else "单品"
+        if suit_obj and suit_completed:
+            suit_display += "（已集齐）"
+
+        rarity_val = info.get("rarity") or info.get("version")
+        badges = []
+        if is_owned:
+            badges.append("已拥有")
+        else:
+            badges.append("未拥有")
+        if is_glowed:
+            badges.append("已焕新")
+        if evo_stage > 0:
+            badges.append(f"{evo_stage}进")
+        if info.get("dyeable"):
+            badges.append("可染色")
+        if my_rec and my_rec.get("max_score"):
+            badges.append(f"匹配度 {my_rec['max_score']:.2f}")
+
+        # 形态列表（精确复刻 core/gallery.py 规则）
+        owned_ids: set[str] = set(str(x) for x in (my_rec or item).get("owned_icon_ids", []))
+        known_vids: set[str] = {str(info["id"])}
+        if info.get("glow_up") and info["glow_up"].get("id"):
+            known_vids.add(str(info["glow_up"]["id"]))
+        for ev in info.get("evolutions", []):
+            if ev.get("id"):
+                known_vids.add(str(ev["id"]))
+        has_exact_ids = bool(owned_ids & known_vids)
+
+        variants = [
+            {
+                "tag": "原色",
+                "id": str(info["id"]),
+                "name": info.get("name", ""),
+                "owned": (str(info["id"]) in owned_ids) if has_exact_ids else is_owned,
+                "img_url": f"/images/clothes/{info['id']}.webp",
+            }
+        ]
+        if info.get("glow_up"):
+            gu = info["glow_up"]
+            gid = str(gu.get("id", ""))
+            variants.append(
+                {
+                    "tag": "焕新",
+                    "id": gid,
+                    "name": gu.get("name", ""),
+                    "owned": (gid in owned_ids) if has_exact_ids else is_glowed,
+                    "img_url": f"/images/clothes/{gid}.webp",
+                }
+            )
+        for ev in info.get("evolutions", []):
+            ev_id = str(ev.get("id", ""))
+            ev_st = int(ev.get("stage", 0) or 0)
+            variants.append(
+                {
+                    "tag": f"进化{ev_st}",
+                    "id": ev_id,
+                    "name": ev.get("name", ""),
+                    "owned": (ev_id in owned_ids) if has_exact_ids else (evo_stage >= ev_st and ev_st > 0),
+                    "img_url": f"/images/clothes/{ev_id}.webp",
+                }
+            )
+
+        # 染色色盘（精确复刻 core/gallery.py 解锁与上锁规则）
+        unlocked_palettes = []
+        locked_palettes = []
+        dye_pals = info.get("dye_palettes") or {}
+        shown_pids: set[int] = set()
+        for tier_key, pals in dye_pals.items():
+            if not pals:
+                continue
+            ok = is_tier_unlocked(tier_key, is_owned, suit_completed, is_glowed, evo_stage)
+            ok_txt, lock_txt = TIER_RULES.get(tier_key, (tier_key, "未解锁"))
+            for pal in pals:
+                pid = pal.get("id")
+                if pid in shown_pids:
+                    continue
+                shown_pids.add(pid)
+                colors = []
+                for col in pal.get("colors", []):
+                    hlist = col.get("hex", [])
+                    raw_hex = f"#{hlist[0]}" if hlist else "#CCCCCC"
+                    colors.append(raw_hex if ok else _mute_hex(raw_hex))
+                entry = {
+                    "name": pal.get("name", ""),
+                    "tier_label": ok_txt if ok else lock_txt,
+                    "colors": colors,
+                }
+                if ok:
+                    unlocked_palettes.append(entry)
+                else:
+                    locked_palettes.append(entry)
+
+        return {
+            "id": cid,
+            "name": info.get("name", ""),
+            "category_name": info.get("category_name", ""),
+            "rarity_str": format_rarity(rarity_val) or "未知",
+            "suit_display": suit_display,
+            "owned": is_owned,
+            "glowed_up": is_glowed,
+            "evolution_stage": evo_stage,
+            "badges": badges,
+            "tags": format_tags(info.get("tag_ids")),
+            "img_url": f"/images/clothes/{cid}.webp",
+            "variants": variants,
+            "unlocked_palettes": unlocked_palettes,
+            "locked_palettes": locked_palettes,
+        }
+
+    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        self.reload(force=False)
+        u = self.unmatched_by_id.get(str(uid))
+        if not u:
+            return None
+        gid = u.get("best_guess_id", "")
+        return {
+            "id": str(u["id"]),
+            "detected_category": u.get("detected_category", ""),
+            "source_folder": u.get("source_folder", ""),
+            "source_page": u.get("source_page", ""),
+            "best_guess_name": u.get("best_guess_name", ""),
+            "best_score": float(u.get("best_score", 0.0) or 0.0),
+            "crop_url": f"/images/unmatched/{u['file']}",
+            "guess_url": f"/images/clothes/{gid}.webp" if gid else "",
+        }
+
+
+class _MakeupStore:
+    """独立妆容室只读数据缓存（严格与服装数据分离）。"""
+
+    def __init__(self) -> None:
+        self.all_makeups: list[dict[str, Any]] = []
+        self.all_by_id: dict[str, dict[str, Any]] = {}
+        self.sets_by_id: dict[str, dict[str, Any]] = {}
+        self.my_makeups: list[dict[str, Any]] = []
+        self.my_by_id: dict[str, dict[str, Any]] = {}
+        self.unmatched_items: list[dict[str, Any]] = []
+        self.unmatched_by_id: dict[str, dict[str, Any]] = {}
+        self._static_loaded = False
+        self._my_mtime = -1.0
+        self._un_mtime = -1.0
+        self._lock = threading.Lock()
+
+    def reload(self, force: bool = False) -> None:
+        with self._lock:
+            if not self._static_loaded or force:
+                if MAKEUP_CATALOG_JSON.exists():
+                    try:
+                        self.all_makeups = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
+                        self.all_by_id = {str(m["id"]): m for m in self.all_makeups}
+                    except Exception:
+                        self.all_makeups = []
+                        self.all_by_id = {}
+                if MAKEUP_SETS_JSON.exists():
+                    try:
+                        slist = json.loads(MAKEUP_SETS_JSON.read_text(encoding="utf-8"))
+                        self.sets_by_id = {str(s["id"]): s for s in slist}
+                    except Exception:
+                        self.sets_by_id = {}
+                self._static_loaded = True
+
+            if MY_MAKEUPS_JSON.exists():
+                mt = MY_MAKEUPS_JSON.stat().st_mtime
+                if force or mt != self._my_mtime:
+                    try:
+                        d = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        self.my_makeups = d.get("makeups", [])
+                        self.my_by_id = {str(m["id"]): m for m in self.my_makeups}
+                    except Exception:
+                        self.my_makeups = []
+                        self.my_by_id = {}
+                    self._my_mtime = mt
+            elif self.my_makeups:
+                self.my_makeups = []
+                self.my_by_id = {}
+
+            if UNMATCHED_MAKEUPS_JSON.exists():
+                umt = UNMATCHED_MAKEUPS_JSON.stat().st_mtime
+                if force or umt != self._un_mtime:
+                    try:
+                        ud = json.loads(UNMATCHED_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        self.unmatched_items = ud.get("items", []) if isinstance(ud, dict) else ud
+                        self.unmatched_by_id = {str(u["id"]): u for u in self.unmatched_items}
+                    except Exception:
+                        self.unmatched_items = []
+                        self.unmatched_by_id = {}
+                    self._un_mtime = umt
+            elif self.unmatched_items:
+                self.unmatched_items = []
+                self.unmatched_by_id = {}
+
+    def query(
+        self,
+        source: str,
+        cat: str,
+        rarity: str,
+        style: str,
+        search: str,
+        page: int,
+        page_size: int,
+        force: bool = False,
+        rarities: list[str] | None = None,
+        styles: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self.reload(force=force)
+        kw = (search or "").strip().lower()
+        counts = {
+            "my": len(self.my_makeups),
+            "all": len(self.all_makeups),
+            "unmatched": len(self.unmatched_items),
+        }
+
+        if source == "unmatched":
+            filtered = []
+            for rec in self.unmatched_items:
+                cname = rec.get("detected_category", "")
+                if cat != "全部" and cname != cat:
+                    continue
+                if kw and kw not in rec.get("best_guess_name", "").lower() and kw not in cname.lower():
+                    continue
+                filtered.append(rec)
+            total = len(filtered)
+            total_pages = max(1, (total + page_size - 1) // page_size) if total else 0
+            page = max(0, min(page, max(0, total_pages - 1)))
+            chunk = filtered[page * page_size : (page + 1) * page_size]
+            return {
+                "source": source,
+                "counts": counts,
+                "total": total,
+                "page": page,
+                "total_pages": total_pages,
+                "items": [
+                    {
+                        "id": str(u["id"]),
+                        "detected_category": u.get("detected_category", ""),
+                        "best_score": float(u.get("best_score", 0.0) or 0.0),
+                        "thumb_url": f"/images/unmatched_makeups/{u['file']}",
+                    }
+                    for u in chunk
+                ],
+            }
+
+        src = self.my_makeups if source == "my" else self.all_makeups
+        rar_map = {"星冕": 8, "5星": 5, "4星": 4, "3星": 3, "2星": 2}
+        target_rars: set[int] = set()
+        if isinstance(rarities, list) and rarities:
+            for r in rarities:
+                rv = rar_map.get(str(r).strip())
+                if rv is not None:
+                    target_rars.add(rv)
+        else:
+            rv = rar_map.get(rarity)
+            if rv is not None:
+                target_rars.add(rv)
+
+        target_styles: set[str] = set()
+        if isinstance(styles, list) and styles:
+            for s in styles:
+                ss = str(s).strip()
+                if ss and ss != "全部风格":
+                    target_styles.add(ss)
+        else:
+            ts = (style or "全部风格").strip()
+            if ts and ts != "全部风格":
+                target_styles.add(ts)
+
+        filtered = []
+        for item in src:
+            mid = str(item["id"])
+            full = self.all_by_id.get(mid, item)
+            if cat != "全部" and full.get("category_name") != cat:
+                continue
+            if target_rars and full.get("rarity") not in target_rars:
+                continue
+            if target_styles and full.get("style_zh") not in target_styles:
+                continue
+            if kw:
+                if kw not in full.get("name", "").lower() and kw not in full.get("set_name", "").lower():
+                    continue
+            filtered.append(full)
+
+        total = len(filtered)
+        total_pages = max(1, (total + page_size - 1) // page_size) if total else 0
+        page = max(0, min(page, max(0, total_pages - 1)))
+        chunk = filtered[page * page_size : (page + 1) * page_size]
+        return {
+            "source": source,
+            "counts": counts,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+            "items": [
+                {
+                    "id": str(m["id"]),
+                    "name": m.get("name", ""),
+                    "category_name": m.get("category_name", ""),
+                    "rarity_str": format_rarity(m.get("rarity")) or "未知",
+                    "style_zh": m.get("style_zh", ""),
+                    "is_evolved": bool(m.get("is_evolved")),
+                    "owned": str(m["id"]) in self.my_by_id,
+                    "thumb_url": f"/images/makeups/{m['id']}.webp",
+                }
+                for m in chunk
+            ],
+        }
+
+    def get_detail(self, mid: str) -> dict[str, Any] | None:
+        self.reload(force=False)
+        m = self.all_by_id.get(str(mid)) or self.my_by_id.get(str(mid))
+        if not m:
+            return None
+        owned = str(mid) in self.my_by_id
+        my_rec = self.my_by_id.get(str(mid))
+        set_obj = self.sets_by_id.get(str(m.get("set_id", "")))
+        set_pieces = []
+        if set_obj:
+            for pid in set_obj.get("piece_ids", []):
+                pm = self.all_by_id.get(str(pid))
+                if pm:
+                    set_pieces.append(
+                        {
+                            "id": str(pm["id"]),
+                            "name": pm.get("name", ""),
+                            "category_name": pm.get("category_name", ""),
+                            "owned": str(pm["id"]) in self.my_by_id,
+                            "img_url": f"/images/makeups/{pm['id']}.webp",
+                        }
+                    )
+        badges = ["已拥有" if owned else "未拥有"]
+        if m.get("is_evolved"):
+            badges.append("进化满进妆")
+        if m.get("style_zh"):
+            badges.append(m["style_zh"])
+        if m.get("version"):
+            badges.append(f"v{m['version']}")
+        if my_rec and my_rec.get("max_score"):
+            badges.append(f"匹配度 {my_rec['max_score']:.2f}")
+
+        return {
+            "id": str(m["id"]),
+            "name": m.get("name", ""),
+            "category_name": m.get("category_name", ""),
+            "rarity_str": format_rarity(m.get("rarity")) or "未知",
+            "set_name": m.get("set_name") or "独立散件妆容",
+            "owned": owned,
+            "is_evolved": bool(m.get("is_evolved")),
+            "badges": badges,
+            "img_url": f"/images/makeups/{m['id']}.webp",
+            "set_pieces": set_pieces,
+        }
+
+    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        self.reload(force=False)
+        u = self.unmatched_by_id.get(str(uid))
+        if not u:
+            return None
+        gid = u.get("best_guess_id", "")
+        return {
+            "id": str(u["id"]),
+            "detected_category": u.get("detected_category", ""),
+            "source_folder": u.get("source_folder", ""),
+            "source_page": u.get("source_page", ""),
+            "best_guess_name": u.get("best_guess_name", ""),
+            "best_score": float(u.get("best_score", 0.0) or 0.0),
+            "crop_url": f"/images/unmatched_makeups/{u['file']}",
+            "guess_url": f"/images/makeups/{gid}.webp" if gid else "",
+        }
+
+
+class _AssetHTTPServer:
+    """本地只读静态资源服务，负责托管 ui/、assets/、游戏服装图标、上身实拍图与用户自定义底面/图标。"""
+
+    def __init__(
+        self,
+        get_custom_backdrop: callable,
+        get_active_icon_png: callable,
+        ensure_detail_image: callable,
+        ensure_makeup_detail_image: callable,
+    ) -> None:
+        self._get_custom_backdrop = get_custom_backdrop
+        self._get_active_icon_png = get_active_icon_png
+        self._ensure_detail_image = ensure_detail_image
+        self._ensure_makeup_detail_image = ensure_makeup_detail_image
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            @staticmethod
+            def _safe_under(base_dir: Path, rel: str) -> Path | None:
+                clean_rel = str(rel or "").lstrip("/\\")
+                if not clean_rel:
+                    return None
+                try:
+                    root_resolved = base_dir.resolve()
+                    cand = (root_resolved / clean_rel).resolve()
+                    return cand if cand.is_relative_to(root_resolved) else None
+                except Exception:
+                    return None
+
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                req_path = unquote(parsed.path)
+
+                target: Path | None = None
+                no_cache = False
+                if req_path in ("/", "/index.html"):
+                    target = UI_DIR / "index.html"
+                elif req_path == "/custom-backdrop":
+                    cp = outer._get_custom_backdrop()
+                    target = Path(cp) if cp else None
+                    no_cache = True
+                elif req_path == "/active-app-icon":
+                    ip = outer._get_active_icon_png()
+                    target = Path(ip) if ip else None
+                    no_cache = True
+                elif req_path.startswith("/assets/"):
+                    target = self._safe_under(ASSETS_DIR, req_path[len("/assets/") :])
+                elif req_path.startswith("/service/"):
+                    target = self._safe_under(SERVICE_DIR, req_path[len("/service/") :])
+                    no_cache = True
+                elif req_path.startswith("/images/clothes/"):
+                    target = self._safe_under(IMAGES_CLOTHES_DIR, req_path[len("/images/clothes/") :])
+                elif req_path.startswith("/images/details/"):
+                    fname = req_path[len("/images/details/") :].lstrip("/\\")
+                    if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
+                        cand = self._safe_under(IMAGES_DETAILS_DIR, fname)
+                        if cand is not None and not cand.is_file() and fname.endswith(".webp"):
+                            fetched = outer._ensure_detail_image(fname[:-5])
+                            if fetched and fetched.is_file():
+                                cand = fetched
+                        target = cand
+                elif req_path.startswith("/images/makeup_details/"):
+                    fname = req_path[len("/images/makeup_details/") :].lstrip("/\\")
+                    if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
+                        cand = self._safe_under(IMAGES_MAKEUP_DETAILS_DIR, fname)
+                        if cand is not None and not cand.is_file() and fname.endswith(".webp"):
+                            fetched = outer._ensure_makeup_detail_image(fname[:-5])
+                            if fetched and fetched.is_file():
+                                cand = fetched
+                        target = cand
+                elif req_path.startswith("/images/makeups/"):
+                    target = self._safe_under(IMAGES_MAKEUPS_DIR, req_path[len("/images/makeups/") :])
+                elif req_path.startswith("/images/unmatched/"):
+                    target = self._safe_under(UNMATCHED_DIR, req_path[len("/images/unmatched/") :])
+                elif req_path.startswith("/images/unmatched_makeups/"):
+                    target = self._safe_under(UNMATCHED_MAKEUPS_DIR, req_path[len("/images/unmatched_makeups/") :])
+                else:
+                    target = self._safe_under(UI_DIR, req_path)
+
+                if not target or not target.exists() or not target.is_file():
+                    self.send_error(404)
+                    return
+
+                ctype, _ = mimetypes.guess_type(str(target))
+                if target.suffix.lower() == ".webp":
+                    ctype = "image/webp"
+                data = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-cache" if no_cache else "max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def stop(self) -> None:
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+        except Exception:
+            pass
+
+
+def _clean_colorkey_rgba(img: Image.Image) -> Image.Image:
+    """
+    将半透明边缘像素预合成到柔和粉紫光晕色上并二值化 Alpha（仅 0 或 255），
+    彻底根除 Tkinter -transparentcolor 窗口下的黑边/黑框伪影！
+    """
+    arr = np.asarray(img.convert("RGBA"), dtype=np.float32).copy()
+    a = arr[:, :, 3:4] / 255.0
+    halo_rgb = np.array([232.0, 186.0, 214.0], dtype=np.float32).reshape(1, 1, 3)
+    comp = arr[:, :, :3] * a + halo_rgb * (1.0 - a)
+    keep = arr[:, :, 3] >= 112.0
+    out = np.zeros_like(arr, dtype=np.uint8)
+    out[keep, :3] = np.clip(comp[keep], 0, 255).astype(np.uint8)
+    out[keep, 3] = 255
+    return Image.fromarray(out, mode="RGBA")
+
+
+class _WhimstarPetAnimator:
+    """
+    《无限暖暖》奇想星小桌宠引擎：
+    - 彻底消除黑框（严格二值化边缘 + 屏蔽原圆形文字重绘 + 强保持 LWA_COLORKEY）；
+    - 支持在「外观」栏实时调节：整体大小 (70%~160%)、动效完整度 (0%~200%)、帧率 (10/20/30/60fps)；
+    - 150%~200% 满格桌宠档解锁：偶发 360° 轻快转圈、双连 Q 弹跳、6 颗环绕星芒微光。
+    """
+
+    def __init__(self, ball: FloatingBallWindow, sprite_path: Path) -> None:
+        self.ball = ball
+        self.canvas = ball.canvas
+        self.root = ball.master
+        self._sprite_path = sprite_path
+        self._base_raw = Image.open(sprite_path).convert("RGBA")
+
+        self.pet_scale = 1.0
+        self.anim_intensity = 1.0  # 0.0 ~ 2.0
+        self.anim_fps = 20
+
+        self.w = 112
+        self.h = 112
+        self.cx = 56.0
+        self.cy = 56.0
+
+        # 彻底移除原圆形图元与黑字，避免录制态重绘文字造成杂影
+        for item_id in (ball.ring, ball.ball, ball.label_top, ball.label_sub):
+            try:
+                self.canvas.delete(item_id)
+            except Exception:
+                pass
+        ball.ring = self.canvas.create_rectangle(-20, -20, -19, -19, outline="")
+        ball.ball = self.canvas.create_rectangle(-20, -20, -19, -19, outline="")
+        ball.label_top = self.canvas.create_text(-50, -50, text="", fill="")
+        ball.label_sub = self.canvas.create_text(-50, -50, text="", fill="")
+
+        # 预烘焙静态帧（已取消动效，仅保留待机/录制两帧静态图以消除游戏帧率损耗）
+        self._static_frame: ImageTk.PhotoImage | None = None
+        self._static_rec_frame: ImageTk.PhotoImage | None = None
+
+        self._img_id = self.canvas.create_image(self.cx, self.cy, anchor="center")
+
+        self._recording = False
+        self._alive = True
+
+        self._rebuild_scaled_geometry(1.0)
+
+        # 接管录制态切换（仅切换静态图，不启动任何定时重绘循环）
+        def _pet_set_rec(recording: bool) -> None:
+            self._recording = bool(recording)
+            try:
+                frame = self._static_rec_frame if self._recording else self._static_frame
+                if frame is not None:
+                    self.canvas.itemconfigure(self._img_id, image=frame)
+                apply_noactivate_topmost(self.ball.win, colorkey_rgb=(1, 2, 3))
+            except Exception:
+                pass
+
+        ball.set_recording_state = _pet_set_rec  # type: ignore[method-assign]
+
+    def _rebuild_scaled_geometry(self, scale: float) -> None:
+        sc = max(0.70, min(1.60, float(scale)))
+        self.pet_scale = sc
+        self.w = max(78, int(round(112 * sc)))
+        self.h = self.w
+        self.cx = self.w / 2.0
+        self.cy = self.h / 2.0
+        self.ball.BALL_SIZE = self.w
+
+        x = self.ball.win.winfo_x()
+        y = self.ball.win.winfo_y()
+        if x <= 0 and y <= 0:
+            x, y = 48, 180
+        self.ball.win.geometry(f"{self.w}x{self.h}+{x}+{y}")
+        self.canvas.configure(width=self.w, height=self.h)
+        apply_noactivate_topmost(self.ball.win, colorkey_rgb=(1, 2, 3))
+
+        sprite_px = max(64, int(round(96 * sc)))
+        base = self._base_raw.resize((sprite_px, sprite_px), Image.Resampling.LANCZOS)
+        rec_base = ImageEnhance.Color(ImageEnhance.Brightness(base).enhance(1.12)).enhance(1.20)
+
+        self._static_frame = ImageTk.PhotoImage(_clean_colorkey_rgba(base))
+        self._static_rec_frame = ImageTk.PhotoImage(_clean_colorkey_rgba(rec_base))
+
+        frame = self._static_rec_frame if self._recording else self._static_frame
+        self.canvas.itemconfigure(self._img_id, image=frame)
+        self.canvas.coords(self._img_id, self.cx, self.cy)
+
+    def apply_settings(self, pet_scale_pct: int, anim_intensity_pct: int = 0, anim_fps: int = 0) -> None:
+        new_scale = max(0.70, min(1.60, float(pet_scale_pct) / 100.0))
+        if abs(new_scale - self.pet_scale) > 0.015:
+            self._rebuild_scaled_geometry(new_scale)
+        self.anim_intensity = 0.0
+        self.anim_fps = 0
+
+
+class _OverlayHost:
+    """独立 Tk 线程宿主：承载原生 Win32 置顶悬浮星、框选遮罩、确认窗与 120% 同步主题进度条。"""
+
+    def __init__(
+        self,
+        on_start_record,
+        on_start_makeup_record,
+        on_show_main,
+        init_theme: str,
+        init_cfg: dict[str, Any],
+        initial_record_mode: str = "full",
+        get_skip_inc_tip=None,
+        on_record_mode_change=None,
+    ) -> None:
+        self._on_start_record = on_start_record
+        self._on_start_makeup_record = on_start_makeup_record
+        self._on_show_main = on_show_main
+        self._init_theme = init_theme
+        self._init_cfg = dict(init_cfg)
+        self._initial_record_mode = initial_record_mode
+        self._get_skip_inc_tip = get_skip_inc_tip
+        self._on_record_mode_change = on_record_mode_change
+        self.root: tk.Tk | None = None
+        self.ball: FloatingBallWindow | None = None
+        self.animator: _WhimstarPetAnimator | None = None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=5.0)
+
+    def _run(self) -> None:
+        root = tk.Tk()
+        apply_app_icon(root)
+        root.withdraw()
+        self.root = root
+        self.ball = FloatingBallWindow(
+            master=root,
+            on_start_record=self._on_start_record,
+            on_start_makeup_record=self._on_start_makeup_record,
+            on_show_main=self._on_show_main,
+            initial_record_mode=self._initial_record_mode,
+            get_skip_inc_tip=self._get_skip_inc_tip,
+            on_record_mode_change=self._on_record_mode_change,
+        )
+        pet_sprite = ASSETS_DIR / "whimstar_pet.png"
+        if pet_sprite.exists():
+            try:
+                self.animator = _WhimstarPetAnimator(self.ball, pet_sprite)
+            except Exception:
+                self.animator = None
+        self._apply_visual_now(self._init_theme, self._init_cfg)
+        self._ready.set()
+        root.mainloop()
+
+    def _apply_visual_now(self, theme_name: str, cfg: dict[str, Any]) -> None:
+        pet_scale_pct = int(cfg.get("pet_scale", 100) or 100)
+        anim_intensity = int(cfg.get("anim_intensity", 100) if cfg.get("anim_intensity") is not None else 100)
+        anim_fps = int(cfg.get("anim_fps", 20) or 20)
+        if self.animator is not None:
+            self.animator.apply_settings(pet_scale_pct, anim_intensity, anim_fps)
+        if self.ball is not None:
+            self.ball.apply_visual_settings(theme_name, scale=pet_scale_pct / 100.0)
+
+    def apply_visual(self, theme_name: str, cfg: dict[str, Any]) -> None:
+        self.post(lambda: self._apply_visual_now(theme_name, dict(cfg)))
+
+    def post(self, fn) -> None:
+        if self.root is not None:
+            try:
+                self.root.after(0, fn)
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        if self.root is not None:
+            try:
+                self.root.after(0, self.root.quit)
+            except Exception:
+                pass
+
+
+def _win_get_clipboard_text() -> str:
+    """安全读取 Windows 剪贴板 Unicode 文本（供输入框右键菜单粘贴使用）。"""
+    if sys.platform != "win32":
+        return ""
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr) or ""
+        finally:
+            kernel32.GlobalUnlock(handle)
+    except Exception:
+        return ""
+    finally:
+        user32.CloseClipboard()
+
+
+def _win_set_clipboard_text(text: str) -> bool:
+    """安全写入 Windows 剪贴板 Unicode 文本（供输入框右键菜单复制/剪切使用）。"""
+    if sys.platform != "win32":
+        return False
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    data = (str(text) + "\0").encode("utf-16-le")
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        user32.EmptyClipboard()
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h_mem:
+            return False
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            kernel32.GlobalFree(h_mem)
+            return False
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(h_mem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+            kernel32.GlobalFree(h_mem)
+            return False
+        return True
+    except Exception:
+        return False
+    finally:
+        user32.CloseClipboard()
+
+
+class _WebApi:
+    """仅暴露给前端 JS 的纯方法白名单，避免 pywebview 递归扫描 self.window 等原生对象。"""
+
+    def __init__(self, app: "Nikki5App") -> None:
+        self._app = app
+
+    def get_appearance(self) -> dict[str, Any]:
+        return self._app.get_appearance()
+
+    def save_appearance(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_appearance(cfg)
+
+    def reset_appearance(self) -> dict[str, Any]:
+        return self._app.reset_appearance()
+
+    def pick_backdrop_image(self) -> dict[str, Any]:
+        return self._app.pick_backdrop_image()
+
+    def pick_custom_icon(self) -> dict[str, Any]:
+        return self._app.pick_custom_icon()
+
+    def reset_custom_icon(self) -> dict[str, Any]:
+        return self._app.reset_custom_icon()
+
+    def apply_icon_to_shortcut(self, mode: str = "desktop") -> dict[str, Any]:
+        return self._app.apply_icon_to_shortcut(mode=mode)
+
+    def get_stats(self) -> dict[str, Any]:
+        return self._app.get_stats()
+
+    def get_filter_options(self) -> dict[str, Any]:
+        return self._app.get_filter_options()
+
+    def query_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.query_gallery(params)
+
+    def get_cloth_detail(self, cloth_id: str) -> dict[str, Any] | None:
+        return self._app.get_cloth_detail(cloth_id)
+
+    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        return self._app.get_unmatched_detail(uid)
+
+    def toggle_ball(self) -> bool:
+        return self._app.toggle_ball()
+
+    def open_captures_dir(self) -> None:
+        self._app.open_captures_dir()
+
+    def preview_cleanup_old_captures(self) -> dict[str, Any]:
+        return self._app.preview_cleanup_old_captures()
+
+    def execute_cleanup_old_captures(self) -> dict[str, Any]:
+        return self._app.execute_cleanup_old_captures()
+
+    def start_match(self) -> None:
+        self._app.start_match()
+
+    # 独立妆容 API（数据与服装完全隔离）
+    def get_makeup_filter_options(self) -> dict[str, Any]:
+        return self._app.get_makeup_filter_options()
+
+    def query_makeup_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.query_makeup_gallery(params)
+
+    def get_makeup_detail(self, mid: str) -> dict[str, Any] | None:
+        return self._app.get_makeup_detail(mid)
+
+    def get_makeup_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        return self._app.get_makeup_unmatched_detail(uid)
+
+    def open_makeup_captures_dir(self) -> None:
+        self._app.open_makeup_captures_dir()
+
+    def preview_cleanup_old_makeup_captures(self) -> dict[str, Any]:
+        return self._app.preview_cleanup_old_makeup_captures()
+
+    def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
+        return self._app.execute_cleanup_old_makeup_captures()
+
+    def start_makeup_match(self) -> None:
+        self._app.start_makeup_match()
+
+    # 搭配码辅助与仓库 API
+    def parse_outfit_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
+        return self._app.parse_outfit_code(raw_text, force_refresh=force_refresh)
+
+    def save_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_warehouse_outfit_code(payload)
+
+    def list_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
+        return self._app.list_warehouse_outfit_codes(search=search)
+
+    def update_warehouse_outfit_code(self, code: str, title: str, note: str) -> dict[str, Any]:
+        return self._app.update_warehouse_outfit_code(code=code, title=title, note=note)
+
+    def delete_warehouse_outfit_code(self, code: str) -> dict[str, Any]:
+        return self._app.delete_warehouse_outfit_code(code=code)
+
+    def save_custom_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_custom_warehouse_outfit_code(payload)
+
+    def list_custom_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
+        return self._app.list_custom_warehouse_outfit_codes(search=search)
+
+    def update_custom_warehouse_outfit_code(self, custom_id: str, title: str, note: str) -> dict[str, Any]:
+        return self._app.update_custom_warehouse_outfit_code(custom_id=custom_id, title=title, note=note)
+
+    def delete_custom_warehouse_outfit_code(self, custom_id: str) -> dict[str, Any]:
+        return self._app.delete_custom_warehouse_outfit_code(custom_id=custom_id)
+
+    # 平替推荐与程序设置 API
+    def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
+        return self._app.recommend_substitutes(target_item=target_item, top_k=top_k)
+
+    def get_app_settings(self) -> dict[str, Any]:
+        return self._app.get_app_settings()
+
+    def save_app_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_app_settings(cfg)
+
+    def reset_app_settings(self) -> dict[str, Any]:
+        return self._app.reset_app_settings()
+
+    def reset_match_weights(self) -> dict[str, Any]:
+        return self._app.reset_match_weights()
+
+    def reset_makeup_settings(self) -> dict[str, Any]:
+        return self._app.reset_makeup_settings()
+
+    def reset_makeup_match_weights(self) -> dict[str, Any]:
+        return self._app.reset_makeup_match_weights()
+
+    def get_clipboard_text(self) -> dict[str, Any]:
+        return {"ok": True, "text": _win_get_clipboard_text()}
+
+    def set_clipboard_text(self, text: str) -> dict[str, Any]:
+        return {"ok": _win_set_clipboard_text(text)}
+
+    def export_personal_data(self) -> dict[str, Any]:
+        return self._app.export_personal_data()
+
+    def import_personal_data(self) -> dict[str, Any]:
+        return self._app.import_personal_data()
+
+    def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
+        return self._app.get_update_status(force_check=force_check)
+
+    def perform_update(self) -> dict[str, Any]:
+        return self._app.perform_update()
+
+    def get_service_content(self) -> dict[str, Any]:
+        return self._app.get_service_content()
+
+
+class Nikki5App:
+    def __init__(self) -> None:
+        cleanup_old_update_files()
+        self.busy = False
+        self.makeup_busy = False
+        self._stream_matcher: StreamingMatcher | None = None
+        self._stream_matched_done = 0
+        self._stream_submitted = 0
+        self._last_prog_pct = 0.0
+        self._last_prog_title = "准备录入..."
+
+        self._stream_makeup_matcher: StreamingMakeupMatcher | None = None
+        self._mk_stream_done = 0
+        self._mk_stream_sub = 0
+        self._last_mk_pct = 0.0
+        self._last_mk_title = "就绪"
+        self.window: webview.Window | None = None
+
+        self.store = _WardrobeStore()
+        self.makeup_store = _MakeupStore()
+        self.outfit_analyzer = OutfitCodeAnalyzer(self.store, self.makeup_store)
+        self.recommender = SubstituteRecommender(self.store)
+        self.makeup_recommender = MakeupSubstituteRecommender(self.makeup_store)
+        self.warehouse_store = _WarehouseStore()
+        self.appearance = self._load_appearance()
+        self.app_settings = self._load_app_settings()
+        self._update_status: dict[str, Any] | None = None
+
+        self.server = _AssetHTTPServer(
+            self._get_custom_backdrop_path,
+            self._get_active_icon_png_path,
+            self._ensure_detail_image,
+            self._ensure_makeup_detail_image,
+        )
+        self.overlay = _OverlayHost(
+            on_start_record=self.start_record_flow,
+            on_start_makeup_record=self.start_makeup_record_flow,
+            on_show_main=self.show_main,
+            init_theme=self._resolve_overlay_theme(),
+            init_cfg=self.appearance,
+            initial_record_mode=str(self.app_settings.get("record_mode", "full")),
+            get_skip_inc_tip=lambda: bool(self.app_settings.get("skip_incremental_sort_tip", False)),
+            on_record_mode_change=self._on_overlay_record_mode_change,
+        )
+
+        self.capture = CaptureController(
+            progress_cb=self.update_progress,
+            status_cb=self._on_capture_status,
+            state_cb=self._on_recording_state,
+            notify_cb=self._on_notify,
+            finish_cb=self._on_capture_finished,
+            session_start_cb=self._on_session_start,
+            category_done_cb=self._on_category_done,
+        )
+
+        self.makeup_capture = CaptureController(
+            progress_cb=self.update_makeup_progress,
+            status_cb=self._on_capture_status,
+            state_cb=self._on_recording_state,
+            notify_cb=self._on_notify,
+            finish_cb=self._on_makeup_capture_finished,
+            session_start_cb=self._on_makeup_session_start,
+            category_done_cb=self._on_makeup_category_done,
+        )
+
+    # ==================== 程序设置持久化 ====================
+    def _normalize_match_weights(self, raw: Any) -> dict[str, int]:
+        out = dict(DEFAULT_MATCH_WEIGHTS)
+        if isinstance(raw, dict):
+            for k in DEFAULT_MATCH_WEIGHTS:
+                if k in raw:
+                    try:
+                        out[k] = max(0, min(100, int(raw[k])))
+                    except Exception:
+                        pass
+        return out
+
+    def _normalize_makeup_weights(self, raw: Any) -> dict[str, int]:
+        out = dict(DEFAULT_MAKEUP_WEIGHTS)
+        if isinstance(raw, dict):
+            for k in DEFAULT_MAKEUP_WEIGHTS:
+                if k in raw:
+                    try:
+                        out[k] = max(0, min(100, int(raw[k])))
+                    except Exception:
+                        pass
+        return out
+
+    def _load_app_settings(self) -> dict[str, Any]:
+        cfg = {
+            "substitute_count": DEFAULT_APP_SETTINGS["substitute_count"],
+            "display_image_mode": DEFAULT_APP_SETTINGS["display_image_mode"],
+            "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
+            "makeup_substitute_count": DEFAULT_APP_SETTINGS["makeup_substitute_count"],
+            "makeup_display_image_mode": DEFAULT_APP_SETTINGS["makeup_display_image_mode"],
+            "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
+            "auto_update_enabled": DEFAULT_APP_SETTINGS["auto_update_enabled"],
+            "record_mode": DEFAULT_APP_SETTINGS["record_mode"],
+            "skip_incremental_sort_tip": DEFAULT_APP_SETTINGS["skip_incremental_sort_tip"],
+            "ack_privacy_notice_forever": DEFAULT_APP_SETTINGS["ack_privacy_notice_forever"],
+            "ack_tutorial_forever": DEFAULT_APP_SETTINGS["ack_tutorial_forever"],
+            "startup_notice_ack_version": DEFAULT_APP_SETTINGS["startup_notice_ack_version"],
+        }
+        if APP_SETTINGS_JSON.exists():
+            try:
+                loaded = json.loads(APP_SETTINGS_JSON.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    if "substitute_count" in loaded:
+                        cfg["substitute_count"] = max(1, min(20, int(loaded["substitute_count"])))
+                    if loaded.get("display_image_mode") in ("icon", "onbody"):
+                        cfg["display_image_mode"] = loaded["display_image_mode"]
+                    if "match_weights" in loaded:
+                        cfg["match_weights"] = self._normalize_match_weights(loaded["match_weights"])
+                    if "makeup_substitute_count" in loaded:
+                        cfg["makeup_substitute_count"] = max(1, min(7, int(loaded["makeup_substitute_count"])))
+                    if loaded.get("makeup_display_image_mode") in ("icon", "onbody"):
+                        cfg["makeup_display_image_mode"] = loaded["makeup_display_image_mode"]
+                    if "makeup_match_weights" in loaded:
+                        cfg["makeup_match_weights"] = self._normalize_makeup_weights(loaded["makeup_match_weights"])
+                    if "auto_update_enabled" in loaded:
+                        cfg["auto_update_enabled"] = bool(loaded["auto_update_enabled"])
+                    if loaded.get("record_mode") in ("full", "incremental"):
+                        cfg["record_mode"] = loaded["record_mode"]
+                    if "skip_incremental_sort_tip" in loaded:
+                        cfg["skip_incremental_sort_tip"] = bool(loaded["skip_incremental_sort_tip"])
+                    if "ack_privacy_notice_forever" in loaded:
+                        cfg["ack_privacy_notice_forever"] = bool(loaded["ack_privacy_notice_forever"])
+                    if "ack_tutorial_forever" in loaded:
+                        cfg["ack_tutorial_forever"] = bool(loaded["ack_tutorial_forever"])
+                    if "startup_notice_ack_version" in loaded:
+                        cfg["startup_notice_ack_version"] = str(loaded["startup_notice_ack_version"] or "")
+            except Exception:
+                pass
+        return cfg
+
+    def _save_app_settings_file(self) -> None:
+        try:
+            APP_SETTINGS_JSON.write_text(
+                json.dumps(self.app_settings, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def get_app_settings(self) -> dict[str, Any]:
+        return {
+            "substitute_count": int(self.app_settings.get("substitute_count", 5)),
+            "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
+            "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
+            "makeup_substitute_count": int(self.app_settings.get("makeup_substitute_count", 3)),
+            "makeup_display_image_mode": str(self.app_settings.get("makeup_display_image_mode", "onbody")),
+            "makeup_match_weights": dict(self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)),
+            "auto_update_enabled": bool(self.app_settings.get("auto_update_enabled", True)),
+            "record_mode": str(self.app_settings.get("record_mode", "full")),
+            "skip_incremental_sort_tip": bool(self.app_settings.get("skip_incremental_sort_tip", False)),
+            "ack_privacy_notice_forever": bool(self.app_settings.get("ack_privacy_notice_forever", False)),
+            "ack_tutorial_forever": bool(self.app_settings.get("ack_tutorial_forever", False)),
+            "startup_notice_ack_version": str(self.app_settings.get("startup_notice_ack_version", "")),
+        }
+
+    def save_app_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(cfg, dict):
+            changed = False
+            if "substitute_count" in cfg:
+                try:
+                    self.app_settings["substitute_count"] = max(1, min(20, int(cfg["substitute_count"])))
+                    changed = True
+                except Exception:
+                    pass
+            if cfg.get("display_image_mode") in ("icon", "onbody"):
+                self.app_settings["display_image_mode"] = cfg["display_image_mode"]
+                changed = True
+            if "match_weights" in cfg:
+                self.app_settings["match_weights"] = self._normalize_match_weights(cfg["match_weights"])
+                changed = True
+            if "makeup_substitute_count" in cfg:
+                try:
+                    self.app_settings["makeup_substitute_count"] = max(1, min(7, int(cfg["makeup_substitute_count"])))
+                    changed = True
+                except Exception:
+                    pass
+            if cfg.get("makeup_display_image_mode") in ("icon", "onbody"):
+                self.app_settings["makeup_display_image_mode"] = cfg["makeup_display_image_mode"]
+                changed = True
+            if "makeup_match_weights" in cfg:
+                self.app_settings["makeup_match_weights"] = self._normalize_makeup_weights(cfg["makeup_match_weights"])
+                changed = True
+            if "auto_update_enabled" in cfg:
+                self.app_settings["auto_update_enabled"] = bool(cfg["auto_update_enabled"])
+                changed = True
+            if cfg.get("record_mode") in ("full", "incremental"):
+                self.app_settings["record_mode"] = cfg["record_mode"]
+                if self.overlay.ball:
+                    m = cfg["record_mode"]
+                    self.overlay.post(lambda: self.overlay.ball.set_record_mode(m))
+                changed = True
+            if "skip_incremental_sort_tip" in cfg:
+                self.app_settings["skip_incremental_sort_tip"] = bool(cfg["skip_incremental_sort_tip"])
+                changed = True
+            if "ack_privacy_notice_forever" in cfg:
+                self.app_settings["ack_privacy_notice_forever"] = bool(cfg["ack_privacy_notice_forever"])
+                changed = True
+            if "ack_tutorial_forever" in cfg:
+                self.app_settings["ack_tutorial_forever"] = bool(cfg["ack_tutorial_forever"])
+                changed = True
+            if "startup_notice_ack_version" in cfg:
+                self.app_settings["startup_notice_ack_version"] = str(cfg["startup_notice_ack_version"] or "")
+                changed = True
+            if changed:
+                self._save_app_settings_file()
+        return self.get_app_settings()
+
+    def _on_overlay_record_mode_change(self, mode: str, skip_tip: bool | None) -> None:
+        patch: dict[str, Any] = {"record_mode": mode}
+        if skip_tip is True:
+            patch["skip_incremental_sort_tip"] = True
+        self.save_app_settings(patch)
+
+    # ==================== 个人数据导出/导入与自动更新 ====================
+    def export_personal_data(self) -> dict[str, Any]:
+        try:
+            return export_personal_data(reveal_in_explorer=True)
+        except Exception as exc:
+            return {"ok": False, "error": f"导出失败：{exc}"}
+
+    def import_personal_data(self) -> dict[str, Any]:
+        if not self.window:
+            return {"ok": False, "error": "窗口未就绪"}
+        dialog_type = getattr(webview, "FileDialog", None)
+        open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
+        picked = self.window.create_file_dialog(
+            open_mode,
+            allow_multiple=False,
+            file_types=("个人数据备份 (*.zip)", "所有文件 (*.*)"),
+        )
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        src_path = Path(picked[0])
+        res = import_personal_data(src_path)
+        if not res.get("ok"):
+            return res
+        self.store.reload(force=True)
+        self.makeup_store.reload(force=True)
+        self.warehouse_store.reload()
+        self.appearance = self._load_appearance()
+        self.app_settings = self._load_app_settings()
+        self.overlay.apply_visual(self._resolve_overlay_theme(), self.appearance)
+        self._apply_main_window_chrome()
+        self._push_stats()
+        res["appearance"] = self._appearance_payload()
+        res["app_settings"] = self.get_app_settings()
+        return res
+
+    def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
+        enabled = bool(self.app_settings.get("auto_update_enabled", True))
+        if not force_check and self._update_status is not None and self._update_status.get("enabled") == enabled:
+            return dict(self._update_status)
+        status = check_for_updates(enabled=enabled)
+        self._update_status = status
+        return dict(status)
+
+    def perform_update(self) -> dict[str, Any]:
+        status = self.get_update_status(force_check=True)
+        if not status.get("enabled", True):
+            return {"ok": False, "error": "已关闭获取更新，请先在「服务」页开启"}
+        if not status.get("configured"):
+            return {"ok": False, "error": "暂未配置远程更新库地址，框架已就绪"}
+        if not status.get("has_update"):
+            return {"ok": False, "error": "当前已是最新版本"}
+        res = apply_update(str(status.get("package_url") or ""), str(status.get("sha256") or ""))
+        if res.get("ok"):
+            self.store.reload(force=True)
+            self.makeup_store.reload(force=True)
+            self.outfit_analyzer.reload_static()
+            self.recommender.invalidate_cache()
+            self.makeup_recommender.invalidate_cache()
+            self._update_status = check_for_updates(enabled=True)
+            self._push_stats()
+            res["update_status"] = dict(self._update_status)
+        return res
+
+    def reset_app_settings(self) -> dict[str, Any]:
+        self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]
+        self.app_settings["display_image_mode"] = DEFAULT_APP_SETTINGS["display_image_mode"]
+        self._save_app_settings_file()
+        return self.get_app_settings()
+
+    def reset_match_weights(self) -> dict[str, Any]:
+        self.app_settings["match_weights"] = dict(DEFAULT_MATCH_WEIGHTS)
+        self._save_app_settings_file()
+        return self.get_app_settings()
+
+    def reset_makeup_settings(self) -> dict[str, Any]:
+        self.app_settings["makeup_substitute_count"] = DEFAULT_APP_SETTINGS["makeup_substitute_count"]
+        self.app_settings["makeup_display_image_mode"] = DEFAULT_APP_SETTINGS["makeup_display_image_mode"]
+        self._save_app_settings_file()
+        return self.get_app_settings()
+
+    def reset_makeup_match_weights(self) -> dict[str, Any]:
+        self.app_settings["makeup_match_weights"] = dict(DEFAULT_MAKEUP_WEIGHTS)
+        self._save_app_settings_file()
+        return self.get_app_settings()
+
+    def _warmup_recommender(self) -> None:
+        try:
+            self.recommender.warm_up()
+        except Exception:
+            pass
+        try:
+            self.makeup_recommender.warm_up()
+        except Exception:
+            pass
+
+    # ==================== 外观配置持久化 ====================
+    def _load_appearance(self) -> dict[str, Any]:
+        cfg = dict(DEFAULT_APPEARANCE)
+        if APPEARANCE_CONFIG_PATH.exists():
+            try:
+                loaded = json.loads(APPEARANCE_CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cfg.update(loaded)
+            except Exception:
+                pass
+        return cfg
+
+    def _save_appearance_file(self) -> None:
+        try:
+            APPEARANCE_CONFIG_PATH.write_text(
+                json.dumps(self.appearance, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _get_custom_backdrop_path(self) -> str:
+        p = self.appearance.get("custom_image", "")
+        if p and Path(p).exists():
+            return p
+        return ""
+
+    def _get_active_icon_ico_path(self) -> Path:
+        if self.appearance.get("custom_icon") and CUSTOM_APP_ICON_ICO.exists():
+            return CUSTOM_APP_ICON_ICO
+        if DEFAULT_APP_ICON_ICO.exists():
+            return DEFAULT_APP_ICON_ICO
+        return APP_ICON_ICO
+
+    def _get_active_icon_png_path(self) -> str:
+        if self.appearance.get("custom_icon") and CUSTOM_APP_ICON_PNG.exists():
+            return str(CUSTOM_APP_ICON_PNG)
+        if DEFAULT_APP_ICON_PNG.exists():
+            return str(DEFAULT_APP_ICON_PNG)
+        return str(APP_ICON_PNG) if APP_ICON_PNG.exists() else ""
+
+    def _ensure_detail_image(self, item_id: str) -> Path | None:
+        """仅返回本地已缓存的上身实拍图（不访问任何外部图床）。"""
+        if not item_id or not item_id.isdigit():
+            return None
+        dst = IMAGES_DETAILS_DIR / f"{item_id}.webp"
+        return dst if dst.is_file() else None
+
+    def _ensure_makeup_detail_image(self, item_id: str) -> Path | None:
+        """仅返回本地已缓存的妆容实拍图（不访问任何外部图床）。"""
+        if not item_id or not item_id.isdigit():
+            return None
+        dst = IMAGES_MAKEUP_DETAILS_DIR / f"{item_id}.webp"
+        return dst if dst.is_file() else None
+
+    def _appearance_payload(self) -> dict[str, Any]:
+        out = dict(self.appearance)
+        cp = self._get_custom_backdrop_path()
+        ts = int(time.time() * 1000)
+        out["custom_image_url"] = f"/custom-backdrop?v={ts}" if cp else ""
+        if out.get("preset") == "custom" and not cp:
+            out["preset"] = "default"
+        has_custom_icon = bool(self.appearance.get("custom_icon") and CUSTOM_APP_ICON_PNG.exists())
+        out["is_custom_icon"] = has_custom_icon
+        out["active_icon_url"] = f"/active-app-icon?v={ts}"
+        return out
+
+    # ==================== 前端 JS 推送辅助 ====================
+    def _eval_js(self, code: str) -> None:
+        w = self.window
+        if w is None:
+            return
+        try:
+            w.evaluate_js(code)
+        except Exception:
+            pass
+
+    def _push_progress(self, pct: float, text: str, busy: bool | None = None) -> None:
+        busy_arg = "undefined" if busy is None else ("true" if busy else "false")
+        self._eval_js(f"window.__nikki_on_progress && window.__nikki_on_progress({pct:.2f}, {json.dumps(text)}, {busy_arg});")
+
+    def _push_makeup_progress(self, pct: float, text: str, busy: bool | None = None) -> None:
+        busy_arg = "undefined" if busy is None else ("true" if busy else "false")
+        self._eval_js(f"window.__nikki_on_makeup_progress && window.__nikki_on_makeup_progress({pct:.2f}, {json.dumps(text)}, {busy_arg});")
+
+    def _push_stats(self) -> None:
+        s = self.get_stats()
+        self._eval_js(f"window.__nikki_on_stats && window.__nikki_on_stats({json.dumps(s, ensure_ascii=False)});")
+
+    def _push_toast(self, msg: str) -> None:
+        self._eval_js(f"window.__nikki_on_toast && window.__nikki_on_toast({json.dumps(msg, ensure_ascii=False)});")
+
+    # ==================== 暴露给 WebView 的 API ====================
+    def get_appearance(self) -> dict[str, Any]:
+        return self._appearance_payload()
+
+    @staticmethod
+    def _read_service_text(path: Path) -> str:
+        if not path.is_file():
+            return ""
+        raw = path.read_bytes()
+        for enc in ("utf-8-sig", "utf-8", "gbk"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+
+    def get_service_content(self) -> dict[str, Any]:
+        """读取「服务」页面的教程图片列表、隐私政策、注意事项与 5 个联系方式框。"""
+        import re as _re
+
+        def _nat_key(p: Path) -> list[Any]:
+            return [int(tok) if tok.isdigit() else tok.lower() for tok in _re.split(r"(\d+)", p.name)]
+
+        img_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+        tutorials: list[dict[str, str]] = []
+        if SERVICE_TUTORIAL_DIR.is_dir():
+            files = [
+                f for f in SERVICE_TUTORIAL_DIR.iterdir()
+                if f.is_file() and f.suffix.lower() in img_exts
+            ]
+            files.sort(key=_nat_key)
+            for f in files:
+                try:
+                    mtime = int(f.stat().st_mtime)
+                except OSError:
+                    mtime = 0
+                tutorials.append({
+                    "name": f.name,
+                    "url": f"/service/tutorial/{quote(f.name)}?t={mtime}",
+                })
+
+        privacy_text = self._read_service_text(SERVICE_PRIVACY_TXT).strip()
+        notice_text = self._read_service_text(SERVICE_NOTICE_TXT).strip()
+        changelog_text = self._read_service_text(SERVICE_CHANGELOG_TXT).strip()
+
+        contacts: list[dict[str, Any]] = []
+        for idx in range(1, 6):
+            cpath = SERVICE_CONTACTS_DIR / f"contact_{idx}.txt"
+            raw_txt = self._read_service_text(cpath)
+            lines = raw_txt.splitlines()
+            title = lines[0].strip() if lines and lines[0].strip() else f"联系方式 {idx}"
+            body = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
+            contacts.append({
+                "index": idx,
+                "title": title,
+                "body": body,
+                "file": f"service/contacts/contact_{idx}.txt",
+            })
+
+        return {
+            "app_version": APP_VERSION,
+            "tutorials": tutorials,
+            "privacy": privacy_text,
+            "notice": notice_text,
+            "changelog": changelog_text,
+            "contacts": contacts,
+        }
+
+    def _resolve_overlay_theme(self) -> str:
+        preset = str(self.appearance.get("preset", "atelier"))
+        if preset in ("atelier", "starlight", "wishing", "velvet"):
+            return preset
+        return "starlight" if self.appearance.get("surface_mode") == "dark" else "atelier"
+
+    def _apply_main_window_chrome(self) -> None:
+        """同步 Windows 11 主窗口原生标题栏配色与自定义图标，彻底告别默认白栏/叶子图标。"""
+        try:
+            pal = OVERLAY_THEMES.get(self._resolve_overlay_theme(), OVERLAY_THEMES["atelier"])
+            user32 = ctypes.windll.user32
+            dwmapi = ctypes.windll.dwmapi
+            hwnd = user32.FindWindowW(None, "NIKKI++")
+            if not hwnd:
+                return
+            c_bg = ctypes.c_int(_hex_to_colorref(pal["bg"]))
+            c_txt = ctypes.c_int(_hex_to_colorref(pal["text"]))
+            c_bd = ctypes.c_int(_hex_to_colorref(pal["border"]))
+            dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(c_bg), 4)
+            dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(c_txt), 4)
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(c_bd), 4)
+            active_ico = self._get_active_icon_ico_path()
+            if active_ico.exists():
+                hicon = user32.LoadImageW(0, str(active_ico), 1, 0, 0, 0x00000010 | 0x00000040)
+                if hicon:
+                    user32.SendMessageW(hwnd, 0x0080, 0, hicon)  # ICON_SMALL
+                    user32.SendMessageW(hwnd, 0x0080, 1, hicon)  # ICON_BIG
+        except Exception:
+            pass
+
+    def save_appearance(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(cfg, dict):
+            for k in (
+                "preset", "surface_mode", "custom_image", "bg_opacity", "bg_blur",
+                "card_alpha", "fit_mode", "pet_scale", "anim_intensity", "anim_fps",
+            ):
+                if k in cfg:
+                    self.appearance[k] = cfg[k]
+            self._save_appearance_file()
+            self.overlay.apply_visual(self._resolve_overlay_theme(), self.appearance)
+            self._apply_main_window_chrome()
+        return self._appearance_payload()
+
+    def reset_appearance(self) -> dict[str, Any]:
+        self.appearance = dict(DEFAULT_APPEARANCE)
+        self._save_appearance_file()
+        self.overlay.apply_visual(self._resolve_overlay_theme(), self.appearance)
+        self._apply_main_window_chrome()
+        return self._appearance_payload()
+
+    def pick_backdrop_image(self) -> dict[str, Any]:
+        if self.window is None:
+            return {"ok": False}
+        dialog_type = getattr(webview, "FileDialog", None)
+        open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
+        files = self.window.create_file_dialog(
+            open_mode,
+            allow_multiple=False,
+            file_types=("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "所有文件 (*.*)"),
+        )
+        if not files:
+            return {"ok": False}
+        src = Path(files[0])
+        if not src.exists():
+            return {"ok": False}
+        ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+        dst = ASSETS_DIR / f"custom_backdrop{src.suffix.lower() or '.png'}"
+        try:
+            shutil.copy2(src, dst)
+        except Exception:
+            dst = src
+        self.appearance["custom_image"] = str(dst)
+        self.appearance["preset"] = "custom"
+        self._save_appearance_file()
+        return {"ok": True, "appearance": self._appearance_payload()}
+
+    @staticmethod
+    def _build_rounded_icon_pair(src_path: Path, dst_png: Path, dst_ico: Path) -> None:
+        """将任意本地图片居中裁方并应用平滑圆角，同时输出 256px PNG 与多尺寸 Windows ICO。"""
+        with Image.open(src_path) as raw_im:
+            im = raw_im.convert("RGBA")
+        w, h = im.size
+        s = min(w, h)
+        im = im.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize(
+            (512, 512), Image.Resampling.LANCZOS
+        )
+        mask = Image.new("L", (2048, 2048), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rounded_rectangle([0, 0, 2047, 2047], radius=450, fill=255)
+        mask = mask.resize((512, 512), Image.Resampling.LANCZOS)
+        a_final = ImageChops.darker(im.getchannel("A"), mask)
+        im.putalpha(a_final)
+        im256 = im.resize((256, 256), Image.Resampling.LANCZOS)
+        dst_png.parent.mkdir(parents=True, exist_ok=True)
+        im256.save(dst_png, format="PNG")
+        im256.save(
+            dst_ico,
+            format="ICO",
+            sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+        )
+
+    @staticmethod
+    def _refresh_shell_icon_cache() -> None:
+        try:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+        except Exception:
+            pass
+
+    def _update_lnk_icon(self, lnk_path: Path, ico_path: Path, create_if_missing: bool = False) -> tuple[bool, str]:
+        if not lnk_path.exists() and not create_if_missing:
+            return False, "未找到目标快捷方式"
+        exe_target = ROOT_DIR / "NIKKI++.exe"
+        lnk_esc = str(lnk_path).replace("'", "''")
+        ico_esc = str(ico_path).replace("'", "''")
+        exe_esc = str(exe_target).replace("'", "''")
+        wd_esc = str(ROOT_DIR).replace("'", "''")
+        ps_script = (
+            "$ws = New-Object -ComObject WScript.Shell; "
+            f"$sc = $ws.CreateShortcut('{lnk_esc}'); "
+            + (
+                f"if (-not $sc.TargetPath) {{ $sc.TargetPath = '{exe_esc}'; $sc.WorkingDirectory = '{wd_esc}'; }} "
+                if create_if_missing
+                else ""
+            )
+            + f"$sc.IconLocation = '{ico_esc},0'; "
+            "$sc.Save();"
+        )
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW
+            )
+            if res.returncode != 0:
+                return False, (res.stderr or "修改快捷方式失败").strip()
+            self._refresh_shell_icon_cache()
+            return True, str(lnk_path)
+        except Exception as exc:
+            return False, str(exc)
+
+    def _find_desktop_shortcut(self) -> Path:
+        desktop = Path.home() / "Desktop"
+        for name in ("NIKKI++.lnk", "NIKKI++ - 快捷方式.lnk"):
+            p = desktop / name
+            if p.exists():
+                return p
+        return desktop / "NIKKI++.lnk"
+
+    def pick_custom_icon(self) -> dict[str, Any]:
+        if self.window is None:
+            return {"ok": False}
+        dialog_type = getattr(webview, "FileDialog", None)
+        open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
+        files = self.window.create_file_dialog(
+            open_mode,
+            allow_multiple=False,
+            file_types=("图标/图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)", "所有文件 (*.*)"),
+        )
+        if not files:
+            return {"ok": False}
+        src = Path(files[0])
+        if not src.exists():
+            return {"ok": False, "error": "所选文件不存在"}
+        try:
+            self._build_rounded_icon_pair(src, CUSTOM_APP_ICON_PNG, CUSTOM_APP_ICON_ICO)
+            self.appearance["custom_icon"] = str(CUSTOM_APP_ICON_ICO)
+            self._save_appearance_file()
+            self._apply_main_window_chrome()
+            # 若桌面已有 NIKKI++.lnk 快捷方式，顺手同步其图标
+            desk_lnk = self._find_desktop_shortcut()
+            synced_desk = False
+            if desk_lnk.exists():
+                synced_desk, _ = self._update_lnk_icon(desk_lnk, CUSTOM_APP_ICON_ICO, create_if_missing=False)
+            return {
+                "ok": True,
+                "synced_desktop": synced_desk,
+                "appearance": self._appearance_payload(),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"生成圆角图标失败：{exc}"}
+
+    def reset_custom_icon(self) -> dict[str, Any]:
+        self.appearance["custom_icon"] = ""
+        self._save_appearance_file()
+        self._apply_main_window_chrome()
+        desk_lnk = self._find_desktop_shortcut()
+        synced_desk = False
+        if desk_lnk.exists():
+            synced_desk, _ = self._update_lnk_icon(desk_lnk, self._get_active_icon_ico_path(), create_if_missing=False)
+        return {
+            "ok": True,
+            "synced_desktop": synced_desk,
+            "appearance": self._appearance_payload(),
+        }
+
+    def apply_icon_to_shortcut(self, mode: str = "desktop") -> dict[str, Any]:
+        ico = self._get_active_icon_ico_path()
+        if not ico.exists():
+            return {"ok": False, "error": "当前图标文件不存在"}
+        if mode == "pick":
+            if self.window is None:
+                return {"ok": False, "error": "窗口未就绪"}
+            dialog_type = getattr(webview, "FileDialog", None)
+            open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
+            files = self.window.create_file_dialog(
+                open_mode,
+                allow_multiple=False,
+                file_types=("Windows 快捷方式 (*.lnk)", "所有文件 (*.*)"),
+            )
+            if not files:
+                return {"ok": False}
+            ok, info = self._update_lnk_icon(Path(files[0]), ico, create_if_missing=False)
+            return {"ok": ok, "path": info if ok else "", "error": "" if ok else info}
+
+        desk_lnk = self._find_desktop_shortcut()
+        existed = desk_lnk.exists()
+        ok, info = self._update_lnk_icon(desk_lnk, ico, create_if_missing=True)
+        return {
+            "ok": ok,
+            "created": not existed,
+            "path": info if ok else "",
+            "error": "" if ok else info,
+        }
+
+    def get_stats(self) -> dict[str, Any]:
+        clothes_cnt = clothes_glow_lib = clothes_evo_lib = clothes_total_lib = suits_cnt = palettes_cnt = 0
+        if META_JSON.exists():
+            try:
+                c = json.loads(META_JSON.read_text(encoding="utf-8")).get("counts", {})
+                clothes_cnt = c.get("clothes", 0)
+                clothes_glow_lib = c.get("glow_up_variants", 0)
+                clothes_evo_lib = c.get("evolution_variants", 0)
+                clothes_total_lib = c.get("icon_index_entries", clothes_cnt + clothes_glow_lib + clothes_evo_lib)
+                suits_cnt = c.get("suits", 0)
+                palettes_cnt = c.get("palettes", 0)
+            except Exception:
+                pass
+        icon_cnt = len(list(IMAGES_CLOTHES_DIR.glob("*.webp"))) if IMAGES_CLOTHES_DIR.exists() else 0
+
+        my_base = my_glow = my_evo = my_total_bg = my_variants = my_unmatched = 0
+        latest_cap = "暂无"
+        captures_count = 0
+        if CAPTURES_DIR.exists():
+            cdirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+            captures_count = len(cdirs)
+            if cdirs:
+                latest_cap = cdirs[-1].name
+
+        if MY_WARDROBE_JSON.exists():
+            try:
+                mj = json.loads(MY_WARDROBE_JSON.read_text(encoding="utf-8"))
+                w_list = mj.get("wardrobe", [])
+                my_base = len(w_list) if w_list else mj.get("matched_clothes_count", 0)
+                my_glow = mj.get("glowed_up_count", 0)
+                my_total_bg = mj.get("base_plus_glow_count", my_base + my_glow)
+                if w_list:
+                    my_variants = sum(
+                        len(x.get("owned_icon_ids", []))
+                        if isinstance(x.get("owned_icon_ids"), list) and len(x.get("owned_icon_ids")) > 0
+                        else (1 + (1 if x.get("glowed_up") else 0) + int(x.get("evolution_stage", 0) or 0))
+                        for x in w_list
+                    )
+                else:
+                    my_variants = mj.get("matched_variants_total_count", my_total_bg)
+                my_evo = max(0, my_variants - my_base - my_glow)
+                my_unmatched = mj.get("unmatched_count", 0)
+            except Exception:
+                pass
+
+        # 独立妆容统计（绝不杂糅到服装中）
+        mk_lib_total = mk_sets_cnt = 0
+        if MAKEUP_META_JSON.exists():
+            try:
+                mc = json.loads(MAKEUP_META_JSON.read_text(encoding="utf-8")).get("counts", {})
+                mk_lib_total = mc.get("total_pieces", 0)
+                mk_sets_cnt = mc.get("sets", 0)
+            except Exception:
+                pass
+        mk_my_total = mk_unmatched = 0
+        mk_latest_cap = "暂无"
+        mk_captures_count = 0
+        if CAPTURES_MAKEUP_DIR.exists():
+            mdirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+            mk_captures_count = len(mdirs)
+            if mdirs:
+                mk_latest_cap = mdirs[-1].name
+        if MY_MAKEUPS_JSON.exists():
+            try:
+                mmj = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                mk_my_total = mmj.get("matched_makeups_count", 0)
+                mk_unmatched = mmj.get("unmatched_count", 0)
+            except Exception:
+                pass
+
+        return {
+            "clothes_cnt": clothes_cnt,
+            "clothes_glow_lib": clothes_glow_lib,
+            "clothes_evo_lib": clothes_evo_lib,
+            "clothes_total_lib": clothes_total_lib,
+            "suits_cnt": suits_cnt,
+            "palettes_cnt": palettes_cnt,
+            "icon_cnt": icon_cnt,
+            "my_base": my_base,
+            "my_glow": my_glow,
+            "my_evo": my_evo,
+            "my_total_bg": my_total_bg,
+            "my_variants": my_variants,
+            "my_unmatched": my_unmatched,
+            "latest_cap": latest_cap,
+            "captures_count": captures_count,
+            "mk_lib_total": mk_lib_total,
+            "mk_sets_cnt": mk_sets_cnt,
+            "mk_my_total": mk_my_total,
+            "mk_unmatched": mk_unmatched,
+            "mk_latest_cap": mk_latest_cap,
+            "mk_captures_count": mk_captures_count,
+            "game_grand_total": my_variants + mk_my_total,
+            "game_lib_grand_total": clothes_total_lib + mk_lib_total,
+        }
+
+    def get_makeup_filter_options(self) -> dict[str, Any]:
+        return {
+            "categories": ["全部"] + list(MAKEUP_CATS),
+            "rarities": ["全部星级", "星冕", "5星", "4星", "3星"],
+            "styles": ["全部风格", "典雅", "清新", "甜美", "性感", "帅气"],
+        }
+
+    def query_makeup_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.makeup_store.query(
+            source=params.get("source", "my"),
+            cat=params.get("cat", "全部"),
+            rarity=params.get("rarity", "全部星级"),
+            style=params.get("style", "全部风格"),
+            search=params.get("search", ""),
+            page=int(params.get("page", 0) or 0),
+            page_size=int(params.get("page_size", 36) or 36),
+            force=bool(params.get("force", False)),
+            rarities=params.get("rarities"),
+            styles=params.get("styles"),
+        )
+
+    def get_makeup_detail(self, mid: str) -> dict[str, Any] | None:
+        return self.makeup_store.get_detail(mid)
+
+    def get_makeup_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        return self.makeup_store.get_unmatched_detail(uid)
+
+    # ==================== 搭配码辅助与仓库 API ====================
+    def parse_outfit_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
+        extracted = extract_share_code(raw_text)
+        try:
+            res = self.outfit_analyzer.analyze_code(raw_text, force_refresh=bool(force_refresh))
+            saved_rec = self.warehouse_store.get_outfit_code(res["code"])
+            res["saved_in_warehouse"] = saved_rec is not None
+            res["saved_record"] = saved_rec
+            return res
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "code": extracted or "",
+            }
+
+    def save_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error": "参数格式无效"}
+            raw_code = str(payload.get("code") or "")
+            code = extract_share_code(raw_code)
+            if not code:
+                return {"ok": False, "error": "未识别到有效搭配码"}
+            analysis = payload.get("analysis")
+            if not isinstance(analysis, dict) or not analysis.get("ok"):
+                analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
+            title = str(payload.get("title") or "")
+            note = str(payload.get("note") or "")
+            return self.warehouse_store.save_outfit_code(code=code, analysis=analysis, title=title, note=note)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def list_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
+        try:
+            return self.warehouse_store.list_outfit_codes(search=search, analyzer=self.outfit_analyzer)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
+
+    def update_warehouse_outfit_code(self, code: str, title: str, note: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.update_outfit_code_meta(code=code, title=title, note=note)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_warehouse_outfit_code(self, code: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.delete_outfit_code(code=code)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_custom_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error": "参数格式无效"}
+            source_code = str(payload.get("code") or payload.get("source_code") or "")
+            code = extract_share_code(source_code) or source_code.strip()
+            if not code:
+                return {"ok": False, "error": "缺少有效原搭配码"}
+            analysis = payload.get("analysis")
+            if not isinstance(analysis, dict) or not analysis.get("ok"):
+                analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
+            replacements = payload.get("replacements") or {}
+            custom_id = str(payload.get("custom_id") or "")
+            title = str(payload.get("title") or "")
+            note = str(payload.get("note") or "")
+            return self.warehouse_store.save_custom_outfit_code(
+                source_code=code,
+                analysis=analysis,
+                replacements=replacements,
+                custom_id=custom_id,
+                title=title,
+                note=note,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def list_custom_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
+        try:
+            return self.warehouse_store.list_custom_outfit_codes(search=search, analyzer=self.outfit_analyzer)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
+
+    def update_custom_warehouse_outfit_code(self, custom_id: str, title: str, note: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.update_custom_outfit_code_meta(custom_id=custom_id, title=title, note=note)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_custom_warehouse_outfit_code(self, custom_id: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.delete_custom_outfit_code(custom_id=custom_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
+        try:
+            if not isinstance(target_item, dict):
+                return {"ok": False, "error": "目标部件数据无效", "items": []}
+            if target_item.get("is_makeup"):
+                k = int(top_k) if top_k is not None else int(self.app_settings.get("makeup_substitute_count", 3))
+                mk_weights = self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)
+                return self.makeup_recommender.recommend(target_item=target_item, top_k=k, weights=mk_weights)
+            k = int(top_k) if top_k is not None else int(self.app_settings.get("substitute_count", 5))
+            weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
+            return self.recommender.recommend(target_item=target_item, top_k=k, weights=weights)
+        except Exception as exc:
+            return {"ok": False, "error": f"平替计算异常：{exc}", "items": []}
+
+    def open_makeup_captures_dir(self) -> None:
+        CAPTURES_MAKEUP_DIR.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(CAPTURES_MAKEUP_DIR))
+
+    def preview_cleanup_old_makeup_captures(self) -> dict[str, Any]:
+        if self.makeup_capture.is_running() or self.makeup_busy:
+            return {"can_clean": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
+        if not CAPTURES_MAKEUP_DIR.exists():
+            return {"can_clean": False, "message": "暂无任何妆容录入数据。"}
+        dirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+        if len(dirs) <= 1:
+            return {"can_clean": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
+        return {"can_clean": True, "latest": dirs[-1].name, "old_count": len(dirs) - 1}
+
+    def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
+        if self.makeup_capture.is_running() or self.makeup_busy:
+            return {"ok": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
+        if not CAPTURES_MAKEUP_DIR.exists():
+            return {"ok": False, "message": "暂无任何妆容录入数据。"}
+        dirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+        if len(dirs) <= 1:
+            return {"ok": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
+        latest = dirs[-1]
+        removed = 0
+        for d in dirs[:-1]:
+            try:
+                shutil.rmtree(d)
+                removed += 1
+            except Exception:
+                pass
+        msg = f"已清理 {removed} 份旧妆容录入，仅保留最新 {latest.name}"
+        self.update_makeup_progress(100.0, msg)
+        return {"ok": True, "message": msg}
+
+    def get_filter_options(self) -> dict[str, Any]:
+        if not TAG_NAMES:
+            load_tag_names()
+        tags = ["全部标签"] + [TAG_NAMES[k] for k in sorted(TAG_NAMES.keys())]
+        return {
+            "categories": list(CAT_FILTER_OPTIONS),
+            "rarities": list(RARITY_FILTER_OPTIONS),
+            "tags": tags,
+        }
+
+    def query_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.store.query(
+            source=params.get("source", "my"),
+            cat=params.get("cat", "全部"),
+            rarity=params.get("rarity", "全部星级"),
+            tag=params.get("tag", "全部标签"),
+            search=params.get("search", ""),
+            page=int(params.get("page", 0) or 0),
+            page_size=int(params.get("page_size", 36) or 36),
+            force=bool(params.get("force", False)),
+            rarities=params.get("rarities"),
+            tags=params.get("tags"),
+            tag_mode=params.get("tag_mode", "any"),
+        )
+
+    def get_cloth_detail(self, cloth_id: str) -> dict[str, Any] | None:
+        return self.store.get_cloth_detail(cloth_id)
+
+    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+        return self.store.get_unmatched_detail(uid)
+
+    def toggle_ball(self) -> bool:
+        ball = self.overlay.ball
+        if not ball:
+            return False
+        next_visible = not ball.visible
+        if next_visible:
+            self.overlay.post(ball.show)
+        else:
+            self.overlay.post(ball.hide)
+        return next_visible
+
+    def open_captures_dir(self) -> None:
+        CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(CAPTURES_DIR))
+
+    def preview_cleanup_old_captures(self) -> dict[str, Any]:
+        if self.capture.is_running() or self.busy:
+            return {"can_clean": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
+        if not CAPTURES_DIR.exists():
+            return {"can_clean": False, "message": "暂无任何录入数据。"}
+        dirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+        if len(dirs) <= 1:
+            return {"can_clean": False, "message": "当前仅有一份最新录入数据，无需清理。"}
+        return {
+            "can_clean": True,
+            "latest": dirs[-1].name,
+            "old_count": len(dirs) - 1,
+        }
+
+    def execute_cleanup_old_captures(self) -> dict[str, Any]:
+        if self.capture.is_running() or self.busy:
+            return {"ok": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
+        if not CAPTURES_DIR.exists():
+            return {"ok": False, "message": "暂无任何录入数据。"}
+        dirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+        if len(dirs) <= 1:
+            return {"ok": False, "message": "当前仅有一份最新录入数据，无需清理。"}
+        latest = dirs[-1]
+        old_dirs = dirs[:-1]
+        removed = 0
+        for d in old_dirs:
+            try:
+                shutil.rmtree(d)
+                removed += 1
+            except Exception:
+                pass
+        msg = f"已清理 {removed} 份旧录入，仅保留最新录入 {latest.name}"
+        self.update_progress(100.0, msg)
+        return {"ok": True, "message": msg}
+
+    # ==================== 录入与匹配核心回调（直接复用 core/） ====================
+    def show_main(self) -> None:
+        w = self.window
+        if w is not None:
+            try:
+                w.show()
+                w.restore()
+            except Exception:
+                pass
+
+    def _format_stream_sub(self) -> str:
+        if self._stream_matcher is None:
+            return ""
+        if self._stream_submitted == 0:
+            return "边录边匹配 · 正在后台预热总库..."
+        return f"边录边匹配 · 后台已匹配 {self._stream_matched_done}/{self._stream_submitted} 区"
+
+    def update_progress(self, pct: float, text: str) -> None:
+        pct_clamped = max(0.0, min(100.0, float(pct)))
+        self._last_prog_pct = pct_clamped
+        self._last_prog_title = text
+        self._push_progress(pct_clamped, text)
+
+        if self.overlay.ball and (self.capture.is_running() or self._stream_matcher is not None):
+            short_title = text if len(text) <= 24 else (text[:23] + "…")
+            sub = self._format_stream_sub()
+            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(pct_clamped, short_title, sub))
+
+    def _on_session_start(self, session_dir, incremental: bool = False) -> None:
+        self._stream_matched_done = 0
+        self._stream_submitted = 0
+        sm = StreamingMatcher(
+            session_dir=session_dir,
+            on_folder_matched=self._on_stream_folder_matched,
+            max_workers=4,
+            incremental=incremental,
+        )
+        sm.start()
+        self._stream_matcher = sm
+        self.busy = True
+        mode_tag = "更新录入 · 后台预热中..." if incremental else "边录边匹配 · 后台预热总库..."
+        self._push_progress(1.0, "准备识别左侧分区图标...", True)
+        if self.overlay.ball:
+            self.overlay.post(
+                lambda: self.overlay.ball.update_mini_progress(
+                    1.0, "准备识别左侧分区图标...", mode_tag
+                )
+            )
+
+    def _on_incremental_wardrobe_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
+        sm = self._stream_matcher
+        if sm is None:
+            return False
+        return sm.match_page_incremental(img, cat_name, page_path)
+
+    def _on_category_done(self, cat_dir, canonical_cat: str, _cat_done: int, _expected: int) -> None:
+        sm = self._stream_matcher
+        if sm is not None:
+            self._stream_submitted += 1
+            sm.submit_folder(cat_dir, known_category=canonical_cat)
+            sub_txt = self._format_stream_sub()
+            if self.overlay.ball:
+                short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
+                self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+
+    def _on_stream_folder_matched(self, matched_done: int, submitted: int, cat_name: str) -> None:
+        self._stream_matched_done = matched_done
+        self._stream_submitted = max(self._stream_submitted, submitted)
+        sub_txt = f"边录边匹配 · 已匹配 {matched_done}/{submitted} 区（{cat_name}）"
+        if self.overlay.ball:
+            short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
+            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+
+    def _on_capture_status(self, msg: str) -> None:
+        if self.overlay.ball:
+            self.overlay.post(lambda: self.overlay.ball.set_status(msg))
+
+    def _on_recording_state(self, recording: bool) -> None:
+        if self.overlay.ball:
+            self.overlay.post(lambda: self.overlay.ball.set_recording_state(recording))
+
+    def _on_notify(self, title: str, msg: str) -> None:
+        if self.overlay.root is not None:
+            self.overlay.post(lambda: show_toast(self.overlay.root, title, msg))
+        self._push_toast(f"{title}：{msg}")
+
+    def _on_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
+        sm = self._stream_matcher
+
+        def _finalize_job() -> None:
+            res = None
+            err_txt = None
+            if sm is not None:
+                rem = max(0, self._stream_submitted - self._stream_matched_done)
+                fin_title = f"录入完毕，收尾匹配最后 {rem} 区..." if rem > 0 else "正在汇总导出我的衣柜..."
+                self.update_progress(96.0, fin_title)
+                try:
+                    res = sm.finalize()
+                except Exception as e:
+                    err_txt = str(e)
+
+            self._stream_matcher = None
+            self.busy = False
+            if self.overlay.ball:
+                self.overlay.post(self.overlay.ball.hide_mini_progress)
+
+            if res is not None:
+                if res.get("incremental"):
+                    final_msg = (
+                        f"{'更新录入已中断并完成合并' if interrupted else '更新录入与增量匹配全部完成'}！"
+                        f"本次新增原件 {res.get('newly_added_base_count', 0)} 件（含形态 +{res.get('newly_added_variants_count', 0)}）"
+                        f" → 当前共 {res['base_plus_glow_count']} 件"
+                    )
+                else:
+                    final_msg = (
+                        f"{'录入已中断并完成残留区匹配' if interrupted else '录入与并发匹配全部完成'}！"
+                        f"共 {cat_count} 区 / {total_saved} 屏 → "
+                        f"原件 {res['matched_clothes_count']} + 焕新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件"
+                        f"（未匹配 {res['unmatched_count']} 张）"
+                    )
+                self._push_progress(100.0, final_msg, False)
+                self.store.reload(force=True)
+                self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
+                title = "录入已中断（已自动匹配残留数据）" if interrupted else "录入与匹配全部完成！"
+                toast_msg = final_msg
+            else:
+                self._push_progress(self._last_prog_pct, msg, False)
+                toast_msg = f"{msg}\n（后台匹配失败：{err_txt}，可点击重新匹配）" if err_txt else msg
+                title = "录入已中断" if interrupted else "衣柜录入完成！"
+
+            self._push_stats()
+            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
+            self.show_main()
+            self._on_notify(title, toast_msg)
+
+        threading.Thread(target=_finalize_job, daemon=True).start()
+
+    def start_record_flow(self) -> None:
+        if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
+            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
+            return
+        was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
+        if self.overlay.ball:
+            def _prep_ball() -> None:
+                self.overlay.ball.close_panel()
+                # 框选全屏半透明遮罩期间暂隐悬浮星，避免 Windows DWM 叠层产生黑框且不挡框选
+                if was_ball_visible:
+                    self.overlay.ball.win.withdraw()
+            self.overlay.post(_prep_ball)
+
+        def _restore_ball() -> None:
+            if was_ball_visible and self.overlay.ball:
+                self.overlay.ball.win.deiconify()
+                apply_noactivate_topmost(self.overlay.ball.win, colorkey_rgb=(1, 2, 3))
+
+        def _after_box(area: list[int]) -> None:
+            _restore_ball()
+            def _confirm() -> None:
+                if self.window is not None:
+                    try:
+                        self.window.hide()
+                    except Exception:
+                        pass
+                is_inc = self.app_settings.get("record_mode") == "incremental"
+                self.capture.start_capture(
+                    area=area,
+                    incremental=is_inc,
+                    page_check_cb=self._on_incremental_wardrobe_page if is_inc else None,
+                )
+
+            def _cancel() -> None:
+                self.update_progress(0.0, "已取消录入。")
+
+            if self.overlay.root is not None:
+                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel)
+
+        def _on_sel_cancel() -> None:
+            _restore_ball()
+            self.update_progress(0.0, "已取消框选。")
+
+        def _launch_selector() -> None:
+            if self.overlay.root is not None:
+                RegionSelectorOverlay(
+                    master=self.overlay.root,
+                    on_selected=_after_box,
+                    on_cancel=_on_sel_cancel,
+                )
+
+        self.overlay.post(_launch_selector)
+
+    def start_match(self) -> None:
+        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候...")
+            return
+        self.busy = True
+        self._push_progress(1.0, "正在准备匹配最新录入数据...", True)
+
+        def job() -> None:
+            try:
+                res = run_match(
+                    rebuild_cache=False,
+                    log_cb=lambda _s: None,
+                    progress_cb=self.update_progress,
+                )
+                self._on_notify(
+                    "总库匹配完成！",
+                    f"原件 {res['matched_clothes_count']} + 焕新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件（未匹配 {res['unmatched_count']} 张）",
+                )
+                self.store.reload(force=True)
+                self._push_stats()
+                self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
+            except Exception as e:
+                self._push_progress(0.0, f"匹配失败：{e}", False)
+                self._on_notify("匹配失败", str(e))
+            finally:
+                self.busy = False
+                self._push_progress(self._last_prog_pct, self._last_prog_title, False)
+                self._push_stats()
+
+        threading.Thread(target=job, daemon=True).start()
+
+    # ==================== 独立妆容录入与高精匹配回调 ====================
+    def _format_mk_stream_sub(self) -> str:
+        if self._stream_makeup_matcher is None:
+            return ""
+        if self._mk_stream_sub == 0:
+            return "妆容边录边匹配 · 预热 48×48 妆容库..."
+        return f"妆容边录边匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 区"
+
+    def update_makeup_progress(self, pct: float, text: str) -> None:
+        pct_c = max(0.0, min(100.0, float(pct)))
+        self._last_mk_pct = pct_c
+        self._last_mk_title = text
+        self._push_makeup_progress(pct_c, text)
+        if self.overlay.ball and (self.makeup_capture.is_running() or self._stream_makeup_matcher is not None):
+            short_t = text if len(text) <= 24 else (text[:23] + "…")
+            sub = self._format_mk_stream_sub()
+            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(pct_c, short_t, sub))
+
+    def _on_makeup_session_start(self, session_dir, incremental: bool = False) -> None:
+        self._mk_stream_done = 0
+        self._mk_stream_sub = 0
+        sm = StreamingMakeupMatcher(
+            session_dir=session_dir,
+            on_folder_matched=self._on_makeup_folder_matched,
+            max_workers=3,
+            incremental=incremental,
+        )
+        sm.start()
+        self._stream_makeup_matcher = sm
+        self.makeup_busy = True
+        mode_tag = "妆容更新录入 · 预热 48×48 库..." if incremental else "妆容边录边匹配 · 预热 48×48 库..."
+        self._push_makeup_progress(2.0, "正在定位左侧「妆容」分区...", True)
+        if self.overlay.ball:
+            self.overlay.post(
+                lambda: self.overlay.ball.update_mini_progress(2.0, "定位左侧妆容分区...", mode_tag)
+            )
+
+    def _on_incremental_makeup_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
+        sm = self._stream_makeup_matcher
+        if sm is None:
+            return False
+        return sm.match_page_incremental(img, cat_name, page_path)
+
+    def _on_makeup_category_done(self, cat_dir, _canonical: str, _done: int, _exp: int) -> None:
+        sm = self._stream_makeup_matcher
+        if sm is not None:
+            self._mk_stream_sub += 1
+            sm.submit_folder(cat_dir, known_cat=None)
+            sub_txt = self._format_mk_stream_sub()
+            if self.overlay.ball:
+                short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
+                self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_mk_pct, short_t, sub_txt))
+
+    def _on_makeup_folder_matched(self, done: int, sub: int, cname: str) -> None:
+        self._mk_stream_done = done
+        self._mk_stream_sub = max(self._mk_stream_sub, sub)
+        sub_txt = f"妆容边录边匹配 · 已匹配 {done}/{sub} 区（{cname}）"
+        if self.overlay.ball:
+            short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
+            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_mk_pct, short_t, sub_txt))
+
+    def _on_makeup_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
+        sm = self._stream_makeup_matcher
+
+        def _fin() -> None:
+            res = None
+            err_txt = None
+            if sm is not None:
+                self.update_makeup_progress(96.0, "正在汇总导出我的妆容...")
+                try:
+                    res = sm.finalize()
+                except Exception as e:
+                    err_txt = str(e)
+            self._stream_makeup_matcher = None
+            self.makeup_busy = False
+            if self.overlay.ball:
+                self.overlay.post(self.overlay.ball.hide_mini_progress)
+            if res is not None:
+                if res.get("incremental"):
+                    final_msg = (
+                        f"{'妆容更新录入已中断并合并' if interrupted else '妆容更新录入与增量匹配完成'}！"
+                        f"本次新增 {res.get('newly_added_count', 0)} 件 → 当前共 {res['matched_makeups_count']} 件"
+                    )
+                else:
+                    final_msg = (
+                        f"{'妆容录入已中断并完成残留匹配' if interrupted else '妆容录入与高精匹配完成'}！"
+                        f"共 {res['matched_makeups_count']} 件妆容（未匹配 {res['unmatched_count']} 张）"
+                    )
+                self._push_makeup_progress(100.0, final_msg, False)
+                self.makeup_store.reload(force=True)
+                self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
+                title = "妆容录入与匹配完成！" if not interrupted else "妆容录入已中断"
+                toast_msg = final_msg
+            else:
+                self._push_makeup_progress(self._last_mk_pct, msg, False)
+                title = "妆容录入已中断" if interrupted else "妆容录入完成"
+                toast_msg = f"{msg}\n（匹配失败：{err_txt}）" if err_txt else msg
+            self._push_stats()
+            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
+            self.show_main()
+            self._on_notify(title, toast_msg)
+
+        threading.Thread(target=_fin, daemon=True).start()
+
+    def start_makeup_record_flow(self) -> None:
+        if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
+            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
+            return
+        was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
+        if self.overlay.ball:
+            def _prep() -> None:
+                self.overlay.ball.close_panel()
+                if was_ball_visible:
+                    self.overlay.ball.win.withdraw()
+            self.overlay.post(_prep)
+
+        def _restore() -> None:
+            if was_ball_visible and self.overlay.ball:
+                self.overlay.ball.win.deiconify()
+                apply_noactivate_topmost(self.overlay.ball.win, colorkey_rgb=(1, 2, 3))
+
+        def _after_box(area: list[int]) -> None:
+            _restore()
+            def _confirm() -> None:
+                if self.window is not None:
+                    try:
+                        self.window.hide()
+                    except Exception:
+                        pass
+                is_inc = self.app_settings.get("record_mode") == "incremental"
+                self.makeup_capture.start_makeup_capture(
+                    area=area,
+                    incremental=is_inc,
+                    page_check_cb=self._on_incremental_makeup_page if is_inc else None,
+                )
+
+            def _cancel() -> None:
+                self.update_makeup_progress(0.0, "已取消妆容录入。")
+
+            if self.overlay.root is not None:
+                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel)
+
+        def _on_cancel() -> None:
+            _restore()
+            self.update_makeup_progress(0.0, "已取消框选。")
+
+        def _launch() -> None:
+            if self.overlay.root is not None:
+                RegionSelectorOverlay(master=self.overlay.root, on_selected=_after_box, on_cancel=_on_cancel)
+
+        self.overlay.post(_launch)
+
+    def start_makeup_match(self) -> None:
+        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候...")
+            return
+        self.makeup_busy = True
+        self._push_makeup_progress(2.0, "正在准备高精匹配最新妆容录入...", True)
+
+        def job() -> None:
+            try:
+                res = run_makeup_match(rebuild_cache=False, progress_cb=self.update_makeup_progress)
+                self._on_notify(
+                    "妆容总库匹配完成！",
+                    f"共匹配 {res.get('matched_makeups_count', 0)} 件妆容（未匹配 {res.get('unmatched_count', 0)} 张）",
+                )
+                self.makeup_store.reload(force=True)
+                self._push_stats()
+                self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
+            except Exception as e:
+                self._push_makeup_progress(0.0, f"妆容匹配失败：{e}", False)
+                self._on_notify("妆容匹配失败", str(e))
+            finally:
+                self.makeup_busy = False
+                self._push_makeup_progress(self._last_mk_pct, self._last_mk_title, False)
+                self._push_stats()
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def run(self) -> None:
+        smoke = "--smoke-test" in sys.argv
+        self.window = webview.create_window(
+            title="NIKKI++",
+            url=f"{self.server.base_url}/",
+            js_api=_WebApi(self),
+            width=1024,
+            height=680,
+            min_size=(900, 600),
+            background_color="#FAF5F0",
+        )
+
+        def _on_loaded() -> None:
+            self._apply_main_window_chrome()
+            if not smoke:
+                threading.Thread(target=self._warmup_recommender, daemon=True).start()
+            if smoke:
+                def _auto_close() -> None:
+                    time.sleep(1.5)
+                    try:
+                        if self.window:
+                            self.window.destroy()
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_auto_close, daemon=True).start()
+
+        self.window.events.loaded += _on_loaded
+        try:
+            webview.start(gui="edgechromium", debug=False)
+        finally:
+            self.overlay.shutdown()
+            self.server.stop()
+
+
+def _ensure_admin_or_relaunch() -> None:
+    """Windows 下启动时请求 UAC 管理员权限，确保可正常捕获/操控管理员权限运行的游戏窗口。"""
+    if sys.platform != "win32":
+        return
+    if "--smoke-test" in sys.argv or "--no-uac" in sys.argv:
+        return
+    try:
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            return
+    except Exception:
+        return
+
+    import subprocess
+
+    if getattr(sys, "frozen", False):
+        params = subprocess.list2cmdline(sys.argv[1:])
+    else:
+        params = subprocess.list2cmdline([str(Path(__file__).resolve()), *sys.argv[1:]])
+
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        if ret > 32:
+            sys.exit(0)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    _ensure_admin_or_relaunch()
+    Nikki5App().run()

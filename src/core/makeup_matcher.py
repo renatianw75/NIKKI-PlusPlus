@@ -1,0 +1,839 @@
+#!/usr/bin/env python3
+"""
+独立妆容高精度匹配引擎 (core/makeup_matcher.py)
+专为高相似度妆容图标（底妆 / 眉妆 / 睫毛 / 美瞳 / 唇妆）设计，与服装数据完全分离：
+1. 48×48 高分辨特征（相对服装 32×32 提供 2.25 倍像素细节，清晰分辨细微睫毛弧度、眉型与美瞳瞳环）；
+2. 四线索融合精排：RGB NCC + 前景 L1 色彩 + 前景 Opponent 色度(R-G / B-Y) + 48×48 精细边缘梯度 NCC；
+3. ±2px 亚像素微移对齐，防止极细眉妆/睫毛错位掉分；
+4. 自动按部位投票（底妆/眉妆/睫毛/美瞳/唇妆）并在匹配时严格分部位比对，避免浅色底妆与唇妆互相串扰。
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import csv
+import json
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+from PIL import Image
+
+from .matcher import (
+    BG_DARK_RGB,
+    BG_GOLD_RGB,
+    _grad_mag,
+    _has_hover_info_badge,
+    _shift_card,
+    detect_3_columns_from_image,
+    slice_cards_from_page,
+)
+from .paths import (
+    CAPTURES_MAKEUP_DIR,
+    IMAGES_MAKEUPS_DIR,
+    MAKEUP_CACHE_PATH,
+    MAKEUP_CATALOG_JSON,
+    MY_MAKEUPS_CSV,
+    MY_MAKEUPS_JSON,
+    UNMATCHED_MAKEUPS_DIR,
+    UNMATCHED_MAKEUPS_JSON,
+)
+
+MAKEUP_CATS = ["底妆", "眉妆", "睫毛", "美瞳", "唇妆"]
+MSZ = 48
+MAKEUP_CACHE_VERSION = 1
+
+# 48×48 妆容精排掩码：完整屏蔽顶部星级、右侧角标、左下角标，聚焦妆容主体
+_MM = np.ones((MSZ, MSZ), dtype=bool)
+_MM[:8, :] = False
+_MM[-3:, :] = False
+_MM[:, :2] = False
+_MM[:, -2:] = False
+_MM[15:, 36:] = False
+_MM[22:, 34:] = False
+_MM[32:, :13] = False
+_MM_3 = np.repeat(_MM[:, :, None], 3, axis=2)
+_MM_F = _MM.astype(np.float32)
+
+_MM_NOINFO = _MM.copy()
+_MM_NOINFO[:18, :16] = False
+_MM_NOINFO_3 = np.repeat(_MM_NOINFO[:, :, None], 3, axis=2)
+_MM_NOINFO_F = _MM_NOINFO.astype(np.float32)
+
+_MX_LIN = np.linspace(0.0, 1.0, MSZ, dtype=np.float32).reshape(1, 1, MSZ, 1)
+
+
+def _card_to_48(cell_rgb: Image.Image) -> np.ndarray:
+    return np.asarray(cell_rgb.convert("RGB").resize((MSZ, MSZ), Image.Resampling.BILINEAR), dtype=np.float32)
+
+
+def _has_info_48(c48: np.ndarray) -> bool:
+    tl = c48[3:15, 3:15, :].mean()
+    mid_side = c48[18:33, 2:6, :].mean()
+    return bool(tl > 180.0 and (tl - mid_side) > 45.0)
+
+
+def _estimate_bg_48(c48: np.ndarray) -> np.ndarray:
+    left_s = c48[13:33, 2:6, :].reshape(-1, 3)
+    right_s = c48[13:33, MSZ - 6 : MSZ - 2, :].reshape(-1, 3)
+    bg_l = np.median(left_s, axis=0).reshape(1, 1, 1, 3)
+    bg_r = np.median(right_s, axis=0).reshape(1, 1, 1, 3)
+    return (bg_l * (1.0 - _MX_LIN) + bg_r * _MX_LIN).astype(np.float32)
+
+
+def _comp_norm_48(rgba: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
+    a = rgba[:, :, 3:4] / 255.0
+    comp = rgba[:, :, :3] * a + bg_rgb.reshape(1, 1, 3) * (1.0 - a)
+    v = comp[_MM_3]
+    v = v - v.mean()
+    n = float(np.linalg.norm(v))
+    return (v / n).astype(np.float32) if n > 1e-6 else np.zeros_like(v, dtype=np.float32)
+
+
+def _edge_norm_48(rgba: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
+    a = rgba[:, :, 3:4] / 255.0
+    comp = rgba[:, :, :3] * a + bg_rgb.reshape(1, 1, 3) * (1.0 - a)
+    g = _grad_mag(comp.mean(axis=2))[_MM]
+    g = g - g.mean()
+    n = float(np.linalg.norm(g))
+    return (g / n).astype(np.float32) if n > 1e-6 else np.zeros_like(g, dtype=np.float32)
+
+
+def _rerank_makeup_4cue(
+    c48: np.ndarray,
+    cand_rgb: np.ndarray,
+    cand_alpha: np.ndarray,
+    has_info: bool,
+) -> np.ndarray:
+    """
+    48×48 四线索妆容精排：
+    1) RGB NCC (0.28)
+    2) 前景 Alpha 加权 RGB 绝对色差相似度 (0.30)
+    3) 前景 Opponent 色度差 (R-G, B-Y) 相似度 (0.20) —— 精准区分色相极其接近的唇妆/底妆/美瞳
+    4) 48×48 精细边缘梯度 NCC (0.22) —— 精准区分睫毛/眉妆细节
+    """
+    m = _MM_NOINFO if has_info else _MM
+    m3 = _MM_NOINFO_3 if has_info else _MM_3
+    mf = _MM_NOINFO_F if has_info else _MM_F
+
+    bg_2d = _estimate_bg_48(c48)
+    comp = cand_rgb * cand_alpha + bg_2d * (1.0 - cand_alpha)
+
+    # 1. RGB NCC
+    q_rgb = c48[m3]
+    q_rgb = q_rgb - q_rgb.mean()
+    qn = float(np.linalg.norm(q_rgb))
+    if qn > 1e-5:
+        q_rgb = q_rgb / qn
+    v2 = comp[:, m3]
+    v2 = v2 - v2.mean(axis=1, keepdims=True)
+    n2 = np.linalg.norm(v2, axis=1)
+    ncc = np.where(n2 > 1e-5, (v2 @ q_rgb) / np.maximum(n2, 1e-5), 0.0)
+
+    # 2. 前景 RGB L1 相似度
+    fg_w = cand_alpha[:, :, :, 0] * mf[None, :, :]
+    w_sum = fg_w.sum(axis=(1, 2))
+    diff_rgb = np.abs(c48[None, :, :, :] - cand_rgb).mean(axis=3)
+    fg_mae = np.where(w_sum > 3.0, (diff_rgb * fg_w).sum(axis=(1, 2)) / np.maximum(w_sum, 1e-5) / 255.0, 1.0)
+    fg_sim = np.clip(1.0 - fg_mae * 2.25, 0.0, 1.0)
+
+    # 3. 前景 Opponent 色度相似度（消除明暗波动，专注色相与饱和度）
+    q_rg = c48[:, :, 0] - c48[:, :, 1]
+    q_by = c48[:, :, 2] - 0.5 * (c48[:, :, 0] + c48[:, :, 1])
+    c_rg = cand_rgb[:, :, :, 0] - cand_rgb[:, :, :, 1]
+    c_by = cand_rgb[:, :, :, 2] - 0.5 * (cand_rgb[:, :, :, 0] + cand_rgb[:, :, :, 1])
+    chr_diff = 0.5 * (np.abs(q_rg[None, :, :] - c_rg) + np.abs(q_by[None, :, :] - c_by))
+    chr_mae = np.where(w_sum > 3.0, (chr_diff * fg_w).sum(axis=(1, 2)) / np.maximum(w_sum, 1e-5) / 255.0, 1.0)
+    chr_sim = np.clip(1.0 - chr_mae * 2.6, 0.0, 1.0)
+
+    # 4. 精细边缘梯度 NCC
+    qg = _grad_mag(c48.mean(axis=2))[m]
+    qg = qg - qg.mean()
+    qgn = float(np.linalg.norm(qg))
+    if qgn > 1e-5:
+        qg = qg / qgn
+    dg = _grad_mag(comp.mean(axis=3))[:, m]
+    dg = dg - dg.mean(axis=1, keepdims=True)
+    dgn = np.linalg.norm(dg, axis=1)
+    edge_ncc = np.where(dgn > 1e-5, (dg @ qg) / np.maximum(dgn, 1e-5), 0.0)
+
+    return (0.28 * ncc + 0.30 * fg_sim + 0.20 * chr_sim + 0.22 * edge_ncc).astype(np.float32)
+
+
+def build_or_load_makeup_cache(
+    catalog: list[dict[str, Any]],
+    rebuild: bool = False,
+) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    by_id = {str(x["id"]): x for x in catalog}
+    webp_map = {p.stem: p for p in IMAGES_MAKEUPS_DIR.glob("*.webp") if p.stem in by_id}
+    if not webp_map:
+        raise RuntimeError(f"妆容图标目录为空：{IMAGES_MAKEUPS_DIR}，请先同步妆容总库。")
+
+    if MAKEUP_CACHE_PATH.exists() and not rebuild:
+        try:
+            d = np.load(MAKEUP_CACHE_PATH, allow_pickle=False)
+            if int(d["version"]) == MAKEUP_CACHE_VERSION and len(d["ids"]) > 0:
+                ids = d["ids"].tolist()
+                if set(ids) == set(webp_map.keys()) and len(ids) == len(webp_map):
+                    return (
+                        ids,
+                        d["feats_dark"].astype(np.float32),
+                        d["feats_gold"].astype(np.float32),
+                        d["feats_edge"].astype(np.float32),
+                        d["rgba_48"],
+                    )
+        except Exception:
+            pass
+
+    ids: list[str] = []
+    f_dark_l, f_gold_l, f_edge_l, rgba_l = [], [], [], []
+    for iid in sorted(webp_map.keys()):
+        try:
+            with Image.open(webp_map[iid]) as im:
+                rgba_u8 = np.asarray(im.convert("RGBA").resize((MSZ, MSZ), Image.Resampling.BILINEAR), dtype=np.uint8)
+            rgba_f = rgba_u8.astype(np.float32)
+            ids.append(iid)
+            f_dark_l.append(_comp_norm_48(rgba_f, BG_DARK_RGB))
+            f_gold_l.append(_comp_norm_48(rgba_f, BG_GOLD_RGB))
+            f_edge_l.append(_edge_norm_48(rgba_f, BG_DARK_RGB))
+            rgba_l.append(rgba_u8)
+        except Exception:
+            continue
+
+    f_dark = np.vstack(f_dark_l).astype(np.float32)
+    f_gold = np.vstack(f_gold_l).astype(np.float32)
+    f_edge = np.vstack(f_edge_l).astype(np.float32)
+    rgba_mat = np.stack(rgba_l, axis=0).astype(np.uint8)
+    np.savez_compressed(
+        MAKEUP_CACHE_PATH,
+        version=np.array(MAKEUP_CACHE_VERSION),
+        ids=np.array(ids),
+        feats_dark=f_dark.astype(np.float16),
+        feats_gold=f_gold.astype(np.float16),
+        feats_edge=f_edge.astype(np.float16),
+        rgba_48=rgba_mat,
+    )
+    return ids, f_dark, f_gold, f_edge, rgba_mat
+
+
+def _match_one_makeup_card(
+    c48: np.ndarray,
+    qv: np.ndarray,
+    sub_dark: np.ndarray,
+    sub_gold: np.ndarray,
+    sub_edge: np.ndarray,
+    sub_rgb: np.ndarray,
+    sub_alpha: np.ndarray,
+    sub_gids: np.ndarray | None,
+) -> tuple[int, float, float]:
+    has_info = _has_info_48(c48)
+    qe = _grad_mag(c48.mean(axis=2))[_MM]
+    qe = qe - qe.mean()
+    qen = float(np.linalg.norm(qe))
+    qe_vec = (qe / qen).astype(np.float32) if qen > 1e-5 else np.zeros_like(qe, dtype=np.float32)
+
+    s_rough = 0.65 * np.maximum(sub_dark @ qv, sub_gold @ qv) + 0.35 * (sub_edge @ qe_vec)
+    k = min(32, len(s_rough))
+    top_loc = np.argpartition(s_rough, -k)[-k:]
+    refined = _rerank_makeup_4cue(c48, sub_rgb[top_loc], sub_alpha[top_loc], has_info=has_info)
+
+    order = np.argsort(refined)[::-1]
+    best_local = int(top_loc[order[0]])
+    best_score = float(refined[order[0]])
+    second_score = float(refined[order[1]]) if len(order) > 1 else 0.0
+
+    # 妆容专用 ±2px 精细对齐（睫毛、眉妆与美瞳瞳环对 1~2px 偏移极为敏感）
+    if best_score < 0.86 and len(top_loc) > 0:
+        tk = min(6, len(order))
+        cand_loc = top_loc[order[:tk]]
+        c_rgb = sub_rgb[cand_loc]
+        c_alp = sub_alpha[cand_loc]
+        best_arr = refined[order[:tk]].copy()
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (0, 2)):
+            sc_s = _rerank_makeup_4cue(_shift_card(c48, dx, dy), c_rgb, c_alp, has_info=has_info)
+            best_arr = np.maximum(best_arr, sc_s)
+        o2 = np.argsort(best_arr)[::-1]
+        if float(best_arr[o2[0]]) > best_score:
+            best_local = int(cand_loc[o2[0]])
+            best_score = float(best_arr[o2[0]])
+            second_score = float(best_arr[o2[1]]) if len(o2) > 1 else second_score
+
+    best_global = int(sub_gids[best_local]) if sub_gids is not None else best_local
+    return best_global, best_score, second_score
+
+
+def detect_makeup_session_columns(cap_dir: Path) -> list[tuple[int, int]] | None:
+    samples = []
+    for p in sorted(cap_dir.rglob("page_001.png"))[:5]:
+        try:
+            with Image.open(p) as im:
+                if im.size[1] > im.size[0] * 1.1:
+                    samples.append(detect_3_columns_from_image(im.convert("RGB")))
+        except Exception:
+            pass
+    if not samples:
+        return None
+    med = np.median(np.array(samples, dtype=np.float32), axis=0).astype(int)
+    return [(int(med[c, 0]), int(med[c, 1])) for c in range(3)]
+
+
+def find_latest_makeup_capture_dir() -> Path:
+    if not CAPTURES_MAKEUP_DIR.exists():
+        raise RuntimeError(f"未找到妆容录入目录：{CAPTURES_MAKEUP_DIR}，请先点击悬浮星「妆容录入」。")
+    dirs = [d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()]
+    if not dirs:
+        raise RuntimeError("captures_makeup 下暂无妆容录入会话，请先进行妆容录入。")
+    return sorted(dirs)[-1]
+
+
+def _detect_makeup_folder_cat(
+    imgs: list[Path],
+    folder_name: str,
+    col_spans: list[tuple[int, int]] | None,
+    ids: list[str],
+    by_id: dict[str, dict[str, Any]],
+    f_dark: np.ndarray,
+    f_gold: np.ndarray,
+    f_edge: np.ndarray,
+    all_rgb: np.ndarray,
+    all_alpha: np.ndarray,
+) -> str | None:
+    for c in MAKEUP_CATS:
+        if folder_name == c or folder_name.endswith(f"_{c}"):
+            return c
+    if not imgs:
+        return None
+    votes: dict[str, float] = {}
+    with Image.open(imgs[0]) as im:
+        crops = slice_cards_from_page(im, col_spans=col_spans, is_only_page=(len(imgs) == 1))
+    for crop in crops[:9]:
+        c48 = _card_to_48(crop)
+        qv = c48[_MM_3]
+        qv = qv - qv.mean()
+        qvn = float(np.linalg.norm(qv))
+        qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+        gidx, sc, _ = _match_one_makeup_card(c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None)
+        if sc >= 0.60:
+            cn = by_id[ids[gidx]]["category_name"]
+            votes[cn] = votes.get(cn, 0.0) + sc * sc
+    if votes:
+        return max(votes.items(), key=lambda kv: kv[1])[0]
+    return None
+
+
+def _export_makeup_results(
+    session_name: str,
+    folder_results: list[dict[str, Any]],
+    by_id: dict[str, dict[str, Any]],
+    elapsed: float,
+    protect_empty: bool = False,
+    incremental: bool = False,
+    existing_items: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    account_items: dict[str, dict[str, Any]] = dict(existing_items or {}) if incremental else {}
+    prev_cnt = len(account_items)
+    raw_unmatched: list[dict[str, Any]] = []
+    total_scanned = 0
+
+    for fres in folder_results:
+        # 全量模式下自动过滤误录的非单品妆容文件夹；增量模式下仅录几张新图不设 6 张门槛
+        if not incremental and fres["scanned"] >= 6 and len(fres["matches"]) < max(2, int(fres["scanned"] * 0.12)):
+            continue
+        total_scanned += fres["scanned"]
+        raw_unmatched.extend(fres["unmatched"])
+        for mid, sc in fres["matches"]:
+            info = by_id.get(mid)
+            if not info:
+                continue
+            prev = account_items.get(mid)
+            if prev is None:
+                entry = dict(info)
+                entry["owned"] = True
+                entry["max_score"] = round(sc, 4)
+                account_items[mid] = entry
+            else:
+                prev["max_score"] = max(prev["max_score"], round(sc, 4))
+
+    result_list = sorted(
+        account_items.values(),
+        key=lambda x: (int(x.get("category_index", 0)), -(int(x.get("rarity") or 0)), x["id"]),
+    )
+    if protect_empty and not result_list and MY_MAKEUPS_JSON.exists():
+        return None
+
+    unmatched_records: list[dict[str, Any]] = []
+    if incremental:
+        UNMATCHED_MAKEUPS_DIR.mkdir(parents=True, exist_ok=True)
+        if UNMATCHED_MAKEUPS_JSON.is_file():
+            try:
+                old_um = json.loads(UNMATCHED_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                for it in old_um.get("items", []):
+                    if isinstance(it, dict):
+                        unmatched_records.append(it)
+            except Exception:
+                pass
+    else:
+        if UNMATCHED_MAKEUPS_DIR.exists():
+            shutil.rmtree(UNMATCHED_MAKEUPS_DIR, ignore_errors=True)
+        UNMATCHED_MAKEUPS_DIR.mkdir(parents=True, exist_ok=True)
+
+    matched_ids = set(account_items.keys())
+    u_vecs: list[np.ndarray] = []
+    next_uid = len(unmatched_records) + 1
+    for urec in raw_unmatched:
+        if urec["best_guess_id"] in matched_ids and urec["best_score"] >= 0.56:
+            continue
+        qv = urec["q_vec"]
+        if u_vecs and float((np.asarray(u_vecs) @ qv).max()) >= 0.93:
+            continue
+        u_vecs.append(qv)
+        uid = next_uid
+        next_uid += 1
+        fname = f"makeup_unmatched_{uid:04d}.png"
+        urec["crop"].save(UNMATCHED_MAKEUPS_DIR / fname, format="PNG", compress_level=1)
+        unmatched_records.append(
+            {
+                "id": f"MK_UNMATCHED_{uid:04d}",
+                "file": fname,
+                "source_folder": urec["source_folder"],
+                "detected_category": urec["detected_category"],
+                "source_page": urec["source_page"],
+                "best_guess_id": urec["best_guess_id"],
+                "best_guess_name": urec["best_guess_name"],
+                "best_guess_category": urec["best_guess_category"],
+                "best_score": urec["best_score"],
+            }
+        )
+
+    by_cat: dict[str, int] = {}
+    for x in result_list:
+        cn = x["category_name"]
+        by_cat[cn] = by_cat.get(cn, 0) + 1
+
+    summary = {
+        "capture_session": session_name,
+        "incremental": incremental,
+        "newly_added_count": max(0, len(result_list) - prev_cnt),
+        "folders_scanned": len(folder_results),
+        "matched_makeups_count": len(result_list),
+        "by_category": by_cat,
+        "unmatched_count": len(unmatched_records),
+        "total_cards_scanned": total_scanned,
+        "elapsed_seconds": round(elapsed, 1),
+        "makeups": result_list,
+    }
+    MY_MAKEUPS_JSON.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    UNMATCHED_MAKEUPS_JSON.write_text(
+        json.dumps(
+            {"capture_session": session_name, "count": len(unmatched_records), "items": unmatched_records},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    with MY_MAKEUPS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
+        for it in result_list:
+            w.writerow(
+                [
+                    it["id"], it["name"], it["category_name"], it.get("rarity", ""),
+                    it.get("style_zh", ""), it.get("set_name", ""), it.get("is_evolved", False), it.get("max_score", 0),
+                ]
+            )
+    return summary
+
+
+def run_makeup_match(
+    capture_dir: str | Path | None = None,
+    threshold: float = 0.62,
+    rebuild_cache: bool = False,
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    t0 = time.time()
+    if not MAKEUP_CATALOG_JSON.exists():
+        raise RuntimeError("缺少妆容总库 data/makeup_catalog.json，请先运行妆容总库同步。")
+    if progress_cb:
+        progress_cb(5.0, "正在加载 48×48 高精妆容总库缓存...")
+
+    catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
+    by_id = {str(x["id"]): x for x in catalog}
+    ids, f_dark, f_gold, f_edge, rgba_mat = build_or_load_makeup_cache(catalog, rebuild=rebuild_cache)
+    all_rgb = np.ascontiguousarray(rgba_mat[:, :, :, :3], dtype=np.float32)
+    all_alpha = np.ascontiguousarray(rgba_mat[:, :, :, 3:4].astype(np.float32) / 255.0)
+
+    cat_masks: dict[str, list[int]] = {}
+    for idx, iid in enumerate(ids):
+        cat_masks.setdefault(by_id[iid]["category_name"], []).append(idx)
+    cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cat_masks.items()}
+
+    cap_dir = Path(capture_dir) if capture_dir else find_latest_makeup_capture_dir()
+    col_spans = detect_makeup_session_columns(cap_dir)
+    subdirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
+    tasks = []
+    for sub in subdirs:
+        imgs = sorted(list(sub.glob("*.png")) + list(sub.glob("*.webp")))
+        if imgs:
+            tasks.append((sub, imgs))
+    if not tasks:
+        raise RuntimeError("该妆容录入会话内未找到有效截图。")
+
+    total_pages = max(sum(len(im) for _, im in tasks), 1)
+    done_pages = 0
+    lock = threading.Lock()
+
+    def _run_folder(task: tuple[Path, list[Path]]) -> dict[str, Any]:
+        nonlocal done_pages
+        sub, imgs = task
+        cat_label = sub.name
+        is_only = len(imgs) == 1
+        det_cat = _detect_makeup_folder_cat(imgs, cat_label, col_spans, ids, by_id, f_dark, f_gold, f_edge, all_rgb, all_alpha)
+        sub_idx = cat_masks_np.get(det_cat) if det_cat else None
+        if sub_idx is not None and len(sub_idx) > 0:
+            s_dark = np.ascontiguousarray(f_dark[sub_idx])
+            s_gold = np.ascontiguousarray(f_gold[sub_idx])
+            s_edge = np.ascontiguousarray(f_edge[sub_idx])
+            s_rgb = np.ascontiguousarray(all_rgb[sub_idx])
+            s_alpha = np.ascontiguousarray(all_alpha[sub_idx])
+            s_gids = sub_idx
+        else:
+            s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
+
+        matches: list[tuple[str, float]] = []
+        unmatched: list[dict[str, Any]] = []
+        prev_vecs: list[np.ndarray] = []
+        scanned = 0
+
+        for p in imgs:
+            with Image.open(p) as im:
+                crops = slice_cards_from_page(im, col_spans=col_spans, is_only_page=is_only)
+            cur_vecs: list[np.ndarray] = []
+            prev_mat = np.vstack(prev_vecs) if prev_vecs else None
+            for crop in crops:
+                scanned += 1
+                c48 = _card_to_48(crop)
+                qv = c48[_MM_3]
+                qv = qv - qv.mean()
+                qvn = float(np.linalg.norm(qv))
+                qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+                cur_vecs.append(qv)
+                if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
+                    continue
+                bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                # 极细睫毛/眉妆在正确分区内高优势救回
+                rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
+                if bs < threshold and not rescue and s_gids is not None:
+                    fbg, fbs, fsec = _match_one_makeup_card(c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None)
+                    if fbs > bs:
+                        bg, bs, sec = fbg, fbs, fsec
+                mid = ids[bg]
+                inf = by_id[mid]
+                if bs >= threshold or rescue:
+                    matches.append((mid, bs))
+                else:
+                    unmatched.append(
+                        {
+                            "crop": crop, "q_vec": qv, "source_folder": cat_label,
+                            "detected_category": det_cat or cat_label, "source_page": p.name,
+                            "best_guess_id": mid, "best_guess_name": inf["name"],
+                            "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                        }
+                    )
+            prev_vecs = cur_vecs
+            with lock:
+                done_pages += 1
+                if progress_cb:
+                    pct = 15.0 + 80.0 * (done_pages / total_pages)
+                    progress_cb(pct, f"高精匹配妆容 [{det_cat or cat_label}] · {done_pages}/{total_pages} 屏")
+
+        return {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(2, os.cpu_count() or 2))) as ex:
+        fres = list(ex.map(_run_folder, tasks))
+
+    summary = _export_makeup_results(cap_dir.name, fres, by_id, time.time() - t0, protect_empty=False)
+    if progress_cb and summary:
+        progress_cb(100.0, f"妆容匹配完成：共 {summary['matched_makeups_count']} 件（未匹配 {summary['unmatched_count']} 张）")
+    return summary or {}
+
+
+class StreamingMakeupMatcher:
+    """妆容边录边匹配并发引擎（完全独立于服装 StreamingMatcher）。"""
+
+    def __init__(
+        self,
+        session_dir: Path,
+        on_folder_matched: Callable[[int, int, str], None] | None = None,
+        threshold: float = 0.62,
+        max_workers: int = 3,
+        incremental: bool = False,
+    ) -> None:
+        self.session_dir = Path(session_dir)
+        self.on_folder_matched = on_folder_matched
+        self.threshold = threshold
+        self.max_workers = max_workers
+        self.incremental = bool(incremental)
+        self._ready = threading.Event()
+        self._err: Exception | None = None
+        self._lock = threading.Lock()
+        self._pool: concurrent.futures.ThreadPoolExecutor | None = None
+        self._futs: list[concurrent.futures.Future] = []
+        self._col_spans: list[tuple[int, int]] | None = None
+        self.submitted = 0
+        self.matched = 0
+        self._t0 = time.time()
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._ids: list[str] = []
+        self._f_dark = self._f_gold = self._f_edge = self._all_rgb = self._all_alpha = None
+        self._cat_masks_np: dict[str, np.ndarray] = {}
+        self._existing_makeups: dict[str, dict[str, Any]] = {}
+        self._existing_ids: frozenset[str] = frozenset()
+        self._inc_page_results: list[dict[str, Any]] = []
+        self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
+
+    def start(self) -> None:
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers)
+
+        def _preload() -> None:
+            try:
+                catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
+                self._by_id = {str(x["id"]): x for x in catalog}
+                ids, fd, fg, fe, rgba = build_or_load_makeup_cache(catalog, rebuild=False)
+                self._ids = ids
+                self._f_dark, self._f_gold, self._f_edge = fd, fg, fe
+                self._all_rgb = np.ascontiguousarray(rgba[:, :, :, :3], dtype=np.float32)
+                self._all_alpha = np.ascontiguousarray(rgba[:, :, :, 3:4].astype(np.float32) / 255.0)
+                cm: dict[str, list[int]] = {}
+                for i, iid in enumerate(ids):
+                    cm.setdefault(self._by_id[iid]["category_name"], []).append(i)
+                self._cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cm.items()}
+                if self.incremental and MY_MAKEUPS_JSON.is_file():
+                    try:
+                        prev_data = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        ids_tmp: set[str] = set()
+                        for item in prev_data.get("makeups", []):
+                            if isinstance(item, dict) and item.get("id"):
+                                mid = str(item["id"])
+                                self._existing_makeups[mid] = dict(item)
+                                ids_tmp.add(mid)
+                        self._existing_ids = frozenset(ids_tmp)
+                    except Exception:
+                        pass
+            except Exception as e:
+                self._err = e
+            finally:
+                self._ready.set()
+
+        threading.Thread(target=_preload, daemon=True).start()
+
+    def submit_folder(self, folder_path: Path, known_cat: str | None = None) -> None:
+        if not self._pool:
+            return
+        with self._lock:
+            self.submitted += 1
+        fut = self._pool.submit(self._match_one, Path(folder_path), known_cat)
+        with self._lock:
+            self._futs.append(fut)
+
+    def _match_one(self, folder: Path, known_cat: str | None) -> dict[str, Any]:
+        self._ready.wait()
+        if self._err is not None:
+            raise self._err
+        imgs = sorted(list(folder.glob("*.png")) + list(folder.glob("*.webp")))
+        if not imgs:
+            return {"scanned": 0, "matches": [], "unmatched": []}
+        with self._lock:
+            spans = self._col_spans
+        if spans is None:
+            try:
+                with Image.open(imgs[0]) as im:
+                    if im.size[1] > im.size[0] * 1.1:
+                        spans = detect_3_columns_from_image(im.convert("RGB"))
+                        with self._lock:
+                            self._col_spans = spans
+            except Exception:
+                pass
+
+        det = known_cat if (known_cat and known_cat in self._cat_masks_np) else _detect_makeup_folder_cat(
+            imgs, folder.name, spans, self._ids, self._by_id,
+            self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha,
+        )
+        sub_idx = self._cat_masks_np.get(det) if det else None
+        if sub_idx is not None and len(sub_idx) > 0:
+            s_dark = np.ascontiguousarray(self._f_dark[sub_idx])
+            s_gold = np.ascontiguousarray(self._f_gold[sub_idx])
+            s_edge = np.ascontiguousarray(self._f_edge[sub_idx])
+            s_rgb = np.ascontiguousarray(self._all_rgb[sub_idx])
+            s_alpha = np.ascontiguousarray(self._all_alpha[sub_idx])
+            s_gids = sub_idx
+        else:
+            s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = (
+                self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
+            )
+
+        matches: list[tuple[str, float]] = []
+        unmatched: list[dict[str, Any]] = []
+        prev_vecs: list[np.ndarray] = []
+        scanned = 0
+        is_only = len(imgs) == 1
+
+        for p in imgs:
+            with Image.open(p) as im:
+                crops = slice_cards_from_page(im, col_spans=spans, is_only_page=is_only)
+            cur_vecs: list[np.ndarray] = []
+            prev_mat = np.vstack(prev_vecs) if prev_vecs else None
+            for crop in crops:
+                scanned += 1
+                c48 = _card_to_48(crop)
+                qv = c48[_MM_3]
+                qv = qv - qv.mean()
+                qvn = float(np.linalg.norm(qv))
+                qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+                cur_vecs.append(qv)
+                if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
+                    continue
+                bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
+                if bs < self.threshold and not rescue and s_gids is not None:
+                    fbg, fbs, _ = _match_one_makeup_card(
+                        c48, qv, self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
+                    )
+                    if fbs > bs:
+                        bg, bs = fbg, fbs
+                mid = self._ids[bg]
+                inf = self._by_id[mid]
+                if bs >= self.threshold or rescue:
+                    matches.append((mid, bs))
+                else:
+                    unmatched.append(
+                        {
+                            "crop": crop, "q_vec": qv, "source_folder": folder.name,
+                            "detected_category": det or folder.name, "source_page": p.name,
+                            "best_guess_id": mid, "best_guess_name": inf["name"],
+                            "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                        }
+                    )
+            prev_vecs = cur_vecs
+
+        with self._lock:
+            self.matched += 1
+            mc, sc = self.matched, self.submitted
+        if self.on_folder_matched:
+            self.on_folder_matched(mc, sc, det or folder.name)
+        return {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+
+    def match_page_incremental(self, img: Image.Image, cat_name: str, page_path: Path) -> bool:
+        """更新录入专用：每截一屏立即匹配，若命中已有妆容则返回 True 指示切换下一区。"""
+        self._ready.wait()
+        if self._err is not None:
+            raise self._err
+        with self._lock:
+            spans = self._col_spans
+        if spans is None:
+            if img.size[1] > img.size[0] * 1.1:
+                cand = detect_3_columns_from_image(img.convert("RGB"))
+                with self._lock:
+                    if self._col_spans is None:
+                        self._col_spans = cand
+                    spans = self._col_spans
+
+        sub_idx = self._cat_masks_np.get(cat_name)
+        if sub_idx is not None and len(sub_idx) > 0:
+            s_dark = np.ascontiguousarray(self._f_dark[sub_idx])
+            s_gold = np.ascontiguousarray(self._f_gold[sub_idx])
+            s_edge = np.ascontiguousarray(self._f_edge[sub_idx])
+            s_rgb = np.ascontiguousarray(self._all_rgb[sub_idx])
+            s_alpha = np.ascontiguousarray(self._all_alpha[sub_idx])
+            s_gids = sub_idx
+        else:
+            s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = (
+                self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
+            )
+
+        crops = slice_cards_from_page(img, col_spans=spans, is_only_page=True)
+        prev_vecs = self._inc_prev_vecs.get(cat_name, [])
+        prev_mat = np.vstack(prev_vecs) if prev_vecs else None
+        cur_vecs: list[np.ndarray] = []
+
+        matches: list[tuple[str, float]] = []
+        unmatched: list[dict[str, Any]] = []
+        strong_owned_hits: set[str] = set()
+        mid_owned_hits: set[str] = set()
+        scanned = 0
+
+        for crop in crops:
+            scanned += 1
+            c48 = _card_to_48(crop)
+            qv = c48[_MM_3]
+            qv = qv - qv.mean()
+            qvn = float(np.linalg.norm(qv))
+            qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+            cur_vecs.append(qv)
+            if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
+                continue
+            bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+            rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
+            if bs < self.threshold and not rescue and s_gids is not None:
+                fbg, fbs, _ = _match_one_makeup_card(
+                    c48, qv, self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
+                )
+                if fbs > bs:
+                    bg, bs = fbg, fbs
+            mid = self._ids[bg]
+            inf = self._by_id[mid]
+            if bs >= self.threshold or rescue:
+                if mid in self._existing_ids:
+                    if bs >= 0.72:
+                        strong_owned_hits.add(mid)
+                    elif bs >= 0.64:
+                        mid_owned_hits.add(mid)
+                    continue
+                matches.append((mid, bs))
+            else:
+                unmatched.append(
+                    {
+                        "crop": crop, "q_vec": qv, "source_folder": page_path.parent.name,
+                        "detected_category": cat_name, "source_page": page_path.name,
+                        "best_guess_id": mid, "best_guess_name": inf["name"],
+                        "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                    }
+                )
+
+        hit_existing = (len(strong_owned_hits) >= 1) or (len(mid_owned_hits) >= 2)
+
+        self._inc_prev_vecs[cat_name] = cur_vecs
+        with self._lock:
+            self._inc_page_results.append(
+                {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+            )
+        return hit_existing
+
+    def finalize(self) -> dict[str, Any] | None:
+        with self._lock:
+            futs = list(self._futs)
+            inc_results = list(self._inc_page_results)
+        if not futs and not inc_results:
+            if self._pool:
+                self._pool.shutdown(wait=False)
+            return None
+        self._ready.wait()
+        if self._err is not None:
+            if self._pool:
+                self._pool.shutdown(wait=False)
+            raise self._err
+        fres = list(inc_results) + [f.result() for f in futs]
+        if self._pool:
+            self._pool.shutdown(wait=False)
+        return _export_makeup_results(
+            self.session_dir.name,
+            fres,
+            self._by_id,
+            time.time() - self._t0,
+            protect_empty=True,
+            incremental=self.incremental,
+            existing_items=self._existing_makeups,
+        )

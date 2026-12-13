@@ -1,0 +1,30 @@
+# Python / Build caches
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+_build_tmp/
+*.spec
+*.old
+
+# Packaged Release archives & local runtime build (uploaded to GitHub Releases rather than tracked in Git)
+release/*.zip
+client/
+
+# Runtime personal data & user caches (generated locally when running NIKKI++)
+captures/
+captures_makeup/
+exports/
+**/data/unmatched/
+**/data/unmatched_makeups/
+**/data/outfit_code_cache/
+**/data/my_wardrobe.json
+**/data/my_wardrobe.csv
+**/data/my_makeups.json
+**/data/my_makeups.csv
+**/data/warehouse.json
+**/data/unmatched.json
+**/data/unmatched_makeups.json
+**/assets/custom_*
+*.lnk
