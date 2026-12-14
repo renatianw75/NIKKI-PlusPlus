@@ -21,6 +21,31 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
+def _unblock_motw_streams() -> None:
+    """清除浏览器下载解压后附带的 Zone.Identifier 标记，防止 .NET Framework 拦截 Python.Runtime.dll。"""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        app_root = Path(sys.executable).resolve().parent
+        internal_dir = app_root / "_internal"
+        scan_dirs = [internal_dir / "pythonnet", internal_dir / "webview", internal_dir]
+        exts = {".dll", ".pyd", ".exe", ".jar"}
+        delete_file_w = ctypes.windll.kernel32.DeleteFileW
+        for d in scan_dirs:
+            if not d.is_dir():
+                continue
+            for p in d.rglob("*"):
+                if p.is_file() and p.suffix.lower() in exts:
+                    try:
+                        delete_file_w(f"{p}:Zone.Identifier")
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+
+_unblock_motw_streams()
+
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageTk
 import webview
