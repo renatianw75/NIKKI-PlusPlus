@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .accounts import get_account_paths
 from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
 from .image_pack import has_image
 from .paths import (
@@ -1314,22 +1315,29 @@ class OutfitCodeAnalyzer:
 class _WarehouseStore:
     """仓库持久化存储（当前包含「搭配码」子分区）。"""
 
-    def __init__(self, path: Path = WAREHOUSE_JSON) -> None:
-        self.path = path
+    def __init__(self, path: Path | None = None) -> None:
+        self._explicit_path = path
+        self._last_path: Path | None = None
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {"version": 2, "outfit_codes": [], "custom_outfit_codes": []}
         self._loaded = False
+
+    @property
+    def path(self) -> Path:
+        return self._explicit_path if self._explicit_path is not None else get_account_paths().warehouse_json
 
     def reload(self) -> None:
         with self._lock:
             self._load(force=True)
 
     def _load(self, force: bool = False) -> dict[str, Any]:
-        if self._loaded and not force:
+        cur_path = self.path
+        if self._loaded and not force and self._last_path == cur_path:
             return self._data
-        if self.path.exists():
+        self._last_path = cur_path
+        if cur_path.exists():
             try:
-                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                loaded = json.loads(cur_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     codes = loaded.get("outfit_codes")
                     customs = loaded.get("custom_outfit_codes")

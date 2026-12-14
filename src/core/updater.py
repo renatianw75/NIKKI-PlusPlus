@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 
 def _open_url_resilient(
@@ -95,6 +95,7 @@ def cleanup_old_update_files(base_dir: Path | None = None) -> int:
     return removed
 
 PERSONAL_RELATIVE_FILES: tuple[str, ...] = (
+    "data/accounts.json",
     "data/my_wardrobe.json",
     "data/my_wardrobe.csv",
     "data/my_makeups.json",
@@ -114,6 +115,8 @@ PROTECTED_USER_PREFIXES: tuple[str, ...] = (
     "captures/",
     "captures_makeup/",
     "exports/",
+    "data/accounts/",
+    "data/accounts.json",
     "data/unmatched/",
     "data/unmatched_makeups/",
     "data/outfit_code_cache/",
@@ -340,6 +343,24 @@ def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
         p = base_dir / rel
         if p.is_file():
             found.append((rel, p))
+    accounts_dir = base_dir / "data" / "accounts"
+    acc_personal_names = {
+        "my_wardrobe.json",
+        "my_wardrobe.csv",
+        "my_makeups.json",
+        "my_makeups.csv",
+        "warehouse.json",
+        "unmatched.json",
+        "unmatched_makeups.json",
+    }
+    if accounts_dir.is_dir():
+        for acc_p in sorted(accounts_dir.iterdir()):
+            if not acc_p.is_dir():
+                continue
+            for fn in sorted(acc_personal_names):
+                fp = acc_p / fn
+                if fp.is_file():
+                    found.append((f"data/accounts/{acc_p.name}/{fn}", fp))
     assets_dir = base_dir / "assets"
     if assets_dir.is_dir():
         for p in sorted(assets_dir.iterdir()):
@@ -390,6 +411,18 @@ def export_personal_data(
 def _is_allowed_personal_member(norm_rel: str) -> bool:
     if norm_rel in PERSONAL_ALLOWLIST:
         return True
+    if norm_rel.startswith("data/accounts/"):
+        parts = norm_rel.split("/")
+        if len(parts) == 4 and parts[3] in {
+            "my_wardrobe.json",
+            "my_wardrobe.csv",
+            "my_makeups.json",
+            "my_makeups.csv",
+            "warehouse.json",
+            "unmatched.json",
+            "unmatched_makeups.json",
+        }:
+            return True
     if norm_rel.startswith("assets/custom_") and "/" not in norm_rel[len("assets/"):]:
         return True
     return False

@@ -32,6 +32,7 @@ from .matcher import (
     detect_3_columns_from_image,
     slice_cards_from_page,
 )
+from .accounts import get_account_paths
 from .image_pack import list_image_stems, open_pil_image
 from .paths import (
     CAPTURES_MAKEUP_DIR,
@@ -286,11 +287,12 @@ def detect_makeup_session_columns(cap_dir: Path) -> list[tuple[int, int]] | None
 
 
 def find_latest_makeup_capture_dir() -> Path:
-    if not CAPTURES_MAKEUP_DIR.exists():
-        raise RuntimeError(f"未找到妆容录入目录：{CAPTURES_MAKEUP_DIR}，请先点击悬浮星「妆容录入」。")
-    dirs = [d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()]
+    cap_root = get_account_paths().captures_makeup_dir
+    if not cap_root.exists():
+        raise RuntimeError(f"未找到妆容录入目录：{cap_root}，请先点击悬浮星「妆容录入」。")
+    dirs = [d for d in cap_root.iterdir() if d.is_dir()]
     if not dirs:
-        raise RuntimeError("captures_makeup 下暂无妆容录入会话，请先进行妆容录入。")
+        raise RuntimeError("当前账号暂无妆容录入会话，请先进行妆容录入。")
     return sorted(dirs)[-1]
 
 
@@ -362,28 +364,29 @@ def _export_makeup_results(
             else:
                 prev["max_score"] = max(prev["max_score"], round(sc, 4))
 
+    ap = get_account_paths()
     result_list = sorted(
         account_items.values(),
         key=lambda x: (int(x.get("category_index", 0)), -(int(x.get("rarity") or 0)), x["id"]),
     )
-    if protect_empty and not result_list and MY_MAKEUPS_JSON.exists():
+    if protect_empty and not result_list and ap.my_makeups_json.exists():
         return None
 
     unmatched_records: list[dict[str, Any]] = []
     if incremental:
-        UNMATCHED_MAKEUPS_DIR.mkdir(parents=True, exist_ok=True)
-        if UNMATCHED_MAKEUPS_JSON.is_file():
+        ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
+        if ap.unmatched_makeups_json.is_file():
             try:
-                old_um = json.loads(UNMATCHED_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                old_um = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
                 for it in old_um.get("items", []):
                     if isinstance(it, dict):
                         unmatched_records.append(it)
             except Exception:
                 pass
     else:
-        if UNMATCHED_MAKEUPS_DIR.exists():
-            shutil.rmtree(UNMATCHED_MAKEUPS_DIR, ignore_errors=True)
-        UNMATCHED_MAKEUPS_DIR.mkdir(parents=True, exist_ok=True)
+        if ap.unmatched_makeups_dir.exists():
+            shutil.rmtree(ap.unmatched_makeups_dir, ignore_errors=True)
+        ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
 
     matched_ids = set(account_items.keys())
     u_vecs: list[np.ndarray] = []
@@ -398,7 +401,7 @@ def _export_makeup_results(
         uid = next_uid
         next_uid += 1
         fname = f"makeup_unmatched_{uid:04d}.png"
-        urec["crop"].save(UNMATCHED_MAKEUPS_DIR / fname, format="PNG", compress_level=1)
+        urec["crop"].save(ap.unmatched_makeups_dir / fname, format="PNG", compress_level=1)
         unmatched_records.append(
             {
                 "id": f"MK_UNMATCHED_{uid:04d}",
@@ -430,8 +433,9 @@ def _export_makeup_results(
         "elapsed_seconds": round(elapsed, 1),
         "makeups": result_list,
     }
-    MY_MAKEUPS_JSON.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    UNMATCHED_MAKEUPS_JSON.write_text(
+    ap.my_makeups_json.parent.mkdir(parents=True, exist_ok=True)
+    ap.my_makeups_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    ap.unmatched_makeups_json.write_text(
         json.dumps(
             {"capture_session": session_name, "count": len(unmatched_records), "items": unmatched_records},
             ensure_ascii=False,
@@ -439,7 +443,7 @@ def _export_makeup_results(
         ),
         encoding="utf-8",
     )
-    with MY_MAKEUPS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+    with ap.my_makeups_csv.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
         for it in result_list:
@@ -615,9 +619,10 @@ class StreamingMakeupMatcher:
                 for i, iid in enumerate(ids):
                     cm.setdefault(self._by_id[iid]["category_name"], []).append(i)
                 self._cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cm.items()}
-                if self.incremental and MY_MAKEUPS_JSON.is_file():
+                ap_init = get_account_paths()
+                if self.incremental and ap_init.my_makeups_json.is_file():
                     try:
-                        prev_data = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        prev_data = json.loads(ap_init.my_makeups_json.read_text(encoding="utf-8"))
                         ids_tmp: set[str] = set()
                         for item in prev_data.get("makeups", []):
                             if isinstance(item, dict) and item.get("id"):

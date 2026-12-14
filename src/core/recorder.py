@@ -14,6 +14,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image, ImageGrab
 
+from .accounts import get_account_paths
 from .paths import CAPTURES_DIR, CAPTURES_MAKEUP_DIR, CAT_ICONS_NPZ, CONFIG_PATH
 
 # 开启 Per-Monitor DPI 感知
@@ -1999,7 +2000,7 @@ class CaptureController:
                     if self.notify_cb:
                         self.notify_cb("缺少管理员权限", warn)
 
-                session_dir, file_prefix = self._resolve_session_dir(CAPTURES_DIR, incremental)
+                session_dir, file_prefix = self._resolve_session_dir(get_account_paths().captures_dir, incremental)
                 session_name = session_dir.name
                 if self.session_start_cb:
                     try:
@@ -2624,7 +2625,7 @@ class CaptureController:
                 if not is_admin() and self.notify_cb:
                     self.notify_cb("缺少管理员权限", "当前未以管理员身份运行！请关闭后双击 exe 并在弹窗点「是」。")
 
-                session_dir, mk_file_prefix = self._resolve_session_dir(CAPTURES_MAKEUP_DIR, incremental)
+                session_dir, mk_file_prefix = self._resolve_session_dir(get_account_paths().captures_makeup_dir, incremental)
                 session_name = session_dir.name
                 if self.session_start_cb:
                     try:

@@ -3896,6 +3896,161 @@ html, body {
   cursor: default;
 }
 
+/* ==================== 首页：多本地账号卡片 ==================== */
+.accounts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.account-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: rgba(var(--card-rgb), var(--card-alpha));
+  border: 1.5px solid var(--border);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.account-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-border);
+}
+
+.account-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-card);
+}
+
+.account-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.account-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.account-card-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-active-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+
+.account-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.account-icon-btn {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.account-icon-btn:hover {
+  color: var(--ink);
+  background: var(--control-bg);
+  border-color: var(--border);
+}
+
+.account-icon-btn.is-danger:hover {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: rgba(169, 54, 76, 0.25);
+}
+
+.account-stats-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.account-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-stat-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.account-stat-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.account-card.is-active .account-stat-val.accent {
+  color: var(--accent);
+}
+
+.account-card.is-add-card {
+  min-height: 132px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-style: dashed;
+  background: rgba(var(--card-rgb), calc(var(--card-alpha) * 0.65));
+  color: var(--ink-muted);
+}
+
+.account-card.is-add-card:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.account-add-plus {
+  font-size: 32px;
+  font-weight: 300;
+  line-height: 1;
+}
+
+.account-add-hint {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.stat-grid-2 {
+  grid-template-columns: 1fr auto 1fr;
+}
+
 .update-status-btn {
   padding: 4px 12px;
   border-radius: 999px;

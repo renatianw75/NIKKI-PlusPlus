@@ -24,12 +24,21 @@
         </div>
 
         <nav class="nav-list" aria-label="主导航">
-          <button class="nav-item active" data-nav="manage" type="button">
+          <button class="nav-item active" data-nav="home" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M3.2 9.4L10 3.5L16.8 9.4V16.2C16.8 16.6 16.5 17 16 17H4C3.5 17 3.2 16.6 3.2 16.2V9.4Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M7.6 17V11.8H12.4V17" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+            </svg>
+            <span>首页</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
+          <button class="nav-item" data-nav="manage" type="button">
             <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
               <path d="M4 7.2H15.5M12.5 4.2L15.5 7.2L12.5 10.2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
               <path d="M16 12.8H4.5M7.5 9.8L4.5 12.8L7.5 15.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>录入匹配管理</span>
+            <span>数据管理</span>
             <span class="nav-star" aria-hidden="true">✦</span>
           </button>
 
@@ -113,28 +122,36 @@
 
     <!-- 主内容区 -->
     <main class="main-stage">
-      <!-- ==================== 页面 1：录入匹配管理 ==================== -->
-      <section id="page-manage" class="page active">
+      <!-- ==================== 页面 0：首页（多本地账号管理） ==================== -->
+      <section id="page-home" class="page active">
         <header class="page-header">
-          <h1 class="page-title">录入匹配管理</h1>
+          <h1 class="page-title">首页</h1>
           <div class="version-status-bar">
-            <span id="app-version-badge" class="version-pill mono">v1.0.0</span>
+            <span id="app-version-badge" class="version-pill mono">v1.0.1</span>
             <button id="btn-check-update-manual" class="manual-check-btn" type="button" title="手动连接更新仓库查看是否有新版本">点击手动查看更新</button>
             <button id="btn-update-status" class="update-status-btn is-latest" type="button" title="点击检查或更新">已是最新</button>
           </div>
         </header>
 
-        <!-- 卡片 1：全量数据概览（统一按游戏全形态口径，服装与妆容分列） -->
+        <div id="accounts-grid" class="accounts-grid"></div>
+      </section>
+
+      <!-- ==================== 页面 1：数据管理 ==================== -->
+      <section id="page-manage" class="page">
+        <header class="page-header">
+          <h1 class="page-title">数据管理</h1>
+        </header>
+
+        <!-- 卡片 1：总库数据与个人数据导入导出 -->
         <div class="atelier-card">
           <div class="card-head">
-            <h2 class="card-title"><span class="title-star">✦</span>衣柜与妆容概览</h2>
+            <h2 class="card-title"><span class="title-star">✦</span>总库数据</h2>
             <div class="card-head-right">
-              <span id="stat-grand-pill" class="subtle-pill">合计：— 件</span>
               <button id="btn-export-personal" class="btn btn-secondary btn-xs" type="button">导出个人数据</button>
               <button id="btn-import-personal" class="btn btn-secondary btn-xs" type="button">导入个人数据</button>
             </div>
           </div>
-          <div class="stat-grid">
+          <div class="stat-grid stat-grid-2">
             <div class="stat-cell">
               <div class="stat-label">服装总库（全形态）</div>
               <div class="stat-value mono" id="stat-lib-clothes">—</div>
@@ -142,15 +159,9 @@
             </div>
             <div class="stat-divider"></div>
             <div class="stat-cell">
-              <div class="stat-label">我的衣柜（全形态）</div>
-              <div class="stat-value mono accent" id="stat-my-total">—</div>
-              <div class="stat-sub" id="stat-my-meta">原件 — · 焕新 — · 进化 — · 未匹配 —</div>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat-cell">
-              <div class="stat-label">我的妆容 / 总库</div>
-              <div class="stat-value mono" id="stat-makeup-total">—</div>
-              <div class="stat-sub" id="stat-makeup-meta">套装 — · 未匹配 —</div>
+              <div class="stat-label">妆容总库</div>
+              <div class="stat-value mono" id="stat-lib-makeups">—</div>
+              <div class="stat-sub" id="stat-lib-makeup-meta">套装 —</div>
             </div>
           </div>
         </div>

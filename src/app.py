@@ -50,6 +50,15 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageTk
 import webview
 
+from core.accounts import (
+    create_account as _acc_create,
+    delete_account as _acc_delete,
+    get_account_paths,
+    list_accounts_with_stats as _acc_list_with_stats,
+    reload_accounts,
+    rename_account as _acc_rename,
+    switch_account as _acc_switch,
+)
 from core.gallery import (
     CAT_FILTER_OPTIONS,
     RARITY_FILTER_OPTIONS,
@@ -177,11 +186,16 @@ class _WardrobeStore:
         self.unmatched_items: list[dict[str, Any]] = []
         self.unmatched_by_id: dict[str, dict[str, Any]] = {}
         self._static_loaded = False
+        self._last_my_path: Path | None = None
+        self._last_un_path: Path | None = None
         self._my_mtime = -1.0
         self._unmatched_mtime = -1.0
         self._lock = threading.Lock()
 
     def reload(self, force: bool = False) -> None:
+        ap = get_account_paths()
+        my_path = ap.my_wardrobe_json
+        un_path = ap.unmatched_json
         with self._lock:
             static_reloaded = False
             if force or not self._static_loaded:
@@ -200,11 +214,13 @@ class _WardrobeStore:
                 self._static_loaded = True
                 static_reloaded = True
 
-            if MY_WARDROBE_JSON.exists():
-                mt = MY_WARDROBE_JSON.stat().st_mtime
-                if force or mt != self._my_mtime:
+            my_path_changed = self._last_my_path != my_path
+            self._last_my_path = my_path
+            if my_path.exists():
+                mt = my_path.stat().st_mtime
+                if force or my_path_changed or mt != self._my_mtime:
                     try:
-                        data = json.loads(MY_WARDROBE_JSON.read_text(encoding="utf-8"))
+                        data = json.loads(my_path.read_text(encoding="utf-8"))
                         self.my_clothes = data.get("wardrobe", data.get("clothes", []))
                         self.my_by_id = {str(c["id"]): c for c in self.my_clothes}
                     except Exception:
@@ -214,25 +230,29 @@ class _WardrobeStore:
                     self._recompute_completed_suits()
                 elif static_reloaded:
                     self._recompute_completed_suits()
-            elif self.my_clothes:
+            elif self.my_clothes or my_path_changed:
                 self.my_clothes = []
                 self.my_by_id = {}
                 self.completed_suit_ids = set()
+                self._my_mtime = -1.0
 
-            if UNMATCHED_JSON.exists():
-                umt = UNMATCHED_JSON.stat().st_mtime
-                if force or umt != self._unmatched_mtime:
+            un_path_changed = self._last_un_path != un_path
+            self._last_un_path = un_path
+            if un_path.exists():
+                umt = un_path.stat().st_mtime
+                if force or un_path_changed or umt != self._unmatched_mtime:
                     try:
-                        udata = json.loads(UNMATCHED_JSON.read_text(encoding="utf-8"))
+                        udata = json.loads(un_path.read_text(encoding="utf-8"))
                         self.unmatched_items = udata.get("items", []) if isinstance(udata, dict) else udata
                         self.unmatched_by_id = {str(u["id"]): u for u in self.unmatched_items}
                     except Exception:
                         self.unmatched_items = []
                         self.unmatched_by_id = {}
                     self._unmatched_mtime = umt
-            elif self.unmatched_items:
+            elif self.unmatched_items or un_path_changed:
                 self.unmatched_items = []
                 self.unmatched_by_id = {}
+                self._unmatched_mtime = -1.0
 
     def _recompute_completed_suits(self) -> None:
         owned_ids = set(self.my_by_id.keys())
@@ -572,11 +592,16 @@ class _MakeupStore:
         self.unmatched_items: list[dict[str, Any]] = []
         self.unmatched_by_id: dict[str, dict[str, Any]] = {}
         self._static_loaded = False
+        self._last_my_path: Path | None = None
+        self._last_un_path: Path | None = None
         self._my_mtime = -1.0
         self._un_mtime = -1.0
         self._lock = threading.Lock()
 
     def reload(self, force: bool = False) -> None:
+        ap = get_account_paths()
+        my_path = ap.my_makeups_json
+        un_path = ap.unmatched_makeups_json
         with self._lock:
             if not self._static_loaded or force:
                 if MAKEUP_CATALOG_JSON.exists():
@@ -594,35 +619,41 @@ class _MakeupStore:
                         self.sets_by_id = {}
                 self._static_loaded = True
 
-            if MY_MAKEUPS_JSON.exists():
-                mt = MY_MAKEUPS_JSON.stat().st_mtime
-                if force or mt != self._my_mtime:
+            my_path_changed = self._last_my_path != my_path
+            self._last_my_path = my_path
+            if my_path.exists():
+                mt = my_path.stat().st_mtime
+                if force or my_path_changed or mt != self._my_mtime:
                     try:
-                        d = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        d = json.loads(my_path.read_text(encoding="utf-8"))
                         self.my_makeups = d.get("makeups", [])
                         self.my_by_id = {str(m["id"]): m for m in self.my_makeups}
                     except Exception:
                         self.my_makeups = []
                         self.my_by_id = {}
                     self._my_mtime = mt
-            elif self.my_makeups:
+            elif self.my_makeups or my_path_changed:
                 self.my_makeups = []
                 self.my_by_id = {}
+                self._my_mtime = -1.0
 
-            if UNMATCHED_MAKEUPS_JSON.exists():
-                umt = UNMATCHED_MAKEUPS_JSON.stat().st_mtime
-                if force or umt != self._un_mtime:
+            un_path_changed = self._last_un_path != un_path
+            self._last_un_path = un_path
+            if un_path.exists():
+                umt = un_path.stat().st_mtime
+                if force or un_path_changed or umt != self._un_mtime:
                     try:
-                        ud = json.loads(UNMATCHED_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                        ud = json.loads(un_path.read_text(encoding="utf-8"))
                         self.unmatched_items = ud.get("items", []) if isinstance(ud, dict) else ud
                         self.unmatched_by_id = {str(u["id"]): u for u in self.unmatched_items}
                     except Exception:
                         self.unmatched_items = []
                         self.unmatched_by_id = {}
                     self._un_mtime = umt
-            elif self.unmatched_items:
+            elif self.unmatched_items or un_path_changed:
                 self.unmatched_items = []
                 self.unmatched_by_id = {}
+                self._un_mtime = -1.0
 
     def query(
         self,
@@ -902,9 +933,9 @@ class _AssetHTTPServer:
                             raw_bytes = read_image_bytes("makeups", fname)
                             raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
                 elif req_path.startswith("/images/unmatched/"):
-                    target = self._safe_under(UNMATCHED_DIR, req_path[len("/images/unmatched/") :])
+                    target = self._safe_under(get_account_paths().unmatched_dir, req_path[len("/images/unmatched/") :])
                 elif req_path.startswith("/images/unmatched_makeups/"):
-                    target = self._safe_under(UNMATCHED_MAKEUPS_DIR, req_path[len("/images/unmatched_makeups/") :])
+                    target = self._safe_under(get_account_paths().unmatched_makeups_dir, req_path[len("/images/unmatched_makeups/") :])
                 else:
                     target = self._safe_under(UI_DIR, req_path)
 
@@ -1378,6 +1409,21 @@ class _WebApi:
     def get_service_content(self) -> dict[str, Any]:
         return self._app.get_service_content()
 
+    def get_accounts(self) -> dict[str, Any]:
+        return self._app.get_accounts()
+
+    def create_account(self, name: str = "") -> dict[str, Any]:
+        return self._app.create_account(name=name)
+
+    def switch_account(self, account_id: str) -> dict[str, Any]:
+        return self._app.switch_account(account_id)
+
+    def rename_account(self, account_id: str, name: str) -> dict[str, Any]:
+        return self._app.rename_account(account_id, name)
+
+    def delete_account(self, account_id: str) -> dict[str, Any]:
+        return self._app.delete_account(account_id)
+
 
 class Nikki5App:
     def __init__(self) -> None:
@@ -1621,6 +1667,7 @@ class Nikki5App:
         res = import_personal_data(src_path)
         if not res.get("ok"):
             return res
+        reload_accounts()
         self.store.reload(force=True)
         self.makeup_store.reload(force=True)
         self.warehouse_store.reload()
@@ -2112,18 +2159,19 @@ class Nikki5App:
                 pass
         icon_cnt = len(list_image_stems("clothes"))
 
+        ap = get_account_paths()
         my_base = my_glow = my_evo = my_total_bg = my_variants = my_unmatched = 0
         latest_cap = "暂无"
         captures_count = 0
-        if CAPTURES_DIR.exists():
-            cdirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+        if ap.captures_dir.exists():
+            cdirs = sorted([d for d in ap.captures_dir.iterdir() if d.is_dir()])
             captures_count = len(cdirs)
             if cdirs:
                 latest_cap = cdirs[-1].name
 
-        if MY_WARDROBE_JSON.exists():
+        if ap.my_wardrobe_json.exists():
             try:
-                mj = json.loads(MY_WARDROBE_JSON.read_text(encoding="utf-8"))
+                mj = json.loads(ap.my_wardrobe_json.read_text(encoding="utf-8"))
                 w_list = mj.get("wardrobe", [])
                 my_base = len(w_list) if w_list else mj.get("matched_clothes_count", 0)
                 my_glow = mj.get("glowed_up_count", 0)
@@ -2154,14 +2202,14 @@ class Nikki5App:
         mk_my_total = mk_unmatched = 0
         mk_latest_cap = "暂无"
         mk_captures_count = 0
-        if CAPTURES_MAKEUP_DIR.exists():
-            mdirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+        if ap.captures_makeup_dir.exists():
+            mdirs = sorted([d for d in ap.captures_makeup_dir.iterdir() if d.is_dir()])
             mk_captures_count = len(mdirs)
             if mdirs:
                 mk_latest_cap = mdirs[-1].name
-        if MY_MAKEUPS_JSON.exists():
+        if ap.my_makeups_json.exists():
             try:
-                mmj = json.loads(MY_MAKEUPS_JSON.read_text(encoding="utf-8"))
+                mmj = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
                 mk_my_total = mmj.get("matched_makeups_count", 0)
                 mk_unmatched = mmj.get("unmatched_count", 0)
             except Exception:
@@ -2329,16 +2377,51 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": f"平替计算异常：{exc}", "items": []}
 
+    def get_accounts(self) -> dict[str, Any]:
+        return _acc_list_with_stats()
+
+    def create_account(self, name: str = "") -> dict[str, Any]:
+        return _acc_create(name=name)
+
+    def switch_account(self, account_id: str) -> dict[str, Any]:
+        if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
+            return {"ok": False, "error": "当前有录入、匹配或更新任务在运行，完成后再切换账号"}
+        res = _acc_switch(account_id)
+        if not res.get("ok"):
+            return res
+        self.store.reload(force=True)
+        self.makeup_store.reload(force=True)
+        self.warehouse_store.reload()
+        self._push_stats()
+        return res
+
+    def rename_account(self, account_id: str, name: str) -> dict[str, Any]:
+        return _acc_rename(account_id, name)
+
+    def delete_account(self, account_id: str) -> dict[str, Any]:
+        if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
+            return {"ok": False, "error": "当前有录入、匹配或更新任务在运行，完成后再删除账号"}
+        res = _acc_delete(account_id)
+        if not res.get("ok"):
+            return res
+        self.store.reload(force=True)
+        self.makeup_store.reload(force=True)
+        self.warehouse_store.reload()
+        self._push_stats()
+        return res
+
     def open_makeup_captures_dir(self) -> None:
-        CAPTURES_MAKEUP_DIR.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(CAPTURES_MAKEUP_DIR))
+        d = get_account_paths().captures_makeup_dir
+        d.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(d))
 
     def preview_cleanup_old_makeup_captures(self) -> dict[str, Any]:
         if self.makeup_capture.is_running() or self.makeup_busy:
             return {"can_clean": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
-        if not CAPTURES_MAKEUP_DIR.exists():
+        cap_dir = get_account_paths().captures_makeup_dir
+        if not cap_dir.exists():
             return {"can_clean": False, "message": "暂无任何妆容录入数据。"}
-        dirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+        dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
             return {"can_clean": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
         return {"can_clean": True, "latest": dirs[-1].name, "old_count": len(dirs) - 1}
@@ -2346,9 +2429,10 @@ class Nikki5App:
     def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
         if self.makeup_capture.is_running() or self.makeup_busy:
             return {"ok": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
-        if not CAPTURES_MAKEUP_DIR.exists():
+        cap_dir = get_account_paths().captures_makeup_dir
+        if not cap_dir.exists():
             return {"ok": False, "message": "暂无任何妆容录入数据。"}
-        dirs = sorted([d for d in CAPTURES_MAKEUP_DIR.iterdir() if d.is_dir()])
+        dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
             return {"ok": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
         latest = dirs[-1]
@@ -2406,15 +2490,17 @@ class Nikki5App:
         return next_visible
 
     def open_captures_dir(self) -> None:
-        CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(CAPTURES_DIR))
+        d = get_account_paths().captures_dir
+        d.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(d))
 
     def preview_cleanup_old_captures(self) -> dict[str, Any]:
         if self.capture.is_running() or self.busy:
             return {"can_clean": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
-        if not CAPTURES_DIR.exists():
+        cap_dir = get_account_paths().captures_dir
+        if not cap_dir.exists():
             return {"can_clean": False, "message": "暂无任何录入数据。"}
-        dirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+        dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
             return {"can_clean": False, "message": "当前仅有一份最新录入数据，无需清理。"}
         return {
@@ -2426,9 +2512,10 @@ class Nikki5App:
     def execute_cleanup_old_captures(self) -> dict[str, Any]:
         if self.capture.is_running() or self.busy:
             return {"ok": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
-        if not CAPTURES_DIR.exists():
+        cap_dir = get_account_paths().captures_dir
+        if not cap_dir.exists():
             return {"ok": False, "message": "暂无任何录入数据。"}
-        dirs = sorted([d for d in CAPTURES_DIR.iterdir() if d.is_dir()])
+        dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
             return {"ok": False, "message": "当前仅有一份最新录入数据，无需清理。"}
         latest = dirs[-1]

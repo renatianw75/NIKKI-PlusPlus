@@ -14,6 +14,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from .accounts import get_account_paths
 from .image_pack import list_image_stems, open_pil_image
 from .paths import (
     CACHE_PATH,
@@ -784,11 +785,12 @@ def _reconcile_wardrobe_invariants(
 
 
 def find_latest_capture_dir() -> Path:
-    if not CAPTURES_DIR.exists():
-        raise RuntimeError(f"未找到录入目录：{CAPTURES_DIR}，请先使用悬浮球录入衣柜截图。")
-    dirs = [d for d in CAPTURES_DIR.iterdir() if d.is_dir()]
+    cap_root = get_account_paths().captures_dir
+    if not cap_root.exists():
+        raise RuntimeError(f"未找到录入目录：{cap_root}，请先使用悬浮球录入衣柜截图。")
+    dirs = [d for d in cap_root.iterdir() if d.is_dir()]
     if not dirs:
-        raise RuntimeError("captures 下没有任何录入会话，请先使用悬浮球录入衣柜截图。")
+        raise RuntimeError("当前账号暂无任何录入会话，请先使用悬浮球录入衣柜截图。")
     return sorted(dirs)[-1]
 
 
@@ -833,15 +835,16 @@ def run_match(
             cat_masks.setdefault(f"{prefix}_{sub}", []).append(idx)
     cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cat_masks.items()}
 
+    ap = get_account_paths()
     cap_dir = Path(capture_dir) if capture_dir else find_latest_capture_dir()
     col_spans = None if no_grid else detect_session_columns(cap_dir)
     if col_spans:
         cw = col_spans[0][1] - col_spans[0][0]
         log_cb(f"自动校准 3 列卡片精确像素边界：{col_spans}（卡宽 {cw}px）")
 
-    if UNMATCHED_DIR.exists():
-        shutil.rmtree(UNMATCHED_DIR, ignore_errors=True)
-    UNMATCHED_DIR.mkdir(parents=True, exist_ok=True)
+    if ap.unmatched_dir.exists():
+        shutil.rmtree(ap.unmatched_dir, ignore_errors=True)
+    ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
 
     subdirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
     folder_tasks: list[tuple[Path, list[Path]]] = []
@@ -1086,7 +1089,7 @@ def run_match(
         unmatched_vecs.append(qv)
         uid = len(unmatched_records) + 1
         fname = f"unmatched_{uid:04d}.png"
-        urec["crop"].save(UNMATCHED_DIR / fname, format="PNG", compress_level=1)
+        urec["crop"].save(ap.unmatched_dir / fname, format="PNG", compress_level=1)
         unmatched_records.append(
             {
                 "id": f"UNMATCHED_{uid:04d}",
@@ -1119,8 +1122,9 @@ def run_match(
         "elapsed_seconds": round(elapsed, 1),
         "wardrobe": result_list,
     }
-    MY_WARDROBE_JSON.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    UNMATCHED_JSON.write_text(
+    ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
+    ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    ap.unmatched_json.write_text(
         json.dumps(
             {
                 "capture_session": cap_dir.name,
@@ -1133,7 +1137,7 @@ def run_match(
         encoding="utf-8",
     )
 
-    with MY_WARDROBE_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+    with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
             [
@@ -1274,9 +1278,10 @@ class StreamingMatcher:
                 else:
                     self._acc_slices = (f_dark, f_gold, f_edge, self._all_rgb, self._all_alpha, None)
 
-                if self.incremental and MY_WARDROBE_JSON.is_file():
+                ap_init = get_account_paths()
+                if self.incremental and ap_init.my_wardrobe_json.is_file():
                     try:
-                        prev_data = json.loads(MY_WARDROBE_JSON.read_text(encoding="utf-8"))
+                        prev_data = json.loads(ap_init.my_wardrobe_json.read_text(encoding="utf-8"))
                         owned_icons_tmp: set[str] = set()
                         owned_bases_tmp: set[str] = set()
                         for item in prev_data.get("wardrobe", []):
@@ -1728,8 +1733,9 @@ class StreamingMatcher:
         if self._pool:
             self._pool.shutdown(wait=False)
 
+        ap = get_account_paths()
         if self.incremental:
-            UNMATCHED_DIR.mkdir(parents=True, exist_ok=True)
+            ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
             account_items: dict[str, dict[str, Any]] = {
                 k: json.loads(json.dumps(v, ensure_ascii=False))
                 for k, v in self._existing_wardrobe_items.items()
@@ -1740,9 +1746,9 @@ class StreamingMatcher:
             prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
             prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
         else:
-            if UNMATCHED_DIR.exists():
-                shutil.rmtree(UNMATCHED_DIR, ignore_errors=True)
-            UNMATCHED_DIR.mkdir(parents=True, exist_ok=True)
+            if ap.unmatched_dir.exists():
+                shutil.rmtree(ap.unmatched_dir, ignore_errors=True)
+            ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
             account_items = {}
             matched_icon_ids = set()
             prev_base_cnt = 0
@@ -1812,9 +1818,9 @@ class StreamingMatcher:
 
         unmatched_records: list[dict[str, Any]] = []
         unmatched_vecs: list[np.ndarray] = []
-        if self.incremental and UNMATCHED_JSON.is_file():
+        if self.incremental and ap.unmatched_json.is_file():
             try:
-                old_um = json.loads(UNMATCHED_JSON.read_text(encoding="utf-8"))
+                old_um = json.loads(ap.unmatched_json.read_text(encoding="utf-8"))
                 for it in old_um.get("items", []):
                     if isinstance(it, dict):
                         unmatched_records.append(it)
@@ -1833,7 +1839,7 @@ class StreamingMatcher:
             uid = next_uid
             next_uid += 1
             fname = f"unmatched_{uid:04d}.png"
-            urec["crop"].save(UNMATCHED_DIR / fname, format="PNG", compress_level=1)
+            urec["crop"].save(ap.unmatched_dir / fname, format="PNG", compress_level=1)
             unmatched_records.append(
                 {
                     "id": f"UNMATCHED_{uid:04d}",
@@ -1850,7 +1856,7 @@ class StreamingMatcher:
 
         result_list = sorted(account_items.values(), key=lambda x: (int(x["category_id"]), x["id"]))
         # 若本次因误触瞬间中断导致 0 件匹配，且历史已有有效衣柜档案，则不覆盖清空旧档案
-        if not result_list and MY_WARDROBE_JSON.exists():
+        if not result_list and ap.my_wardrobe_json.exists():
             return None
         glowed_up_cnt = sum(1 for x in result_list if x["glowed_up"])
         base_plus_glow_cnt = len(result_list) + glowed_up_cnt
@@ -1872,8 +1878,9 @@ class StreamingMatcher:
             "elapsed_seconds": round(elapsed, 1),
             "wardrobe": result_list,
         }
-        MY_WARDROBE_JSON.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        UNMATCHED_JSON.write_text(
+        ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
+        ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        ap.unmatched_json.write_text(
             json.dumps(
                 {
                     "capture_session": self.session_dir.name,
@@ -1885,7 +1892,7 @@ class StreamingMatcher:
             ),
             encoding="utf-8",
         )
-        with MY_WARDROBE_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+        with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(
                 [

@@ -186,7 +186,9 @@
       closeTutorialViewer();
     }
 
-    if (nav === 'manage') {
+    if (nav === 'home') {
+      loadAccounts();
+    } else if (nav === 'manage') {
       loadStats();
     } else if (nav === 'wardrobe') {
       loadGallery(false);
@@ -319,15 +321,182 @@
     if (!s) return;
     const libTotal = s.clothes_total_lib || s.clothes_cnt || 0;
     const myTotal = s.my_variants || s.my_total_bg || 0;
-    $('stat-lib-clothes').textContent = `${libTotal} 件`;
-    $('stat-lib-meta').textContent = `原件 ${s.clothes_cnt} · 焕新 ${s.clothes_glow_lib || 0} · 进化 ${s.clothes_evo_lib || 0} · ${s.suits_cnt} 套装`;
-    $('stat-my-total').textContent = `${myTotal} 件`;
-    $('stat-my-meta').textContent = `原件 ${s.my_base} · 焕新 ${s.my_glow} · 进化 ${s.my_evo || 0} · 未匹配 ${s.my_unmatched}`;
-    $('stat-makeup-total').textContent = `${s.mk_my_total || 0} / ${s.mk_lib_total || 0}`;
-    $('stat-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套 · 未匹配 ${s.mk_unmatched || 0} 张`;
-    $('stat-grand-pill').textContent = `服装+妆容合计：${s.game_grand_total || myTotal} / ${s.game_lib_grand_total || libTotal} 件`;
-    $('stat-latest-pill').textContent = `最新录入：${s.latest_cap}（${s.captures_count} 份）`;
-    $('stat-mk-latest-pill').textContent = `最新录入：${s.mk_latest_cap || '暂无'}（${s.mk_captures_count || 0} 份）`;
+    if ($('stat-lib-clothes')) $('stat-lib-clothes').textContent = `${libTotal} 件`;
+    if ($('stat-lib-meta')) $('stat-lib-meta').textContent = `原件 ${s.clothes_cnt} · 焕新 ${s.clothes_glow_lib || 0} · 进化 ${s.clothes_evo_lib || 0} · ${s.suits_cnt} 套装`;
+    if ($('stat-lib-makeups')) $('stat-lib-makeups').textContent = `${s.mk_lib_total || 0} 件`;
+    if ($('stat-lib-makeup-meta')) $('stat-lib-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套`;
+    if ($('stat-my-total')) $('stat-my-total').textContent = `${myTotal} 件`;
+    if ($('stat-my-meta')) $('stat-my-meta').textContent = `原件 ${s.my_base} · 焕新 ${s.my_glow} · 进化 ${s.my_evo || 0} · 未匹配 ${s.my_unmatched}`;
+    if ($('stat-makeup-total')) $('stat-makeup-total').textContent = `${s.mk_my_total || 0} / ${s.mk_lib_total || 0}`;
+    if ($('stat-makeup-meta')) $('stat-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套 · 未匹配 ${s.mk_unmatched || 0} 张`;
+    if ($('stat-grand-pill')) $('stat-grand-pill').textContent = `服装+妆容合计：${s.game_grand_total || myTotal} / ${s.game_lib_grand_total || libTotal} 件`;
+    if ($('stat-latest-pill')) $('stat-latest-pill').textContent = `最新录入：${s.latest_cap}（${s.captures_count} 份）`;
+    if ($('stat-mk-latest-pill')) $('stat-mk-latest-pill').textContent = `最新录入：${s.mk_latest_cap || '暂无'}（${s.mk_captures_count || 0} 份）`;
+    loadAccounts();
+  }
+
+  // ==================== 首页：多本地账号管理 ====================
+  async function loadAccounts() {
+    const a = api();
+    const grid = $('accounts-grid');
+    if (!a || !grid || typeof a.get_accounts !== 'function') return;
+    try {
+      const payload = await a.get_accounts();
+      if (payload && payload.ok) {
+        renderAccounts(payload);
+      }
+    } catch (e) {
+      console.error('Load accounts failed:', e);
+    }
+  }
+
+  function renderAccounts(payload) {
+    const grid = $('accounts-grid');
+    if (!grid) return;
+    const accs = (payload && payload.accounts) || [];
+    const cardsHtml = accs.map((acc) => {
+      const activeCls = acc.active ? ' is-active' : '';
+      const delBtn = accs.length > 1 && acc.id !== 'acc_1'
+        ? `<button class="account-icon-btn is-danger" type="button" data-acc-del="${escapeHtml(acc.id)}" title="删除该账号">删除</button>`
+        : '';
+      return `
+        <div class="account-card${activeCls}" data-acc-id="${escapeHtml(acc.id)}" role="button" tabindex="0">
+          <div class="account-card-head">
+            <div class="account-card-title-wrap">
+              <span class="account-card-name">${escapeHtml(acc.name)}</span>
+              ${acc.active ? '<span class="account-active-badge">当前账号</span>' : ''}
+            </div>
+            <div class="account-card-actions">
+              <button class="account-icon-btn" type="button" data-acc-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="重命名">改名</button>
+              ${delBtn}
+            </div>
+          </div>
+          <div class="account-stats-row">
+            <div class="account-stat-item">
+              <span class="account-stat-label">服装全形态</span>
+              <span class="account-stat-val mono accent">${Number(acc.clothes_full || 0)}</span>
+            </div>
+            <div class="account-stat-item">
+              <span class="account-stat-label">妆容数</span>
+              <span class="account-stat-val mono">${Number(acc.makeup_count || 0)}</span>
+            </div>
+            <div class="account-stat-item">
+              <span class="account-stat-label">仓库数</span>
+              <span class="account-stat-val mono">${Number(acc.warehouse_count || 0)}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const addCardHtml = `
+      <div class="account-card is-add-card" id="btn-create-account-card" role="button" tabindex="0" title="新建本地账号">
+        <span class="account-add-plus">+</span>
+        <span class="account-add-hint">新建本地账号</span>
+      </div>
+    `;
+    grid.innerHTML = cardsHtml + addCardHtml;
+
+    grid.querySelectorAll('.account-card[data-acc-id]').forEach((card) => {
+      card.addEventListener('click', async (e) => {
+        if (e.target.closest('button')) return;
+        const aid = card.dataset.accId;
+        if (!aid) return;
+        const cur = accs.find((x) => x.id === aid);
+        if (cur && cur.active) return;
+        await switchToAccount(aid);
+      });
+    });
+
+    grid.querySelectorAll('[data-acc-ren]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const aid = btn.dataset.accRen;
+        const oldName = btn.dataset.accName || '';
+        const newName = window.prompt('请输入新的账号名称：', oldName);
+        if (newName === null) return;
+        const trimmed = newName.trim();
+        if (!trimmed) {
+          showToast('账号名称不能为空');
+          return;
+        }
+        const a = api();
+        if (!a || typeof a.rename_account !== 'function') return;
+        const res = await a.rename_account(aid, trimmed);
+        if (res && res.ok) {
+          renderAccounts(res);
+          showToast('已更新账号名称');
+        } else {
+          showToast((res && res.error) || '重命名失败');
+        }
+      });
+    });
+
+    grid.querySelectorAll('[data-acc-del]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const aid = btn.dataset.accDel;
+        const target = accs.find((x) => x.id === aid);
+        const ok = await window.__nikki_confirm(
+          '删除本地账号',
+          `确定要删除本地账号 <strong>${escapeHtml((target && target.name) || aid)}</strong> 吗？该账号下的衣柜、妆容、仓库与录入截图将被永久移除（不影响其他账号与全局设置）。`,
+          '确认删除'
+        );
+        if (!ok) return;
+        const a = api();
+        if (!a || typeof a.delete_account !== 'function') return;
+        const res = await a.delete_account(aid);
+        if (res && res.ok) {
+          renderAccounts(res);
+          await loadStats();
+          if (typeof loadGallery === 'function') loadGallery(true);
+          if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
+          if (typeof loadWarehouse === 'function') loadWarehouse();
+          showToast('已删除该本地账号');
+        } else {
+          showToast((res && res.error) || '删除失败');
+        }
+      });
+    });
+
+    const addCard = $('btn-create-account-card');
+    if (addCard) {
+      addCard.addEventListener('click', async () => {
+        const ok = await window.__nikki_confirm(
+          '新建本地账号',
+          '确定创建一个新的独立本地账号吗？新账号将拥有独立的衣柜、妆容、仓库和录入数据，外观、设置与引导提示与全局共享。',
+          '确认创建'
+        );
+        if (!ok) return;
+        const a = api();
+        if (!a || typeof a.create_account !== 'function') return;
+        const res = await a.create_account('');
+        if (res && res.ok) {
+          renderAccounts(res);
+          showToast('已创建新的本地账号');
+        } else {
+          showToast((res && res.error) || '创建失败');
+        }
+      });
+    }
+  }
+
+  async function switchToAccount(accountId) {
+    const a = api();
+    if (!a || typeof a.switch_account !== 'function') return;
+    const res = await a.switch_account(accountId);
+    if (res && res.ok) {
+      renderAccounts(res);
+      await loadStats();
+      if (typeof loadGallery === 'function') loadGallery(true);
+      if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
+      if (typeof loadWarehouse === 'function') loadWarehouse();
+      if ($('outfit-result-wrap')) $('outfit-result-wrap').classList.add('hidden');
+      const cur = (res.accounts || []).find((x) => x.id === accountId);
+      showToast(`已切换至「${(cur && cur.name) || accountId}」`);
+    } else {
+      showToast((res && res.error) || '切换账号失败');
+    }
   }
 
   function renderProgress(pct, text, busy) {
@@ -2058,6 +2227,7 @@
         confirmResolve = resolve;
       });
     }
+    window.__nikki_confirm = openConfirmModal;
     function closeConfirmModal(val) {
       $('confirm-overlay').classList.add('hidden');
       if (confirmResolve) {
@@ -3663,6 +3833,7 @@
         typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 5 }),
         initFilterOptions(),
         loadStats(),
+        loadAccounts(),
         loadServiceContent(),
       ]);
       applyAppearance(appearance);
