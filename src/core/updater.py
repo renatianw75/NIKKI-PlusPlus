@@ -19,27 +19,59 @@ import io
 import json
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.0"
 
 
-def _open_url_resilient(req: urllib.request.Request, timeout: float = 30.0) -> bytes:
-    """依次尝试系统代理与直连两种方式访问远程更新地址，提升国内网络稳定性。"""
+def _open_url_resilient(
+    req: urllib.request.Request,
+    timeout: float = 30.0,
+    progress_cb: Callable[[str, int, str], None] | None = None,
+) -> bytes:
+    """依次尝试系统代理与直连两种方式访问远程更新地址，支持流式下载进度回调。"""
     last_exc: Exception | None = None
     openers = (
         urllib.request.build_opener(),
         urllib.request.build_opener(urllib.request.ProxyHandler({})),
     )
+    chunk_size = 256 * 1024
     for opener in openers:
         try:
             with opener.open(req, timeout=timeout) as resp:
-                return resp.read()
+                total_raw = resp.headers.get("Content-Length") or "0"
+                try:
+                    total = max(0, int(total_raw))
+                except ValueError:
+                    total = 0
+                if progress_cb is None:
+                    return resp.read()
+                buf = bytearray()
+                got = 0
+                last_emit = 0.0
+                while True:
+                    chunk = resp.read(chunk_size)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    got += len(chunk)
+                    now = time.monotonic()
+                    if now - last_emit >= 0.2 or (total > 0 and got >= total):
+                        last_emit = now
+                        got_mb = got / (1024 * 1024)
+                        if total > 0:
+                            pct = min(99, int(got * 100 / total))
+                            total_mb = total / (1024 * 1024)
+                            progress_cb("downloading", pct, f"下载中 {pct}% ({got_mb:.1f}/{total_mb:.1f} MB)")
+                        else:
+                            progress_cb("downloading", 0, f"下载中 {got_mb:.1f} MB")
+                return bytes(buf)
         except Exception as exc:
             last_exc = exc
     assert last_exc is not None
@@ -206,13 +238,22 @@ def _is_safe_rel_path(member_name: str) -> Path | None:
     return Path(*parts)
 
 
-def apply_update(package_url: str, sha256: str = "", timeout: float = 30.0) -> dict[str, Any]:
+def apply_update(
+    package_url: str,
+    sha256: str = "",
+    timeout: float = 60.0,
+    progress_cb: Callable[[str, int, str], None] | None = None,
+) -> dict[str, Any]:
     url = str(package_url or "").strip()
     if not url:
         return {"ok": False, "error": "暂未配置远程更新仓库地址"}
     try:
+        if progress_cb:
+            progress_cb("connecting", 0, "连接更新源...")
         req = urllib.request.Request(url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
-        blob = _open_url_resilient(req, timeout=timeout)
+        blob = _open_url_resilient(req, timeout=timeout, progress_cb=progress_cb)
+        if progress_cb:
+            progress_cb("verifying", 100, "校验更新包...")
         expected = str(sha256 or "").strip().lower()
         if expected:
             actual = hashlib.sha256(blob).hexdigest().lower()
@@ -240,7 +281,9 @@ def apply_update(package_url: str, sha256: str = "", timeout: float = 30.0) -> d
                 ):
                     strip_prefix = only_top + "/"
 
-            for info in members:
+            total_members = max(1, len(members))
+            last_ext_emit = 0.0
+            for idx, info in enumerate(members, start=1):
                 raw_name = info.filename.replace("\\", "/").lstrip("/")
                 if strip_prefix and raw_name.startswith(strip_prefix):
                     raw_name = raw_name[len(strip_prefix) :]
@@ -269,6 +312,14 @@ def apply_update(package_url: str, sha256: str = "", timeout: float = 30.0) -> d
                     target.write_bytes(data_bytes)
                     replaced_locked += 1
                 updated_files += 1
+                if progress_cb:
+                    now = time.monotonic()
+                    if now - last_ext_emit >= 0.15 or idx == total_members:
+                        last_ext_emit = now
+                        pct = int(idx * 100 / total_members)
+                        progress_cb("extracting", pct, f"正在更新 {pct}%")
+        if progress_cb:
+            progress_cb("done", 100, "更新完成")
         msg = f"更新已完成（已更新 {updated_files} 个文件，已保留全部个人数据与设置）"
         if replaced_locked > 0:
             msg += "；主程序已更新，请重启 NIKKI++ 生效"

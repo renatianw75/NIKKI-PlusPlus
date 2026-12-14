@@ -1384,6 +1384,7 @@ class Nikki5App:
         cleanup_old_update_files()
         self.busy = False
         self.makeup_busy = False
+        self._updating = False
         self._stream_matcher: StreamingMatcher | None = None
         self._stream_matched_done = 0
         self._stream_submitted = 0
@@ -1641,25 +1642,42 @@ class Nikki5App:
         return dict(status)
 
     def perform_update(self) -> dict[str, Any]:
-        status = self.get_update_status(force_check=True)
-        if not status.get("enabled", True):
-            return {"ok": False, "error": "已关闭获取更新，请先在「服务」页开启"}
-        if not status.get("configured"):
-            return {"ok": False, "error": "暂未配置远程更新库地址，框架已就绪"}
-        if not status.get("has_update"):
-            return {"ok": False, "error": "当前已是最新版本"}
-        res = apply_update(str(status.get("package_url") or ""), str(status.get("sha256") or ""))
-        if res.get("ok"):
-            reload_image_pack()
-            self.store.reload(force=True)
-            self.makeup_store.reload(force=True)
-            self.outfit_analyzer.reload_static()
-            self.recommender.invalidate_cache()
-            self.makeup_recommender.invalidate_cache()
-            self._update_status = check_for_updates(enabled=True)
-            self._push_stats()
-            res["update_status"] = dict(self._update_status)
-        return res
+        if self._updating:
+            return {"ok": False, "error": "正在更新中，请稍候..."}
+        self._updating = True
+        try:
+            status = self.get_update_status(force_check=True)
+            if not status.get("enabled", True):
+                return {"ok": False, "error": "已关闭获取更新，请先在「服务」页开启"}
+            if not status.get("configured"):
+                return {"ok": False, "error": "暂未配置远程更新库地址，框架已就绪"}
+            if not status.get("has_update"):
+                return {"ok": False, "error": "当前已是最新版本"}
+
+            def _emit_progress(stage: str, pct: int, text: str) -> None:
+                payload = {"stage": stage, "percent": pct, "text": text}
+                self._eval_js(
+                    f"window.__nikki_update_progress && window.__nikki_update_progress({json.dumps(payload, ensure_ascii=False)});"
+                )
+
+            res = apply_update(
+                str(status.get("package_url") or ""),
+                str(status.get("sha256") or ""),
+                progress_cb=_emit_progress,
+            )
+            if res.get("ok"):
+                reload_image_pack()
+                self.store.reload(force=True)
+                self.makeup_store.reload(force=True)
+                self.outfit_analyzer.reload_static()
+                self.recommender.invalidate_cache()
+                self.makeup_recommender.invalidate_cache()
+                self._update_status = check_for_updates(enabled=True)
+                self._push_stats()
+                res["update_status"] = dict(self._update_status)
+            return res
+        finally:
+            self._updating = False
 
     def reset_app_settings(self) -> dict[str, Any]:
         self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]
@@ -2826,8 +2844,47 @@ class Nikki5App:
 
         threading.Thread(target=job, daemon=True).start()
 
+    @staticmethod
+    def _check_webview2_runtime() -> bool:
+        """检测系统是否已安装 Microsoft Edge WebView2 运行时（主要针对精简版/老版 Win10）。"""
+        if sys.platform != "win32":
+            return True
+        import winreg
+
+        guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        targets = (
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"),
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+            (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{guid}"),
+        )
+        for root, subkey in targets:
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, "pv")
+                    if str(val or "").strip() not in ("", "0.0.0.0"):
+                        return True
+            except OSError:
+                continue
+        return False
+
     def run(self) -> None:
         smoke = "--smoke-test" in sys.argv
+        if not self._check_webview2_runtime():
+            msg = (
+                "检测到当前电脑缺少 Microsoft Edge WebView2 运行环境，暂时无法显示主界面。\n\n"
+                "【小白 3 步安装指南】\n"
+                "1. 点击下方「确定」，自动打开微软官方下载页；\n"
+                "2. 找到「常青引导程序 (Evergreen Bootstrapper)」点击下载（约 2 MB）；\n"
+                "3. 双击运行安装完成后，重新打开 NIKKI++.exe 即可正常使用！"
+            )
+            ret = ctypes.windll.user32.MessageBoxW(0, msg, "NIKKI++ · 缺少运行环境", 0x00000041)
+            if ret == 1:
+                import webbrowser
+
+                webbrowser.open("https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/#download-section")
+            self.overlay.shutdown()
+            self.server.stop()
+            return
         self.window = webview.create_window(
             title="NIKKI++",
             url=f"{self.server.base_url}/",

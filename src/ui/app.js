@@ -3081,23 +3081,60 @@
     }
 
     // 版本号 / 更新状态点击
+    window.__nikki_update_progress = (p) => {
+      const btn = $('btn-update-status');
+      if (!btn || !p) return;
+      btn.classList.remove('is-latest', 'is-available');
+      btn.classList.add('is-checking');
+      btn.textContent = p.text || '正在更新...';
+    };
+
     if ($('btn-update-status')) {
       $('btn-update-status').addEventListener('click', async () => {
         const a = api();
         if (!a) return;
+        const btn = $('btn-update-status');
+        if (btn.disabled) return;
         const cur = state.updateStatus;
         if (cur && cur.has_update && typeof a.perform_update === 'function') {
-          const res = await a.perform_update();
-          if (res && res.ok) {
-            showToast(res.message || '更新已完成');
-            if (res.update_status) renderUpdateStatus(res.update_status);
-            loadStats();
-          } else {
-            showToast((res && res.error) || '更新失败');
+          btn.disabled = true;
+          btn.classList.remove('is-latest', 'is-available');
+          btn.classList.add('is-checking');
+          btn.textContent = '准备更新...';
+          showToast('正在连接并下载更新包，请稍候...');
+          try {
+            const res = await a.perform_update();
+            if (res && res.ok) {
+              showToast(res.message || '更新已完成');
+              if (res.update_status) {
+                renderUpdateStatus(res.update_status);
+              } else {
+                btn.classList.remove('is-checking', 'is-available');
+                btn.classList.add('is-latest');
+                btn.textContent = '已是最新';
+              }
+              loadStats();
+            } else {
+              showToast((res && res.error) || '更新失败，请检查网络或重试');
+              renderUpdateStatus(cur);
+            }
+          } catch (err) {
+            showToast(`更新异常：${err}`);
+            renderUpdateStatus(cur);
+          } finally {
+            btn.disabled = false;
           }
           return;
         }
-        await loadUpdateStatus(true, true);
+        btn.disabled = true;
+        btn.classList.remove('is-latest', 'is-available');
+        btn.classList.add('is-checking');
+        btn.textContent = '检查中...';
+        try {
+          await loadUpdateStatus(true, true);
+        } finally {
+          btn.disabled = false;
+        }
       });
     }
 

@@ -1,7 +1,7 @@
 {
-  "app_version": "1.0.1",
+  "app_version": "1.0.0",
   "data_version": "3.0.1",
-  "notes": "NIKKI++ v1.0.1：离线图片打包为单文件 data/images.pak（压缩包文件数由 16,321 降至约 1,080，解压大幅提速）；新增「点击手动查看更新」按钮；更新请求支持代理/直连自动回退。",
-  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.1/NIKKI%2B%2B_v1.0.1_Windows.zip",
-  "sha256": "8464eb4b94538d71bd1350834ab32d4862f5fa75a7aaf585299fa5a7d083b8ba"
+  "notes": "NIKKI++ v1.0.0 初始发布（内置无限暖暖 3.0.1 服装与妆容完整总库及 data/images.pak 单文件图包，解压即用，纯本地离线运行）。",
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.0/NIKKI%2B%2B_v1.0.0_Windows.zip",
+  "sha256": "eb8f2e76fcb1cc32b2c14b84484d0b127f38c482f3f3c8f031a4235a7dde54d7"
 }
