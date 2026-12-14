@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.0"
 
 
 def _open_url_resilient(
@@ -175,6 +175,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
         "latest_version": APP_VERSION,
         "latest_data_version": local_data_ver,
         "package_url": "",
+        "fallback_urls": [],
         "sha256": "",
         "notes": "",
         "message": "",
@@ -201,6 +202,19 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
         latest_app = str(remote.get("app_version") or APP_VERSION).strip()
         latest_data = str(remote.get("data_version") or local_data_ver).strip()
         pkg_url = str(remote.get("package_url") or "").strip()
+        raw_fallbacks = remote.get("fallback_urls")
+        fallback_urls: list[Any] = []
+        if isinstance(raw_fallbacks, list):
+            for entry in raw_fallbacks:
+                if isinstance(entry, str) and entry.strip():
+                    fallback_urls.append(entry.strip())
+                elif isinstance(entry, dict) and str(entry.get("url") or "").strip():
+                    fallback_urls.append(
+                        {
+                            "url": str(entry.get("url") or "").strip(),
+                            "sha256": str(entry.get("sha256") or "").strip().lower(),
+                        }
+                    )
         sha = str(remote.get("sha256") or "").strip().lower()
         notes = str(remote.get("notes") or "").strip()
 
@@ -212,10 +226,11 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
             {
                 "has_update": has_update,
                 "status": "update_available" if has_update else "up_to_date",
-                "label": "需要更新" if has_update else "已是最新",
+                "label": "需要更新（点击）" if has_update else "已是最新",
                 "latest_version": latest_app,
                 "latest_data_version": latest_data,
                 "package_url": pkg_url,
+                "fallback_urls": fallback_urls,
                 "sha256": sha,
                 "notes": notes,
                 "message": "发现新版本，点击即可更新" if has_update else "当前已是最新版本",
@@ -244,24 +259,58 @@ def _is_safe_rel_path(member_name: str) -> Path | None:
 def apply_update(
     package_url: str,
     sha256: str = "",
-    timeout: float = 60.0,
+    timeout: float = 30.0,
     progress_cb: Callable[[str, int, str], None] | None = None,
+    fallback_urls: list[Any] | None = None,
 ) -> dict[str, Any]:
     url = str(package_url or "").strip()
-    if not url:
+    expected_primary_sha = str(sha256 or "").strip().lower()
+
+    candidates: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
+    if url:
+        candidates.append((url, expected_primary_sha))
+        seen_urls.add(url)
+    for entry in fallback_urls or []:
+        if isinstance(entry, str):
+            fb_url = entry.strip()
+            fb_sha = expected_primary_sha
+        elif isinstance(entry, dict):
+            fb_url = str(entry.get("url") or "").strip()
+            fb_sha = str(entry.get("sha256") or "").strip().lower()
+        else:
+            continue
+        if fb_url and fb_url not in seen_urls:
+            candidates.append((fb_url, fb_sha))
+            seen_urls.add(fb_url)
+
+    if not candidates:
         return {"ok": False, "error": "暂未配置远程更新仓库地址"}
     try:
-        if progress_cb:
-            progress_cb("connecting", 0, "连接更新源...")
-        req = urllib.request.Request(url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
-        blob = _open_url_resilient(req, timeout=timeout, progress_cb=progress_cb)
-        if progress_cb:
-            progress_cb("verifying", 100, "校验更新包...")
-        expected = str(sha256 or "").strip().lower()
-        if expected:
-            actual = hashlib.sha256(blob).hexdigest().lower()
-            if actual != expected:
-                return {"ok": False, "error": "更新包校验失败（SHA256 不匹配）"}
+        blob: bytes | None = None
+        last_err: Exception | None = None
+        for idx, (cand_url, cand_sha) in enumerate(candidates):
+            try:
+                if progress_cb:
+                    if idx == 0:
+                        progress_cb("connecting", 0, "连接更新源...")
+                    else:
+                        progress_cb("connecting", 0, "主线路不可用，切换备用线路...")
+                req = urllib.request.Request(cand_url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
+                data = _open_url_resilient(req, timeout=timeout, progress_cb=progress_cb)
+                if progress_cb:
+                    progress_cb("verifying", 100, "校验更新包...")
+                if cand_sha:
+                    actual = hashlib.sha256(data).hexdigest().lower()
+                    if actual != cand_sha:
+                        raise ValueError("更新包校验失败（SHA256 不匹配）")
+                blob = data
+                break
+            except Exception as exc:
+                last_err = exc
+                continue
+        if blob is None:
+            return {"ok": False, "error": f"更新失败（所有线路均不可用）：{last_err}"}
 
         updated_files = 0
         skipped_protected = 0

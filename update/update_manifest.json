@@ -1,7 +1,13 @@
 {
-  "app_version": "1.0.1",
+  "app_version": "1.0.0",
   "data_version": "3.0.1",
-  "notes": "NIKKI++ v1.0.1：新增「首页」多本地账号管理（独立衣柜/妆容/仓库/录入，外观与设置全局共享）；「录入匹配管理」重构为「数据管理」。本次采用轻量补丁包更新（仅更新程序与界面，保留全部总库图片与个人数据）。",
-  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.1/NIKKI%2B%2B_v1.0.1_patch.zip",
-  "sha256": "f6e00a0a11dc23d2f6fc7a18ee2c63b653485e8689ed40ae430f59de26626bef"
+  "notes": "NIKKI++ v1.0.0：全离线单文件图鉴、多本地账号「首页」与「数据管理」、全新/更新录入、搭配码与智能平替、R2 优先 + GitHub 备用双线路自动更新与更新后自动重启。",
+  "package_url": "https://dl.120655.xyz/winupdate.zip?v=1.0.0",
+  "fallback_urls": [
+    {
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.0/NIKKI%2B%2B_v1.0.0_Windows.zip",
+      "sha256": "72768cdc06f554dd950f011fe1590b32e74a82a69abe40c4da639d1df2a52d2a"
+    }
+  ],
+  "sha256": ""
 }

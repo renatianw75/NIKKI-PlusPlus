@@ -1406,6 +1406,9 @@ class _WebApi:
     def perform_update(self) -> dict[str, Any]:
         return self._app.perform_update()
 
+    def restart_app(self) -> dict[str, Any]:
+        return self._app.restart_app()
+
     def get_service_content(self) -> dict[str, Any]:
         return self._app.get_service_content()
 
@@ -1711,6 +1714,7 @@ class Nikki5App:
                 str(status.get("package_url") or ""),
                 str(status.get("sha256") or ""),
                 progress_cb=_emit_progress,
+                fallback_urls=status.get("fallback_urls") or [],
             )
             if res.get("ok"):
                 reload_image_pack()
@@ -1719,12 +1723,59 @@ class Nikki5App:
                 self.outfit_analyzer.reload_static()
                 self.recommender.invalidate_cache()
                 self.makeup_recommender.invalidate_cache()
-                self._update_status = check_for_updates(enabled=True)
+                new_ver = str(status.get("latest_version") or APP_VERSION)
+                new_data_ver = str(status.get("latest_data_version") or status.get("data_version") or "")
+                self._update_status = {
+                    **status,
+                    "has_update": False,
+                    "status": "up_to_date",
+                    "label": "重启中...",
+                    "app_version": new_ver,
+                    "data_version": new_data_ver,
+                    "message": "更新已完成，正在重启软件",
+                }
                 self._push_stats()
                 res["update_status"] = dict(self._update_status)
             return res
         finally:
             self._updating = False
+
+    def restart_app(self) -> dict[str, Any]:
+        """更新完成后延迟启动新进程并优雅退出当前窗口。"""
+        import subprocess
+
+        exe_path = Path(sys.executable).resolve()
+        if getattr(sys, "frozen", False):
+            cmd_args = [str(exe_path), *sys.argv[1:]]
+            work_dir = str(exe_path.parent)
+        else:
+            script_path = Path(__file__).resolve()
+            cmd_args = [str(exe_path), str(script_path), *sys.argv[1:]]
+            work_dir = str(script_path.parent)
+
+        try:
+            launch_cmd = subprocess.list2cmdline(cmd_args)
+            helper = f"ping -n 3 127.0.0.1 >nul & start \"\" /D \"{work_dir}\" {launch_cmd}"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen(
+                ["cmd", "/c", helper],
+                cwd=work_dir,
+                creationflags=flags,
+                close_fds=True,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"自动重启失败：{exc}"}
+
+        def _close_later() -> None:
+            time.sleep(0.35)
+            try:
+                if self.window:
+                    self.window.destroy()
+            except Exception:
+                pass
+
+        threading.Thread(target=_close_later, daemon=True).start()
+        return {"ok": True}
 
     def reset_app_settings(self) -> dict[str, Any]:
         self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]

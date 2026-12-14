@@ -3267,6 +3267,7 @@
         if (btn.disabled) return;
         const cur = state.updateStatus;
         if (cur && cur.has_update && typeof a.perform_update === 'function') {
+          let restarting = false;
           btn.disabled = true;
           btn.classList.remove('is-latest', 'is-available');
           btn.classList.add('is-checking');
@@ -3275,15 +3276,24 @@
           try {
             const res = await a.perform_update();
             if (res && res.ok) {
-              showToast(res.message || '更新已完成');
-              if (res.update_status) {
-                renderUpdateStatus(res.update_status);
+              restarting = true;
+              btn.classList.remove('is-checking', 'is-available');
+              btn.classList.add('is-latest');
+              btn.textContent = '更新完成，重启中...';
+              showToast('更新已完成，即将自动重启 NIKKI++...');
+              if (typeof a.restart_app === 'function') {
+                await new Promise((r) => setTimeout(r, 700));
+                const rres = await a.restart_app();
+                if (!rres || !rres.ok) {
+                  restarting = false;
+                  showToast((rres && rres.error) || '更新已完成，请手动重启 NIKKI++ 生效');
+                  btn.textContent = '请重启生效';
+                }
               } else {
-                btn.classList.remove('is-checking', 'is-available');
-                btn.classList.add('is-latest');
-                btn.textContent = '已是最新';
+                restarting = false;
+                showToast(res.message || '更新已完成，请手动重启 NIKKI++ 生效');
+                btn.textContent = '请重启生效';
               }
-              loadStats();
             } else {
               showToast((res && res.error) || '更新失败，请检查网络或重试');
               renderUpdateStatus(cur);
@@ -3292,7 +3302,9 @@
             showToast(`更新异常：${err}`);
             renderUpdateStatus(cur);
           } finally {
-            btn.disabled = false;
+            if (!restarting) {
+              btn.disabled = false;
+            }
           }
           return;
         }
@@ -3684,8 +3696,10 @@
       btnEl.classList.remove('is-latest', 'is-available', 'is-checking');
       if (info && info.has_update) {
         btnEl.classList.add('is-available');
-        btnEl.textContent = '需要更新';
-        btnEl.title = info.notes || '点击从更新源更新';
+        btnEl.textContent = '需要更新（点击）';
+        const verTip = `最新版本：v${info.latest_version || info.app_version || ''}`;
+        const dataTip = info.latest_data_version ? ` · 数据 ${info.latest_data_version}` : '';
+        btnEl.title = verTip + dataTip;
       } else {
         btnEl.classList.add('is-latest');
         btnEl.textContent = '已是最新';
@@ -3696,7 +3710,7 @@
       if (info.enabled === false) {
         descEl.textContent = '已关闭获取更新，启动时不会自动检查更新';
       } else if (info.has_update) {
-        descEl.textContent = `发现新版本 v${info.latest_version || info.app_version}，可前往「录入匹配管理」右上角点击更新`;
+        descEl.textContent = `发现新版本 v${info.latest_version || info.app_version}，可前往「首页」右上角点击「需要更新（点击）」升级`;
       } else if (info.configured === false) {
         descEl.textContent = '已开启获取更新（暂未配置远程更新仓库地址，架构已就绪）';
       } else {
@@ -3713,7 +3727,7 @@
       if (info) {
         renderUpdateStatus(info);
         if (notify) {
-          showToast(info.has_update ? '发现新版本，可点击「需要更新」升级' : (info.message || '当前已是最新版本'));
+          showToast(info.has_update ? '发现新版本，可点击「需要更新（点击）」升级' : (info.message || '当前已是最新版本'));
         }
       }
     } catch (e) {
