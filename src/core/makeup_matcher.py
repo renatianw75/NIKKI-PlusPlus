@@ -136,10 +136,10 @@ def _rerank_makeup_4cue(
     n2 = np.linalg.norm(v2, axis=1)
     ncc = np.where(n2 > 1e-5, (v2 @ q_rgb) / np.maximum(n2, 1e-5), 0.0)
 
-    # 2. 前景 RGB L1 相似度
+    # 2. 前景 RGB L1 相似度（与 alpha 合成后的 comp 对比，避免半透明妆容边缘失真）
     fg_w = cand_alpha[:, :, :, 0] * mf[None, :, :]
     w_sum = fg_w.sum(axis=(1, 2))
-    diff_rgb = np.abs(c48[None, :, :, :] - cand_rgb).mean(axis=3)
+    diff_rgb = np.abs(c48[None, :, :, :] - comp).mean(axis=3)
     fg_mae = np.where(w_sum > 3.0, (diff_rgb * fg_w).sum(axis=(1, 2)) / np.maximum(w_sum, 1e-5) / 255.0, 1.0)
     fg_sim = np.clip(1.0 - fg_mae * 2.25, 0.0, 1.0)
 

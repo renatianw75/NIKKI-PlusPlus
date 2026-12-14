@@ -66,6 +66,123 @@ _M_V6_NOINFO_F = _M_V6_NOINFO.astype(np.float32)
 # 水平渐变插值权重 (1, 1, SZ, 1)
 _X_LIN = np.linspace(0.0, 1.0, SZ, dtype=np.float32).reshape(1, 1, SZ, 1)
 
+# 64×64 抗竖向星光/细链高精精排掩码（与 _M_V6 同比例放大 2 倍）
+_SZ64 = 64
+_M64 = np.ones((_SZ64, _SZ64), dtype=bool)
+_M64[:12, :] = False
+_M64[-4:, :] = False
+_M64[:, :2] = False
+_M64[:, -2:] = False
+_M64[20:, 48:] = False
+_M64[30:, 46:] = False
+_M64[42:, :18] = False
+_M64_3 = np.repeat(_M64[:, :, None], 3, axis=2)
+_M64_F = _M64.astype(np.float32)
+
+_M64_NOINFO = _M64.copy()
+_M64_NOINFO[:24, :22] = False
+_M64_NOINFO_3 = np.repeat(_M64_NOINFO[:, :, None], 3, axis=2)
+_M64_NOINFO_F = _M64_NOINFO.astype(np.float32)
+
+_RGBA64_LOCK = threading.Lock()
+_RGBA64_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+_RGBA64_MAX = 512
+
+
+def _load_rgba_64(iid: str) -> tuple[np.ndarray, np.ndarray] | None:
+    with _RGBA64_LOCK:
+        cached = _RGBA64_CACHE.get(iid)
+        if cached is not None:
+            return cached
+    im = open_pil_image("clothes", f"{iid}.webp")
+    if im is None:
+        return None
+    try:
+        with im:
+            rgba = np.asarray(im.convert("RGBA").resize((_SZ64, _SZ64), Image.Resampling.BILINEAR), dtype=np.float32)
+        pair = (
+            np.ascontiguousarray(rgba[:, :, :3], dtype=np.float32),
+            np.ascontiguousarray(rgba[:, :, 3:4] / 255.0, dtype=np.float32),
+        )
+    except Exception:
+        return None
+    with _RGBA64_LOCK:
+        if len(_RGBA64_CACHE) >= _RGBA64_MAX:
+            _RGBA64_CACHE.clear()
+        _RGBA64_CACHE[iid] = pair
+    return pair
+
+
+def _estimate_col_bg_64(c64: np.ndarray) -> np.ndarray:
+    """逐列 35 分位底色估计并水平 5 点平滑，消除五星卡片竖向光柱/高光干扰。"""
+    band = c64[12:50, :, :]
+    col_bg = np.percentile(band, 35, axis=0)
+    pad = np.pad(col_bg, ((2, 2), (0, 0)), mode="edge")
+    sm = (pad[0:-4] + pad[1:-3] + pad[2:-2] + pad[3:-1] + pad[4:]) / 5.0
+    return sm.reshape(1, _SZ64, 3).astype(np.float32)
+
+
+def _score_single_64(
+    c64: np.ndarray,
+    bg_col: np.ndarray,
+    q_res: np.ndarray,
+    q_edge: np.ndarray,
+    iid: str,
+    m: np.ndarray,
+    m3: np.ndarray,
+    mf: np.ndarray,
+) -> tuple[float, float]:
+    pair = _load_rgba_64(iid)
+    if pair is None:
+        return -1.0, 0.0
+    rgb, alp = pair
+    comp = rgb * alp + bg_col * (1.0 - alp)
+    c_res = comp - bg_col
+
+    qv = q_res[m3]
+    qv = qv - qv.mean()
+    cv = c_res[m3]
+    cv = cv - cv.mean()
+    qn = float(np.linalg.norm(qv))
+    cn = float(np.linalg.norm(cv))
+    res_ncc = float((qv @ cv) / (qn * cn)) if (qn > 1e-5 and cn > 1e-5) else 0.0
+
+    fg_w = alp[:, :, 0] * mf
+    w_sum = float(fg_w.sum())
+    diff = np.abs(c64 - comp).mean(axis=2)
+    fg_mae = float((diff * fg_w).sum() / max(w_sum, 1e-5) / 255.0) if w_sum > 6.0 else 1.0
+    fg_sim = float(np.clip(1.0 - fg_mae * 2.4, 0.0, 1.0))
+
+    qe = q_edge[m]
+    qe = qe - qe.mean()
+    ce = _grad_mag(c_res.mean(axis=2))[m]
+    ce = ce - ce.mean()
+    qen = float(np.linalg.norm(qe))
+    cen = float(np.linalg.norm(ce))
+    edge_ncc = float((qe @ ce) / (qen * cen)) if (qen > 1e-5 and cen > 1e-5) else 0.0
+
+    return float(0.35 * res_ncc + 0.30 * fg_sim + 0.35 * edge_ncc), fg_sim
+
+
+def _score_candidates_64(
+    c64: np.ndarray,
+    bg_col: np.ndarray,
+    cand_iids: list[str],
+    has_info: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    m = _M64_NOINFO if has_info else _M64
+    m3 = _M64_NOINFO_3 if has_info else _M64_3
+    mf = _M64_NOINFO_F if has_info else _M64_F
+    q_res = c64 - bg_col
+    q_edge = _grad_mag(q_res.mean(axis=2))
+    scores = np.full(len(cand_iids), -1.0, dtype=np.float32)
+    fg_sims = np.zeros(len(cand_iids), dtype=np.float32)
+    for i, iid in enumerate(cand_iids):
+        sc, fs = _score_single_64(c64, bg_col, q_res, q_edge, iid, m, m3, mf)
+        scores[i] = sc
+        fg_sims[i] = fs
+    return scores, fg_sims
+
 CACHE_VERSION = 5
 
 
@@ -162,10 +279,10 @@ def rerank_multicue(
     n2 = np.linalg.norm(v2, axis=1)
     ncc = np.where(n2 > 1e-5, (v2 @ q_rgb) / np.maximum(n2, 1e-5), 0.0)
 
-    # 2. Alpha 前景 RGB 相似度
+    # 2. Alpha 前景 RGB 相似度（与 alpha 合成后的 comp 对比，避免半透明细链像素被生底色拉低）
     fg_w = cand_alpha_f32[:, :, :, 0] * mf[None, :, :]
     w_sum = fg_w.sum(axis=(1, 2))
-    diff = np.abs(c32[None, :, :, :] - cand_rgb_f32).mean(axis=3)
+    diff = np.abs(c32[None, :, :, :] - comp).mean(axis=3)
     fg_mae = np.where(w_sum > 2.5, (diff * fg_w).sum(axis=(1, 2)) / np.maximum(w_sum, 1e-5) / 255.0, 1.0)
     fg_sim = np.clip(1.0 - fg_mae * 2.1, 0.0, 1.0)
 
@@ -513,6 +630,7 @@ def match_single_card_presliced(
     ids: list[str],
     icon_index: dict[str, dict[str, Any]],
     top_k: int = 64,
+    crop_img: Image.Image | None = None,
 ) -> tuple[int, float, float, float, float]:
     """
     高速三阶段匹配 + 同家族形态精排。
@@ -574,8 +692,77 @@ def match_single_card_presliced(
     base_score = best_score
     fam_second = 0.0
 
+    # 64×64 抗光柱高精精排：专治极细项链/飘带/五星强光柱导致的 32×32 低分漏匹
+    hi_promoted = False
+    if crop_img is not None and best_score < 0.70 and len(top_local) > 0:
+        try:
+            c64 = np.asarray(
+                crop_img.convert("RGB").resize((_SZ64, _SZ64), Image.Resampling.BILINEAR),
+                dtype=np.float32,
+            )
+            bg_col = _estimate_col_bg_64(c64)
+            order_ref = np.argsort(refined)[::-1][: min(16, len(top_local))]
+            cand_locals = top_local[order_ref]
+            cand_gids = [
+                int(sub_global_ids[int(li)]) if sub_global_ids is not None else int(li)
+                for li in cand_locals
+            ]
+            cand_iids = [ids[g] for g in cand_gids]
+            hi_scores, hi_fgs = _score_candidates_64(c64, bg_col, cand_iids, has_info=has_info)
+
+            # 对 Top-4 做 ±1/±2px 微移对齐
+            top4_idx = np.argsort(hi_scores)[::-1][: min(4, len(cand_iids))]
+            top4_iids = [cand_iids[int(i)] for i in top4_idx]
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (0, 2)):
+                shifted = _shift_card(c64, dx, dy)
+                sh_sc, sh_fg = _score_candidates_64(shifted, bg_col, top4_iids, has_info=has_info)
+                for k_i, ci in enumerate(top4_idx):
+                    if sh_sc[k_i] > hi_scores[int(ci)]:
+                        hi_scores[int(ci)] = sh_sc[k_i]
+                        hi_fgs[int(ci)] = sh_fg[k_i]
+
+            hi_best_i = int(np.argmax(hi_scores))
+            hi_best_gid = cand_gids[hi_best_i]
+            hi_best_sc = float(hi_scores[hi_best_i])
+            hi_fg_sim = float(hi_fgs[hi_best_i])
+            hi_base_id = icon_index[ids[hi_best_gid]]["base_id"]
+            hi_other_best = 0.0
+            for g_c, sc_c in zip(cand_gids, hi_scores):
+                if icon_index[ids[g_c]]["base_id"] != hi_base_id:
+                    fv = float(sc_c)
+                    if fv > hi_other_best:
+                        hi_other_best = fv
+
+            if hi_best_sc >= 0.48 and (hi_best_sc - hi_other_best) >= 0.16 and hi_fg_sim >= 0.68:
+                hi_promoted = True
+                fam_gids = family_map.get(hi_base_id)
+                if fam_gids and len(fam_gids) > 1:
+                    fam_iids = [ids[g] for g in fam_gids]
+                    fam_sc64, _ = _score_candidates_64(c64, bg_col, fam_iids, has_info=has_info)
+                    if float(fam_sc64.max()) < 0.75:
+                        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            sh_f, _ = _score_candidates_64(_shift_card(c64, dx, dy), bg_col, fam_iids, has_info=has_info)
+                            fam_sc64 = np.maximum(fam_sc64, sh_f)
+                    f_ord = np.argsort(fam_sc64)[::-1]
+                    hi_best_gid = int(fam_gids[int(f_ord[0])])
+                    hi_best_sc = float(fam_sc64[int(f_ord[0])])
+                    hi_fam_sec = float(fam_sc64[int(f_ord[1])]) if len(f_ord) > 1 else 0.0
+                    hi_base_sc = hi_best_sc
+                    for idx_f, fgid in enumerate(fam_gids):
+                        if ids[fgid] == hi_base_id:
+                            hi_base_sc = float(fam_sc64[idx_f])
+                            break
+                    fam_second = hi_fam_sec
+                    base_score = hi_base_sc
+                best_global = hi_best_gid
+                best_base_id = hi_base_id
+                best_score = max(best_score, min(0.92, hi_best_sc + min(0.24, (hi_best_sc - hi_other_best) * 0.65)))
+                other_best = min(other_best, hi_other_best)
+        except Exception:
+            pass
+
     # 同家族全部形态精排（原色 + 焕新 + 进化 1~3），精准区分原色与焕新/进化
-    if best_score >= 0.54:
+    if not hi_promoted and best_score >= 0.54:
         fam_gids = family_map.get(best_base_id)
         if fam_gids and len(fam_gids) > 1:
             fam_arr = np.array(fam_gids, dtype=np.int64)
@@ -950,7 +1137,7 @@ def run_match(
 
                 best_global, best_score, base_sc, fam_sec, other_best = match_single_card_presliced(
                     c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
-                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                 )
 
                 # 高优势细小饰品救回（如极细项链/耳饰：在正确分区内且遥遥领先第二名非同族候选项）
@@ -959,7 +1146,7 @@ def run_match(
                 if best_score < threshold and not in_cat_rescue and s_gids is not None:
                     fb_global, fb_score, fb_base, fb_sec, fb_other = match_single_card_presliced(
                         c32, qv, fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids,
-                        all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                        all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                     )
                     if fb_score > best_score:
                         best_global, best_score, base_sc, fam_sec, other_best = (
@@ -1429,14 +1616,14 @@ class StreamingMatcher:
 
                 best_global, best_score, base_sc, fam_sec, other_best = match_single_card_presliced(
                     c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
-                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                 )
                 in_cat_rescue = (best_score >= 0.56 and (best_score - other_best) >= 0.065)
 
                 if best_score < self.threshold and not in_cat_rescue and s_gids is not None:
                     fb_global, fb_score, fb_base, fb_sec, fb_other = match_single_card_presliced(
                         c32, qv, fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids,
-                        all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                        all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                     )
                     if fb_score > best_score:
                         best_global, best_score, base_sc, fam_sec, other_best = (
@@ -1626,13 +1813,13 @@ class StreamingMatcher:
 
             best_global, best_score, base_sc, fam_sec, other_best = match_single_card_presliced(
                 c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
-                all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
             )
             in_cat_rescue = (best_score >= 0.56 and (best_score - other_best) >= 0.065)
             if best_score < self.threshold and not in_cat_rescue and s_gids is not None:
                 fb_global, fb_score, fb_base, fb_sec, fb_other = match_single_card_presliced(
                     c32, qv, fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids,
-                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64,
+                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                 )
                 if fb_score > best_score:
                     best_global, best_score, base_sc, fam_sec, other_best = (

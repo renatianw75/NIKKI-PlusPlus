@@ -751,6 +751,21 @@
     }).join('');
   }
 
+  function renderDetailSourcesSection(sources) {
+    const list = Array.isArray(sources) ? sources.map((s) => String(s || '').trim()).filter(Boolean) : [];
+    const body = list.length
+      ? `<div class="source-pill-list">${list.map((s) => `<span class="source-pill">${escapeHtml(s)}</span>`).join('')}</div>`
+      : `<div class="source-empty">获取信息敬请期待</div>`;
+    return `
+      <div class="detail-section">
+        <div class="detail-sec-head">
+          <h3 class="detail-sec-title">获取信息</h3>
+        </div>
+        ${body}
+      </div>
+    `;
+  }
+
   async function openMakeupDetail(mid) {
     const a = api();
     if (!a) return;
@@ -797,6 +812,7 @@
           <div class="variant-strip">${setHtml}</div>
         </div>
       ` : ''}
+      ${renderDetailSourcesSection(d.sources)}
     `;
     $('detail-body').querySelectorAll('[data-jump-makeup]').forEach((el) => {
       el.addEventListener('click', () => openMakeupDetail(el.dataset.jumpMakeup));
@@ -963,6 +979,7 @@
           </div>
         </div>
       ` : ''}
+      ${renderDetailSourcesSection(d.sources)}
     `;
 
     // 绑定形态切换点击

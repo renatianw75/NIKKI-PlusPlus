@@ -190,13 +190,13 @@ def focus_window_at(x: int, y: int) -> None:
         pass
 
 
-CONFIG_VERSION = 5
+CONFIG_VERSION = 6
 
 DEFAULT_CONFIG = {
     "config_version": CONFIG_VERSION,
     "scroll_area": [1650, 110, 2550, 1580],
     "grid": {"cols": 3, "rows": 5},
-    "scroll_steps": 9,
+    "scroll_steps": 6,
     "scroll_delta_per_step": -120,
     "scroll_step_interval": 0.005,
     "scroll_delay": 0.14,
@@ -1683,8 +1683,9 @@ class CaptureController:
     @staticmethod
     def _compute_grid_scroll_plan(bbox: tuple[int, int, int, int], base_steps: int) -> tuple[int, float, float]:
         """
-        根据框选区域宽高动态规划卡片区单次滚动距离（仅作用于右侧大区，不影响左侧分类栏）：
-        - 估计可视行数与行高，目标每次前进 (可视行数 - 1.15) 行（保留约 1 行重叠防漏且不重复 3 次以上）。
+        保守的卡片区单次滚动规划（避免框选大小误判导致滑过头漏件）：
+        - 目标每次前进约半屏（~0.52 * 可视行数，保留约 48% 重叠防漏）；
+        - 初始步数保守封顶在 2~8 之间。
         """
         w_box = max(240, bbox[2] - bbox[0])
         h_box = max(320, bbox[3] - bbox[1])
@@ -1692,10 +1693,52 @@ class CaptureController:
         row_pitch_est = max(40.0, cw_est * 1.15)
         grid_h = h_box * 0.79
         visible_rows = max(2.2, grid_h / row_pitch_est)
-        target_advance_rows = max(1.3, visible_rows - 1.15)
-        target_advance_px = min(grid_h * 0.86, target_advance_rows * row_pitch_est)
-        initial_steps = max(4, min(28, int(round(base_steps * (target_advance_rows / 3.85)))))
+        target_advance_rows = max(1.0, visible_rows * 0.52)
+        target_advance_px = min(grid_h * 0.58, target_advance_rows * row_pitch_est)
+        initial_steps = max(2, min(8, int(round(min(base_steps, 7) * (target_advance_rows / 3.2)))))
         return initial_steps, float(target_advance_px), float(grid_h)
+
+    @staticmethod
+    def _extract_page_card_vecs(img: Image.Image) -> list[np.ndarray]:
+        """提取当前页每张卡片的 24×24 零均值单位向量，用于检测同一件是否被连续录入 ≥3 次。"""
+        try:
+            from .matcher import slice_cards_from_page
+
+            cards = slice_cards_from_page(img)
+            vecs: list[np.ndarray] = []
+            for card in cards:
+                arr = np.asarray(card.convert("RGB").resize((24, 24), Image.Resampling.BILINEAR), dtype=np.float32)
+                v = arr.reshape(-1)
+                v = v - float(v.mean())
+                n = float(np.linalg.norm(v))
+                if n > 1e-4:
+                    vecs.append((v / n).astype(np.float32))
+            return vecs
+        except Exception:
+            return []
+
+    @staticmethod
+    def _update_card_streaks(
+        prev_vecs: list[np.ndarray],
+        prev_streaks: list[int],
+        cur_vecs: list[np.ndarray],
+        sim_thr: float = 0.965,
+    ) -> list[int]:
+        """逐卡匹配上一页卡片向量，更新每张卡片的连续出现次数。"""
+        if not cur_vecs:
+            return []
+        if not prev_vecs:
+            return [1] * len(cur_vecs)
+        pmat = np.vstack(prev_vecs)
+        new_streaks: list[int] = []
+        for v in cur_vecs:
+            sims = pmat @ v
+            best_j = int(np.argmax(sims))
+            if float(sims[best_j]) >= sim_thr:
+                new_streaks.append(prev_streaks[best_j] + 1)
+            else:
+                new_streaks.append(1)
+        return new_streaks
 
     def is_running(self) -> bool:
         return bool(self.thread and self.thread.is_alive())
@@ -1861,7 +1904,12 @@ class CaptureController:
         grid_rel = (int(w_box * 0.22), int(h_box * 0.08), int(w_box * 0.94), int(h_box * 0.87))
         cat_key = canonical_cat or cname
         initial_steps, target_advance_px, grid_h = self._compute_grid_scroll_plan(bbox, scroll_steps)
-        cur_steps = self._session_scroll_steps if self._session_scroll_steps is not None else initial_steps
+        max_safe_steps = max(initial_steps + 4, min(16, int(round(initial_steps * 2.2))))
+        raw_steps = self._session_scroll_steps if self._session_scroll_steps is not None else initial_steps
+        cur_steps = max(2, min(max_safe_steps, int(raw_steps)))
+        prev_card_vecs: list[np.ndarray] = []
+        prev_card_streaks: list[int] = []
+        speedup_cooldown = 0
 
         def _record_and_check(frame_img: Image.Image) -> bool:
             nonlocal page
@@ -1901,30 +1949,49 @@ class CaptureController:
                 else:
                     unchanged = 0
                     is_new_page = True
-                    # 会话首次有效滚动后实测实际像素位移，自动校准整个会话的步数
-                    if self._session_scroll_steps is None:
-                        dy_px = self._measure_vertical_scroll_px(prev_grid, cur_grid)
-                        if dy_px is not None and dy_px >= grid_h * 0.12:
-                            px_per_step = dy_px / max(1, cur_steps)
-                            cal_steps = max(3, min(42, int(round(target_advance_px / max(1.0, px_per_step)))))
-                            self._session_scroll_steps = cal_steps
-                            # 若首次探测步数在大屏/高DPI下滚过头（> 0.90 屏），回滚半程补截中间页防止漏录
-                            if dy_px > grid_h * 0.90:
-                                back_steps = max(2, cur_steps // 2)
-                                self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=abs(scroll_delta), interval=step_interval)
-                                mid_img = self._grab_crisp_page(bbox, grid_rel, min_wait=scroll_delay, max_wait=0.62)
-                                if not self.stop_event.is_set():
-                                    if _record_and_check(mid_img):
-                                        break
-                                self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=scroll_delta, interval=step_interval)
-                                self._sleep_interruptible(scroll_delay)
-                            cur_steps = cal_steps
+                    dy_px = self._measure_vertical_scroll_px(prev_grid, cur_grid)
+                    # 首次有效滚动后保守校准会话步数
+                    if self._session_scroll_steps is None and dy_px is not None and dy_px >= grid_h * 0.12:
+                        px_per_step = dy_px / max(1, cur_steps)
+                        cal_steps = max(2, min(max_safe_steps, int(round(target_advance_px / max(1.0, px_per_step)))))
+                        self._session_scroll_steps = cal_steps
+                        cur_steps = cal_steps
+                    # 每次滚动后持续做过冲保护（防止任何一次滚过头漏件）
+                    overshot = (dy_px is not None and dy_px > grid_h * 0.78) or (
+                        dy_px is None and frame_diff(prev_grid, cur_grid) >= diff_thr * 2.5 and cur_steps >= 3
+                    )
+                    if overshot:
+                        back_steps = max(1, cur_steps // 2)
+                        self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=abs(scroll_delta), interval=step_interval)
+                        mid_img = self._grab_crisp_page(bbox, grid_rel, min_wait=scroll_delay, max_wait=0.62)
+                        if not self.stop_event.is_set():
+                            if _record_and_check(mid_img):
+                                break
+                        self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=scroll_delta, interval=step_interval)
+                        self._sleep_interruptible(scroll_delay)
+                        cur_steps = max(2, int(round(cur_steps * 0.68)))
+                        self._session_scroll_steps = cur_steps
+                        speedup_cooldown = 4
+                        prev_card_vecs = []
+                        prev_card_streaks = []
             else:
                 is_new_page = True
 
             if is_new_page:
                 if _record_and_check(img):
                     break
+                cur_card_vecs = self._extract_page_card_vecs(img)
+                cur_streaks = self._update_card_streaks(prev_card_vecs, prev_card_streaks, cur_card_vecs)
+                if speedup_cooldown > 0:
+                    speedup_cooldown -= 1
+                if max(cur_streaks, default=0) >= 3 and speedup_cooldown == 0 and cur_steps < max_safe_steps:
+                    cur_steps = min(max_safe_steps, cur_steps + max(1, int(round(cur_steps * 0.25))))
+                    self._session_scroll_steps = cur_steps
+                    speedup_cooldown = 2
+                    cur_streaks = [1] * len(cur_streaks)
+                    self.status_cb(f"[{cname}] 同件连录 ≥3 次，本次临时小幅提速（步数 {cur_steps}）")
+                prev_card_vecs = cur_card_vecs
+                prev_card_streaks = cur_streaks
 
             prev_grid = cur_grid
             self.status_cb(f"录入中 [{cname}] 第 {page} 屏")

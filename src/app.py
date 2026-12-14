@@ -560,6 +560,7 @@ class _WardrobeStore:
             "variants": variants,
             "unlocked_palettes": unlocked_palettes,
             "locked_palettes": locked_palettes,
+            "sources": [str(s).strip() for s in (info.get("sources_zh") or []) if str(s).strip()],
         }
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
@@ -813,6 +814,7 @@ class _MakeupStore:
             "badges": badges,
             "img_url": f"/images/makeups/{m['id']}.webp",
             "set_pieces": set_pieces,
+            "sources": [str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()],
         }
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
