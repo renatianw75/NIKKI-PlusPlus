@@ -14,6 +14,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from .image_pack import list_image_stems, open_pil_image
 from .paths import (
     CACHE_PATH,
     CAPTURES_DIR,
@@ -189,9 +190,9 @@ def build_or_load_cache(
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """加载或增量同步总库 32×32 多特征缓存（总库新增图标时自动增量编码，不到 1 秒完成）。"""
-    webp_map = {p.stem: p for p in IMAGES_CLOTHES_DIR.glob("*.webp") if p.stem in icon_index}
+    webp_map = {s for s in list_image_stems("clothes") if s in icon_index}
     if not webp_map:
-        raise RuntimeError(f"总库图片目录为空：{IMAGES_CLOTHES_DIR}")
+        raise RuntimeError(f"总库图片为空：{IMAGES_CLOTHES_DIR}")
 
     if CACHE_PATH.exists() and not rebuild:
         try:
@@ -231,7 +232,10 @@ def build_or_load_cache(
                     n_ids, n_d, n_g, n_e, n_r = [], [], [], [], []
                     for iid in added_iids:
                         try:
-                            with Image.open(webp_map[iid]) as im:
+                            im = open_pil_image("clothes", f"{iid}.webp")
+                            if im is None:
+                                continue
+                            with im:
                                 rgba_u8 = np.asarray(
                                     im.convert("RGBA").resize((SZ, SZ), Image.Resampling.BILINEAR),
                                     dtype=np.uint8,
@@ -273,14 +277,16 @@ def build_or_load_cache(
     f_edge_list: list[np.ndarray] = []
     rgba_list: list[np.ndarray] = []
 
-    webp_files = [webp_map[k] for k in sorted(webp_map.keys())]
+    webp_files = sorted(webp_map)
     log_cb(f"正在为 {len(webp_files)} 张总库图标构建 32×32 多特征缓存 v{CACHE_VERSION}（首次约 15~25 秒）...")
     if progress_cb:
         progress_cb(2.0, f"首次构建总库图像缓存 (0/{len(webp_files)})...")
-    for idx, p in enumerate(webp_files, start=1):
-        iid = p.stem
+    for idx, iid in enumerate(webp_files, start=1):
         try:
-            with Image.open(p) as im:
+            im = open_pil_image("clothes", f"{iid}.webp")
+            if im is None:
+                continue
+            with im:
                 rgba_u8 = np.asarray(
                     im.convert("RGBA").resize((SZ, SZ), Image.Resampling.BILINEAR),
                     dtype=np.uint8,

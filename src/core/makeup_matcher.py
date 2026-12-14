@@ -32,6 +32,7 @@ from .matcher import (
     detect_3_columns_from_image,
     slice_cards_from_page,
 )
+from .image_pack import list_image_stems, open_pil_image
 from .paths import (
     CAPTURES_MAKEUP_DIR,
     IMAGES_MAKEUPS_DIR,
@@ -169,16 +170,16 @@ def build_or_load_makeup_cache(
     rebuild: bool = False,
 ) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     by_id = {str(x["id"]): x for x in catalog}
-    webp_map = {p.stem: p for p in IMAGES_MAKEUPS_DIR.glob("*.webp") if p.stem in by_id}
+    webp_map = {s for s in list_image_stems("makeups") if s in by_id}
     if not webp_map:
-        raise RuntimeError(f"妆容图标目录为空：{IMAGES_MAKEUPS_DIR}，请先同步妆容总库。")
+        raise RuntimeError(f"妆容图标为空：{IMAGES_MAKEUPS_DIR}，请先同步妆容总库。")
 
     if MAKEUP_CACHE_PATH.exists() and not rebuild:
         try:
             d = np.load(MAKEUP_CACHE_PATH, allow_pickle=False)
             if int(d["version"]) == MAKEUP_CACHE_VERSION and len(d["ids"]) > 0:
                 ids = d["ids"].tolist()
-                if set(ids) == set(webp_map.keys()) and len(ids) == len(webp_map):
+                if set(ids) == webp_map and len(ids) == len(webp_map):
                     return (
                         ids,
                         d["feats_dark"].astype(np.float32),
@@ -191,9 +192,12 @@ def build_or_load_makeup_cache(
 
     ids: list[str] = []
     f_dark_l, f_gold_l, f_edge_l, rgba_l = [], [], [], []
-    for iid in sorted(webp_map.keys()):
+    for iid in sorted(webp_map):
         try:
-            with Image.open(webp_map[iid]) as im:
+            im = open_pil_image("makeups", f"{iid}.webp")
+            if im is None:
+                continue
+            with im:
                 rgba_u8 = np.asarray(im.convert("RGBA").resize((MSZ, MSZ), Image.Resampling.BILINEAR), dtype=np.uint8)
             rgba_f = rgba_u8.astype(np.float32)
             ids.append(iid)

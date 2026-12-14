@@ -45,6 +45,7 @@ UNMATCHED_JSON = DATA_DIR / "unmatched.json"
 # 独立妆容库路径（严格与服装数据分离）
 IMAGES_MAKEUPS_DIR = DATA_DIR / "images" / "makeups"
 IMAGES_MAKEUP_DETAILS_DIR = DATA_DIR / "images" / "makeup_details"
+IMAGES_PAK_PATH = DATA_DIR / "images.pak"
 MAKEUP_ONBODY_CACHE_PATH = DATA_DIR / "makeup_onbody_cache.npz"
 CAPTURES_MAKEUP_DIR = ROOT_DIR / "captures_makeup"
 MAKEUP_CATALOG_JSON = DATA_DIR / "makeup_catalog.json"

@@ -26,7 +26,24 @@ from typing import Any
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
+
+
+def _open_url_resilient(req: urllib.request.Request, timeout: float = 30.0) -> bytes:
+    """依次尝试系统代理与直连两种方式访问远程更新地址，提升国内网络稳定性。"""
+    last_exc: Exception | None = None
+    openers = (
+        urllib.request.build_opener(),
+        urllib.request.build_opener(urllib.request.ProxyHandler({})),
+    )
+    for opener in openers:
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
 
 # 远程更新清单地址（指向仓库 update/update_manifest.json）
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
@@ -142,8 +159,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
             manifest_url,
             headers={"User-Agent": f"NIKKI++/{APP_VERSION}"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        raw = _open_url_resilient(req, timeout=timeout).decode("utf-8", errors="replace")
         remote = json.loads(raw)
         if not isinstance(remote, dict):
             raise ValueError("更新清单格式无效")
@@ -196,8 +212,7 @@ def apply_update(package_url: str, sha256: str = "", timeout: float = 30.0) -> d
         return {"ok": False, "error": "暂未配置远程更新仓库地址"}
     try:
         req = urllib.request.Request(url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            blob = resp.read()
+        blob = _open_url_resilient(req, timeout=timeout)
         expected = str(sha256 or "").strip().lower()
         if expected:
             actual = hashlib.sha256(blob).hexdigest().lower()

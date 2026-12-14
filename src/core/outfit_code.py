@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
+from .image_pack import has_image
 from .paths import (
     ICON_INDEX_JSON,
     IMAGES_CLOTHES_DIR,
@@ -949,7 +950,7 @@ class OutfitCodeAnalyzer:
             rarity_str = format_rarity(mk_entry.get("rarity")) or ""
             style_zh = str(mk_entry.get("style_zh") or "")
             set_name = mk_entry.get("set_name") or ""
-            if (IMAGES_MAKEUPS_DIR / f"{sid}.webp").is_file():
+            if has_image("makeups", f"{sid}.webp"):
                 thumb_url = f"/images/makeups/{sid}.webp"
             else:
                 thumb_url = ""
@@ -1170,9 +1171,9 @@ class OutfitCodeAnalyzer:
             match_label = "已拥有"
 
         cshort = cat_name.split("/")[-1] if "/" in cat_name else cat_name
-        if (IMAGES_CLOTHES_DIR / f"{sid}.webp").is_file():
+        if has_image("clothes", f"{sid}.webp"):
             thumb_url = f"/images/clothes/{sid}.webp"
-        elif (IMAGES_CLOTHES_DIR / f"{base_id}.webp").is_file():
+        elif has_image("clothes", f"{base_id}.webp"):
             thumb_url = f"/images/clothes/{base_id}.webp"
         else:
             thumb_url = ""

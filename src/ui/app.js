@@ -3064,6 +3064,22 @@
       });
     }
 
+    // 手动主动查看更新按钮
+    if ($('btn-check-update-manual')) {
+      $('btn-check-update-manual').addEventListener('click', async () => {
+        const btn = $('btn-check-update-manual');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        btn.textContent = '正在检查...';
+        try {
+          await loadUpdateStatus(true, true);
+        } finally {
+          btn.textContent = '点击手动查看更新';
+          btn.disabled = false;
+        }
+      });
+    }
+
     // 版本号 / 更新状态点击
     if ($('btn-update-status')) {
       $('btn-update-status').addEventListener('click', async () => {

@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from .gallery import format_rarity, format_tags
+from .image_pack import has_image, list_image_stems, open_pil_image
 from .paths import (
     CLOTHES_JSON,
     IMAGES_CLOTHES_DIR,
@@ -481,7 +482,7 @@ def build_or_load_visual_cache(
 ) -> dict[str, Any]:
     """加载或构建全部服装变体的 64×64 高精视觉观感缓存（缓存加载 <0.25s）。"""
     webp_files = sorted(images_dir.glob("*.webp")) if images_dir.exists() else []
-    expected_count = len(webp_files)
+    expected_count = len(list_image_stems("clothes")) if images_dir == IMAGES_CLOTHES_DIR else len(webp_files)
 
     if not force_rebuild and cache_path.exists():
         try:
@@ -781,7 +782,7 @@ def build_or_load_onbody_cache(
         "ob_luma": np.zeros((0, 352), dtype=np.float32),
     }
     webp_files = sorted(details_dir.glob("*.webp")) if details_dir.exists() else []
-    expected_count = len(webp_files)
+    expected_count = len(list_image_stems("details")) if details_dir == IMAGES_DETAILS_DIR else len(webp_files)
 
     if not force_rebuild and cache_path.exists():
         try:
@@ -1074,9 +1075,15 @@ class SubstituteRecommender:
             }
         if vid in self._extra_vis:
             return self._extra_vis[vid]
-        p = IMAGES_CLOTHES_DIR / f"{vid}.webp"
-        if p.is_file():
-            raw = extract_visual_features_from_path(p, is_hair=is_hair)
+        im = open_pil_image("clothes", f"{vid}.webp")
+        if im is not None:
+            try:
+                with im:
+                    im64 = im.convert("RGBA").resize((64, 64), Image.Resampling.BILINEAR)
+                    arr = np.asarray(im64, dtype=np.uint8)
+                raw = extract_visual_features_from_rgba(arr, is_hair=is_hair)
+            except Exception:
+                raw = None
             if raw is not None:
                 parsed = {k: v.astype(np.float32) for k, v in raw.items()}
                 self._extra_vis[vid] = parsed
@@ -1788,9 +1795,9 @@ class SubstituteRecommender:
             vid = vinfo["vid"]
             cid = entry["cand_base_id"]
 
-            if (IMAGES_CLOTHES_DIR / f"{vid}.webp").is_file():
+            if has_image("clothes", f"{vid}.webp"):
                 thumb_url = f"/images/clothes/{vid}.webp"
-            elif (IMAGES_CLOTHES_DIR / f"{cid}.webp").is_file():
+            elif has_image("clothes", f"{cid}.webp"):
                 thumb_url = f"/images/clothes/{cid}.webp"
             else:
                 thumb_url = ""
@@ -2054,7 +2061,7 @@ def build_or_load_makeup_onbody_cache(
         "mk_tex": np.zeros((0, 6), dtype=np.float32),
     }
     webp_files = sorted(details_dir.glob("*.webp")) if details_dir.exists() else []
-    expected_count = len(webp_files)
+    expected_count = len(list_image_stems("makeup_details")) if details_dir == IMAGES_MAKEUP_DETAILS_DIR else len(webp_files)
 
     if not force_rebuild and cache_path.exists():
         try:
@@ -2350,7 +2357,7 @@ class MakeupSubstituteRecommender:
             if e["s_tex"] >= 0.68:
                 reasons.append("浓淡与光影质感相近")
 
-            thumb_url = f"/images/makeups/{cid}.webp" if (IMAGES_MAKEUPS_DIR / f"{cid}.webp").is_file() else ""
+            thumb_url = f"/images/makeups/{cid}.webp" if has_image("makeups", f"{cid}.webp") else ""
             results.append(
                 {
                     "rank": rank_i,

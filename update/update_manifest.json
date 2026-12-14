@@ -1,7 +1,7 @@
 {
-  "app_version": "1.0.0",
+  "app_version": "1.0.1",
   "data_version": "3.0.1",
-  "notes": "NIKKI++ v1.0.0 初始发布版本（内置游戏 3.0.1 服装与妆容完整总库）。",
-  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.0/NIKKI%2B%2B_v1.0.0_Windows.zip",
-  "sha256": "80a474978810f09d6159d582213144a39745798c5e74778bfa9a03a8689d884d"
+  "notes": "NIKKI++ v1.0.1：离线图片打包为单文件 data/images.pak（压缩包文件数由 16,321 降至约 1,080，解压大幅提速）；新增「点击手动查看更新」按钮；更新请求支持代理/直连自动回退。",
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.1/NIKKI%2B%2B_v1.0.1_Windows.zip",
+  "sha256": "8464eb4b94538d71bd1350834ab32d4862f5fa75a7aaf585299fa5a7d083b8ba"
 }

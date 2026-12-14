@@ -61,6 +61,12 @@ from core.gallery import (
     is_tier_unlocked,
     load_tag_names,
 )
+from core.image_pack import (
+    has_image,
+    list_image_stems,
+    read_image_bytes,
+    reload_image_pack,
+)
 from core.makeup_matcher import MAKEUP_CATS, StreamingMakeupMatcher, run_makeup_match
 from core.matcher import StreamingMatcher, run_match
 from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
@@ -833,6 +839,8 @@ class _AssetHTTPServer:
                 req_path = unquote(parsed.path)
 
                 target: Path | None = None
+                raw_bytes: bytes | None = None
+                raw_ctype: str | None = None
                 no_cache = False
                 if req_path in ("/", "/index.html"):
                     target = UI_DIR / "index.html"
@@ -850,33 +858,64 @@ class _AssetHTTPServer:
                     target = self._safe_under(SERVICE_DIR, req_path[len("/service/") :])
                     no_cache = True
                 elif req_path.startswith("/images/clothes/"):
-                    target = self._safe_under(IMAGES_CLOTHES_DIR, req_path[len("/images/clothes/") :])
+                    fname = req_path[len("/images/clothes/") :].lstrip("/\\")
+                    if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
+                        cand = self._safe_under(IMAGES_CLOTHES_DIR, fname)
+                        if cand is not None and cand.is_file():
+                            target = cand
+                        else:
+                            raw_bytes = read_image_bytes("clothes", fname)
+                            raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
                 elif req_path.startswith("/images/details/"):
                     fname = req_path[len("/images/details/") :].lstrip("/\\")
                     if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
                         cand = self._safe_under(IMAGES_DETAILS_DIR, fname)
-                        if cand is not None and not cand.is_file() and fname.endswith(".webp"):
-                            fetched = outer._ensure_detail_image(fname[:-5])
-                            if fetched and fetched.is_file():
-                                cand = fetched
-                        target = cand
+                        if cand is not None and cand.is_file():
+                            target = cand
+                        else:
+                            raw_bytes = read_image_bytes("details", fname)
+                            raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
+                            if raw_bytes is None and fname.endswith(".webp"):
+                                fetched = outer._ensure_detail_image(fname[:-5])
+                                if fetched and fetched.is_file():
+                                    target = fetched
                 elif req_path.startswith("/images/makeup_details/"):
                     fname = req_path[len("/images/makeup_details/") :].lstrip("/\\")
                     if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
                         cand = self._safe_under(IMAGES_MAKEUP_DETAILS_DIR, fname)
-                        if cand is not None and not cand.is_file() and fname.endswith(".webp"):
-                            fetched = outer._ensure_makeup_detail_image(fname[:-5])
-                            if fetched and fetched.is_file():
-                                cand = fetched
-                        target = cand
+                        if cand is not None and cand.is_file():
+                            target = cand
+                        else:
+                            raw_bytes = read_image_bytes("makeup_details", fname)
+                            raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
+                            if raw_bytes is None and fname.endswith(".webp"):
+                                fetched = outer._ensure_makeup_detail_image(fname[:-5])
+                                if fetched and fetched.is_file():
+                                    target = fetched
                 elif req_path.startswith("/images/makeups/"):
-                    target = self._safe_under(IMAGES_MAKEUPS_DIR, req_path[len("/images/makeups/") :])
+                    fname = req_path[len("/images/makeups/") :].lstrip("/\\")
+                    if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
+                        cand = self._safe_under(IMAGES_MAKEUPS_DIR, fname)
+                        if cand is not None and cand.is_file():
+                            target = cand
+                        else:
+                            raw_bytes = read_image_bytes("makeups", fname)
+                            raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
                 elif req_path.startswith("/images/unmatched/"):
                     target = self._safe_under(UNMATCHED_DIR, req_path[len("/images/unmatched/") :])
                 elif req_path.startswith("/images/unmatched_makeups/"):
                     target = self._safe_under(UNMATCHED_MAKEUPS_DIR, req_path[len("/images/unmatched_makeups/") :])
                 else:
                     target = self._safe_under(UI_DIR, req_path)
+
+                if raw_bytes is not None:
+                    self.send_response(200)
+                    self.send_header("Content-Type", raw_ctype or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(raw_bytes)))
+                    self.send_header("Cache-Control", "no-cache" if no_cache else "max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(raw_bytes)
+                    return
 
                 if not target or not target.exists() or not target.is_file():
                     self.send_error(404)
@@ -1611,6 +1650,7 @@ class Nikki5App:
             return {"ok": False, "error": "当前已是最新版本"}
         res = apply_update(str(status.get("package_url") or ""), str(status.get("sha256") or ""))
         if res.get("ok"):
+            reload_image_pack()
             self.store.reload(force=True)
             self.makeup_store.reload(force=True)
             self.outfit_analyzer.reload_static()
@@ -2052,7 +2092,7 @@ class Nikki5App:
                 palettes_cnt = c.get("palettes", 0)
             except Exception:
                 pass
-        icon_cnt = len(list(IMAGES_CLOTHES_DIR.glob("*.webp"))) if IMAGES_CLOTHES_DIR.exists() else 0
+        icon_cnt = len(list_image_stems("clothes"))
 
         my_base = my_glow = my_evo = my_total_bg = my_variants = my_unmatched = 0
         latest_cap = "暂无"
