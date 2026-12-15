@@ -858,3 +858,182 @@ class StreamingMakeupMatcher:
             incremental=self.incremental,
             existing_items=self._existing_makeups,
         )
+
+
+def rematch_unmatched_makeups(
+    threshold: float = 0.62,
+    log_cb: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """仅针对当前账号未匹配妆容区域的截图重新执行一次匹配，命中项自动并入我的妆容并从未匹配区移除。"""
+    t0 = time.time()
+    ap = get_account_paths()
+    if not ap.unmatched_makeups_json.is_file():
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的妆容截图"}
+
+    try:
+        udata = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": f"读取未匹配妆容记录失败：{exc}"}
+
+    prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
+    unmatched_items: list[dict[str, Any]] = (
+        list(udata.get("items", [])) if isinstance(udata, dict) else (list(udata) if isinstance(udata, list) else [])
+    )
+    if not unmatched_items:
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的妆容截图"}
+
+    catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
+    by_id = {str(x["id"]): x for x in catalog}
+    ids, dark_vecs, gold_vecs, edge_vecs, all_rgb, all_alpha, cat_to_indices = build_or_load_makeup_cache(log_cb=log_cb)
+
+    account_items: dict[str, dict[str, Any]] = {}
+    prev_summary: dict[str, Any] = {}
+    if ap.my_makeups_json.is_file():
+        try:
+            prev_summary = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
+            for item in prev_summary.get("makeups", []):
+                if isinstance(item, dict) and item.get("id"):
+                    account_items[str(item["id"])] = dict(item)
+        except Exception:
+            prev_summary = {}
+
+    remaining_items: list[dict[str, Any]] = []
+    newly_matched = 0
+
+    for u in unmatched_items:
+        if not isinstance(u, dict):
+            continue
+        fname = str(u.get("file") or "")
+        crop_path = ap.unmatched_makeups_dir / fname if fname else None
+        if not crop_path or not crop_path.is_file():
+            remaining_items.append(u)
+            continue
+
+        try:
+            with Image.open(crop_path) as im:
+                crop = im.convert("RGB")
+        except Exception:
+            remaining_items.append(u)
+            continue
+
+        c48 = _card_to_48(crop)
+        v = c48[_MM].reshape(-1)
+        v = v - v.mean()
+        n = float(np.linalg.norm(v))
+        qv = (v / n).astype(np.float32) if n > 1e-5 else np.zeros_like(v, dtype=np.float32)
+
+        det_cat = str(u.get("detected_category") or "").strip()
+        sub_gids = cat_to_indices.get(det_cat) if det_cat else None
+        if sub_gids is not None and len(sub_gids) > 0:
+            best_global, best_score, _ = _match_one_makeup_card(
+                c48,
+                qv,
+                dark_vecs[sub_gids],
+                gold_vecs[sub_gids],
+                edge_vecs[sub_gids],
+                all_rgb[sub_gids],
+                all_alpha[sub_gids],
+                sub_gids,
+            )
+            if best_score < threshold:
+                bg2, bs2, _ = _match_one_makeup_card(
+                    c48,
+                    qv,
+                    dark_vecs,
+                    gold_vecs,
+                    edge_vecs,
+                    all_rgb,
+                    all_alpha,
+                    None,
+                )
+                if bs2 > best_score:
+                    best_global, best_score = bg2, bs2
+        else:
+            best_global, best_score, _ = _match_one_makeup_card(
+                c48,
+                qv,
+                dark_vecs,
+                gold_vecs,
+                edge_vecs,
+                all_rgb,
+                all_alpha,
+                None,
+            )
+
+        mid = ids[best_global]
+        info = by_id.get(mid)
+        if best_score >= threshold and info:
+            prev = account_items.get(mid)
+            if prev is None:
+                entry = dict(info)
+                entry["owned"] = True
+                entry["max_score"] = round(best_score, 4)
+                account_items[mid] = entry
+            else:
+                prev["max_score"] = max(float(prev.get("max_score", 0.0)), round(best_score, 4))
+            newly_matched += 1
+            try:
+                crop_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        else:
+            updated_u = dict(u)
+            updated_u["best_guess_id"] = mid
+            updated_u["best_guess_name"] = info["name"] if info else mid
+            updated_u["best_guess_category"] = info.get("category_name", "") if info else ""
+            updated_u["best_score"] = round(best_score, 4)
+            remaining_items.append(updated_u)
+
+    if newly_matched > 0:
+        result_list = sorted(
+            account_items.values(),
+            key=lambda x: (int(x.get("category_index", 0)), -(int(x.get("rarity") or 0)), x["id"]),
+        )
+        by_cat: dict[str, int] = {}
+        for x in result_list:
+            cn = x["category_name"]
+            by_cat[cn] = by_cat.get(cn, 0) + 1
+
+        summary = {
+            **prev_summary,
+            "capture_session": prev_summary.get("capture_session") or prev_session,
+            "matched_makeups_count": len(result_list),
+            "by_category": by_cat,
+            "unmatched_count": len(remaining_items),
+            "makeups": result_list,
+        }
+        ap.my_makeups_json.parent.mkdir(parents=True, exist_ok=True)
+        ap.my_makeups_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        with ap.my_makeups_csv.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
+            for it in result_list:
+                w.writerow(
+                    [
+                        it["id"], it["name"], it["category_name"], it.get("rarity", ""),
+                        it.get("style_zh", ""), it.get("set_name", ""), it.get("is_evolved", False), it.get("max_score", 0),
+                    ]
+                )
+
+    ap.unmatched_makeups_json.write_text(
+        json.dumps(
+            {"capture_session": prev_session, "count": len(remaining_items), "items": remaining_items},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    elapsed = round(time.time() - t0, 1)
+    msg = (
+        f"妆容重新匹配完成（{elapsed:.1f}s）：共检查 {len(unmatched_items)} 张，新增匹配 {newly_matched} 件，剩余未匹配 {len(remaining_items)} 张"
+    )
+    log_cb(msg)
+    return {
+        "ok": True,
+        "total": len(unmatched_items),
+        "matched": newly_matched,
+        "remaining": len(remaining_items),
+        "elapsed_seconds": elapsed,
+        "message": msg,
+    }

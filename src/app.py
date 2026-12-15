@@ -76,8 +76,8 @@ from core.image_pack import (
     read_image_bytes,
     reload_image_pack,
 )
-from core.makeup_matcher import MAKEUP_CATS, StreamingMakeupMatcher, run_makeup_match
-from core.matcher import StreamingMatcher, run_match
+from core.makeup_matcher import MAKEUP_CATS, StreamingMakeupMatcher, rematch_unmatched_makeups, run_makeup_match
+from core.matcher import StreamingMatcher, rematch_unmatched, run_match
 from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
 from core.updater import (
     APP_VERSION,
@@ -1545,6 +1545,12 @@ class _WebApi:
     def delete_account(self, account_id: str) -> dict[str, Any]:
         return self._app.delete_account(account_id)
 
+    def rematch_unmatched_clothes(self) -> dict[str, Any]:
+        return self._app.rematch_unmatched_clothes()
+
+    def rematch_unmatched_makeups(self) -> dict[str, Any]:
+        return self._app.rematch_unmatched_makeups()
+
 
 def _prune_old_capture_dirs(cap_dir: Path, keep: int = 1) -> int:
     """自动清理旧的录入会话目录，默认仅保留最新 1 份。"""
@@ -1924,6 +1930,36 @@ class Nikki5App:
 
         threading.Thread(target=_close_later, daemon=True).start()
         return {"ok": True}
+
+    def rematch_unmatched_clothes(self) -> dict[str, Any]:
+        if self._matching or self._recording or self._makeup_matching or self._makeup_recording:
+            return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
+        self._matching = True
+        try:
+            res = rematch_unmatched()
+            if res.get("ok"):
+                self.store.reload(force=True)
+                self._push_stats()
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"重新匹配失败：{exc}"}
+        finally:
+            self._matching = False
+
+    def rematch_unmatched_makeups(self) -> dict[str, Any]:
+        if self._matching or self._recording or self._makeup_matching or self._makeup_recording:
+            return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
+        self._makeup_matching = True
+        try:
+            res = rematch_unmatched_makeups()
+            if res.get("ok"):
+                self.makeup_store.reload(force=True)
+                self._push_stats()
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"妆容重新匹配失败：{exc}"}
+        finally:
+            self._makeup_matching = False
 
     def reset_app_settings(self) -> dict[str, Any]:
         self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]

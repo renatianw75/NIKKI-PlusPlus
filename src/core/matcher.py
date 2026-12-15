@@ -2118,3 +2118,279 @@ class StreamingMatcher:
                     ]
                 )
         return summary
+
+
+def rematch_unmatched(
+    threshold: float = 0.62,
+    variant_threshold: float = 0.70,
+    log_cb: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """仅针对当前账号未匹配区域的截图重新执行一次匹配，命中项自动并入我的衣柜并从未匹配区移除。"""
+    t0 = time.time()
+    ap = get_account_paths()
+    if not ap.unmatched_json.is_file():
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的服装截图"}
+
+    try:
+        udata = json.loads(ap.unmatched_json.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": f"读取未匹配记录失败：{exc}"}
+
+    prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
+    unmatched_items: list[dict[str, Any]] = (
+        list(udata.get("items", [])) if isinstance(udata, dict) else (list(udata) if isinstance(udata, list) else [])
+    )
+    if not unmatched_items:
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的服装截图"}
+
+    clothes_list = json.loads(CLOTHES_JSON.read_text(encoding="utf-8"))
+    clothes_by_id = {str(c["id"]): c for c in clothes_list}
+    (
+        ids,
+        icon_index,
+        dark_vecs,
+        gold_vecs,
+        edge_vecs,
+        all_rgb,
+        all_alpha,
+        cat_to_indices,
+        family_map,
+    ) = build_or_load_cache(log_cb=log_cb)
+
+    account_items, prev_evo_by_id, prev_glow_by_id = _load_existing_wardrobe(ap)
+    matched_icon_ids: set[str] = set()
+    for entry in account_items.values():
+        for iid in entry.get("owned_icon_ids") or []:
+            matched_icon_ids.add(str(iid))
+
+    remaining_items: list[dict[str, Any]] = []
+    newly_matched = 0
+
+    for u in unmatched_items:
+        if not isinstance(u, dict):
+            continue
+        fname = str(u.get("file") or "")
+        crop_path = ap.unmatched_dir / fname if fname else None
+        if not crop_path or not crop_path.is_file():
+            remaining_items.append(u)
+            continue
+
+        try:
+            with Image.open(crop_path) as im:
+                crop = im.convert("RGB")
+        except Exception:
+            remaining_items.append(u)
+            continue
+
+        c32 = card_to_32(crop)
+        v = c32[_MASK].reshape(-1)
+        v = v - v.mean()
+        n = float(np.linalg.norm(v))
+        q_vec = (v / n).astype(np.float32) if n > 1e-5 else np.zeros_like(v, dtype=np.float32)
+
+        det_cat = str(u.get("detected_category") or "").strip()
+        sub_gids = cat_to_indices.get(det_cat) if det_cat else None
+        if sub_gids is not None and len(sub_gids) > 0:
+            best_global, best_score, base_score, fam_second_score, other_best_score = match_single_card_presliced(
+                c32,
+                q_vec,
+                dark_vecs[sub_gids],
+                gold_vecs[sub_gids],
+                edge_vecs[sub_gids],
+                all_rgb[sub_gids],
+                all_alpha[sub_gids],
+                sub_gids,
+                all_rgb,
+                all_alpha,
+                family_map,
+                ids,
+                icon_index,
+                crop_img=crop,
+            )
+            if best_score < threshold:
+                bg2, bs2, bsc2, fs2, ob2 = match_single_card_presliced(
+                    c32,
+                    q_vec,
+                    dark_vecs,
+                    gold_vecs,
+                    edge_vecs,
+                    all_rgb,
+                    all_alpha,
+                    None,
+                    all_rgb,
+                    all_alpha,
+                    family_map,
+                    ids,
+                    icon_index,
+                    crop_img=crop,
+                )
+                if bs2 > best_score:
+                    best_global, best_score, base_score, fam_second_score, other_best_score = bg2, bs2, bsc2, fs2, ob2
+        else:
+            best_global, best_score, base_score, fam_second_score, other_best_score = match_single_card_presliced(
+                c32,
+                q_vec,
+                dark_vecs,
+                gold_vecs,
+                edge_vecs,
+                all_rgb,
+                all_alpha,
+                None,
+                all_rgb,
+                all_alpha,
+                family_map,
+                ids,
+                icon_index,
+                crop_img=crop,
+            )
+
+        matched_iid = ids[best_global]
+        info = icon_index[matched_iid]
+        base_id = str(info["base_id"])
+        base_cloth = clothes_by_id.get(base_id)
+
+        if best_score >= threshold and base_cloth:
+            accept_variant = _should_accept_variant(
+                info,
+                best_score,
+                base_score,
+                fam_second_score,
+                other_best_score,
+                variant_threshold,
+            )
+            chosen_iid = matched_iid if accept_variant else base_id
+            matched_icon_ids.add(chosen_iid)
+            entry = account_items.setdefault(
+                base_id,
+                {
+                    "id": base_id,
+                    "name": base_cloth["name"],
+                    "category_id": base_cloth["category_id"],
+                    "category_name": base_cloth["category_name"],
+                    "rarity": base_cloth.get("version"),
+                    "suit": base_cloth.get("suit"),
+                    "tag_ids": base_cloth.get("tag_ids", []),
+                    "owned": True,
+                    "glowed_up": False,
+                    "evolution_stage": 0,
+                    "owned_icon_ids": [],
+                    "matched_variants": [],
+                    "max_score": 0.0,
+                    "dyeable": base_cloth.get("dyeable", False),
+                    "dye_palettes": base_cloth.get("dye_palettes"),
+                },
+            )
+            entry["max_score"] = max(float(entry.get("max_score", 0.0)), round(best_score, 4))
+            if chosen_iid not in entry["owned_icon_ids"]:
+                entry["owned_icon_ids"].append(chosen_iid)
+            if accept_variant:
+                if info["glow_up"]:
+                    entry["glowed_up"] = True
+                if info["evolution_stage"] > int(entry.get("evolution_stage", 0) or 0):
+                    entry["evolution_stage"] = info["evolution_stage"]
+                if info["variant_name"] not in entry["matched_variants"]:
+                    entry["matched_variants"].append(info["variant_name"])
+            else:
+                if base_cloth["name"] not in entry["matched_variants"]:
+                    entry["matched_variants"].append(base_cloth["name"])
+            newly_matched += 1
+            try:
+                crop_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        else:
+            updated_u = dict(u)
+            updated_u["best_guess_id"] = matched_iid
+            updated_u["best_guess_name"] = info.get("variant_name") or (base_cloth["name"] if base_cloth else matched_iid)
+            updated_u["best_guess_category"] = info.get("category_name") or ""
+            updated_u["best_score"] = round(best_score, 4)
+            remaining_items.append(updated_u)
+
+    if newly_matched > 0:
+        _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
+        if prev_evo_by_id or prev_glow_by_id:
+            for bid, entry in account_items.items():
+                if bid in prev_evo_by_id and int(entry.get("evolution_stage", 0) or 0) < prev_evo_by_id[bid]:
+                    entry["evolution_stage"] = prev_evo_by_id[bid]
+                if bid in prev_glow_by_id and prev_glow_by_id[bid]:
+                    entry["glowed_up"] = True
+            _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
+
+        result_list = sorted(account_items.values(), key=lambda x: (int(x["category_id"]), x["id"]))
+        glowed_up_cnt = sum(1 for x in result_list if x["glowed_up"])
+        base_plus_glow_cnt = len(result_list) + glowed_up_cnt
+
+        prev_summary: dict[str, Any] = {}
+        if ap.my_wardrobe_json.is_file():
+            try:
+                prev_summary = json.loads(ap.my_wardrobe_json.read_text(encoding="utf-8"))
+            except Exception:
+                prev_summary = {}
+
+        summary = {
+            **prev_summary,
+            "capture_session": prev_summary.get("capture_session") or prev_session,
+            "matched_clothes_count": len(result_list),
+            "glowed_up_count": glowed_up_cnt,
+            "base_plus_glow_count": base_plus_glow_cnt,
+            "matched_variants_total_count": len(matched_icon_ids),
+            "unmatched_count": len(remaining_items),
+            "wardrobe": result_list,
+        }
+        ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
+        ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                [
+                    "id", "name", "category_name", "rarity", "suit_name", "glowed_up",
+                    "evolution_stage", "matched_variants", "tag_ids",
+                    "dyeable", "palette_names", "max_score",
+                ]
+            )
+            for item in result_list:
+                pal_names: list[str] = []
+                if item.get("dye_palettes"):
+                    for tier_pals in item["dye_palettes"].values():
+                        for p in tier_pals:
+                            if p["name"] not in pal_names:
+                                pal_names.append(p["name"])
+                writer.writerow(
+                    [
+                        item["id"], item["name"], item["category_name"],
+                        item.get("rarity", ""),
+                        item["suit"]["name"] if item.get("suit") else "",
+                        item.get("glowed_up", False), item.get("evolution_stage", 0),
+                        " | ".join(item.get("matched_variants") or []),
+                        ",".join(str(t) for t in (item.get("tag_ids") or [])),
+                        item.get("dyeable", False), " | ".join(pal_names), item.get("max_score", 0),
+                    ]
+                )
+
+    ap.unmatched_json.write_text(
+        json.dumps(
+            {
+                "capture_session": prev_session,
+                "count": len(remaining_items),
+                "items": remaining_items,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    elapsed = round(time.time() - t0, 1)
+    msg = (
+        f"重新匹配完成（{elapsed:.1f}s）：共检查 {len(unmatched_items)} 张，新增匹配 {newly_matched} 件，剩余未匹配 {len(remaining_items)} 张"
+    )
+    log_cb(msg)
+    return {
+        "ok": True,
+        "total": len(unmatched_items),
+        "matched": newly_matched,
+        "remaining": len(remaining_items),
+        "elapsed_seconds": elapsed,
+        "message": msg,
+    }

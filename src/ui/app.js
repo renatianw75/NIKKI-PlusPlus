@@ -776,6 +776,12 @@
     $('cnt-all').textContent = res.counts.all;
     $('cnt-unmatched').textContent = res.counts.unmatched;
     if ($('cnt-unowned')) $('cnt-unowned').textContent = res.counts.unowned !== undefined ? res.counts.unowned : 0;
+    const umBar = $('wardrobe-unmatched-bar');
+    const umBtn = $('btn-rematch-unmatched-clothes');
+    if (umBar) umBar.classList.toggle('hidden', res.source !== 'unmatched');
+    if (umBtn && !umBtn.dataset.running) {
+      umBtn.disabled = !res.counts.unmatched;
+    }
     const varTotal = res.total_variants !== undefined ? res.total_variants : res.total;
     $('filter-summary').textContent = res.source === 'unmatched'
       ? `共 ${res.total} 张`
@@ -833,6 +839,12 @@
     $('mk-cnt-all').textContent = res.counts.all;
     $('mk-cnt-unmatched').textContent = res.counts.unmatched;
     if ($('mk-cnt-unowned')) $('mk-cnt-unowned').textContent = res.counts.unowned !== undefined ? res.counts.unowned : 0;
+    const mkUmBar = $('makeup-unmatched-bar');
+    const mkUmBtn = $('btn-rematch-unmatched-makeups');
+    if (mkUmBar) mkUmBar.classList.toggle('hidden', res.source !== 'unmatched');
+    if (mkUmBtn && !mkUmBtn.dataset.running) {
+      mkUmBtn.disabled = !res.counts.unmatched;
+    }
     $('mk-filter-summary').textContent = res.source === 'unmatched'
       ? `共 ${res.total} 张`
       : (res.source === 'unowned' ? `共 ${res.total} 件未获取` : `共 ${res.total} 件`);
@@ -2717,6 +2729,35 @@
       loadMakeupGallery(false);
     });
     $('btn-refresh-makeup').addEventListener('click', () => loadMakeupGallery(true));
+    if ($('btn-rematch-unmatched-makeups')) {
+      $('btn-rematch-unmatched-makeups').addEventListener('click', async () => {
+        const a = api();
+        const btn = $('btn-rematch-unmatched-makeups');
+        if (!a || !btn || btn.disabled || typeof a.rematch_unmatched_makeups !== 'function') return;
+        btn.disabled = true;
+        btn.dataset.running = '1';
+        const oldText = btn.textContent;
+        btn.textContent = '重新匹配中...';
+        showToast('正在针对未匹配妆容重新匹配...');
+        try {
+          const res = await a.rematch_unmatched_makeups();
+          if (res && res.ok) {
+            showToast(res.message || '妆容重新匹配完成');
+            await loadMakeupGallery(true);
+            loadStats();
+            if (typeof loadAccounts === 'function') loadAccounts();
+          } else {
+            showToast((res && res.error) || '妆容重新匹配失败');
+          }
+        } catch (err) {
+          showToast(`妆容重新匹配异常：${err}`);
+        } finally {
+          delete btn.dataset.running;
+          btn.textContent = oldText;
+          btn.disabled = Number($('mk-cnt-unmatched')?.textContent || '0') <= 0;
+        }
+      });
+    }
     $('btn-mk-prev-page').addEventListener('click', () => {
       if (state.mkPage > 0) {
         state.mkPage--;
@@ -2968,6 +3009,35 @@
       loadGallery(false);
     });
     $('btn-refresh-gallery').addEventListener('click', () => loadGallery(true));
+    if ($('btn-rematch-unmatched-clothes')) {
+      $('btn-rematch-unmatched-clothes').addEventListener('click', async () => {
+        const a = api();
+        const btn = $('btn-rematch-unmatched-clothes');
+        if (!a || !btn || btn.disabled || typeof a.rematch_unmatched_clothes !== 'function') return;
+        btn.disabled = true;
+        btn.dataset.running = '1';
+        const oldText = btn.textContent;
+        btn.textContent = '重新匹配中...';
+        showToast('正在针对未匹配服装重新匹配...');
+        try {
+          const res = await a.rematch_unmatched_clothes();
+          if (res && res.ok) {
+            showToast(res.message || '重新匹配完成');
+            await loadGallery(true);
+            loadStats();
+            if (typeof loadAccounts === 'function') loadAccounts();
+          } else {
+            showToast((res && res.error) || '重新匹配失败');
+          }
+        } catch (err) {
+          showToast(`重新匹配异常：${err}`);
+        } finally {
+          delete btn.dataset.running;
+          btn.textContent = oldText;
+          btn.disabled = Number($('cnt-unmatched')?.textContent || '0') <= 0;
+        }
+      });
+    }
     $('btn-prev-page').addEventListener('click', () => {
       if (state.page > 0) {
         state.page--;
