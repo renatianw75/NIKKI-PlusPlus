@@ -971,6 +971,27 @@ def _reconcile_wardrobe_invariants(
         entry["matched_variants"] = clean_vars
 
 
+def _load_existing_wardrobe(path: Path) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """读取现有衣柜 JSON（只增不减合并基底），返回 (base_id -> item_copy, owned_icon_ids)。"""
+    items: dict[str, dict[str, Any]] = {}
+    owned_icons: set[str] = set()
+    if not path.is_file():
+        return items, owned_icons
+    try:
+        prev_data = json.loads(path.read_text(encoding="utf-8"))
+        for item in prev_data.get("wardrobe", []):
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            bid = str(item["id"])
+            items[bid] = json.loads(json.dumps(item, ensure_ascii=False))
+            owned_icons.add(bid)
+            for oid in item.get("owned_icon_ids", []):
+                owned_icons.add(str(oid))
+    except Exception:
+        return {}, set()
+    return items, owned_icons
+
+
 def find_latest_capture_dir() -> Path:
     cap_root = get_account_paths().captures_dir
     if not cap_root.exists():
@@ -1201,8 +1222,10 @@ def run_match(
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         folder_results = list(ex.map(_process_one_folder, folder_tasks))
 
-    account_items: dict[str, dict[str, Any]] = {}
-    matched_icon_ids: set[str] = set()
+    # 只增不减合并：始终保留已有衣柜部件与已解锁的焕新/进化阶段（仅新账号为空基底）
+    account_items, matched_icon_ids = _load_existing_wardrobe(ap.my_wardrobe_json)
+    prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
+    prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
     raw_matches_cnt = 0
     total_cards_scanned = 0
     raw_unmatched_all: list[dict[str, Any]] = []
@@ -1261,6 +1284,13 @@ def run_match(
                     entry["matched_variants"].append(base_cloth["name"])
 
     _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
+    if prev_evo_by_id or prev_glow_by_id:
+        for bid, entry in account_items.items():
+            if bid in prev_evo_by_id and int(entry.get("evolution_stage", 0) or 0) < prev_evo_by_id[bid]:
+                entry["evolution_stage"] = prev_evo_by_id[bid]
+            if bid in prev_glow_by_id and prev_glow_by_id[bid]:
+                entry["glowed_up"] = True
+        _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
 
     # 未匹配去重汇总：同时自动剔除已在其他清晰屏成功匹配同款同形态的淡入残影重复项
     unmatched_records: list[dict[str, Any]] = []
@@ -1466,24 +1496,11 @@ class StreamingMatcher:
                     self._acc_slices = (f_dark, f_gold, f_edge, self._all_rgb, self._all_alpha, None)
 
                 ap_init = get_account_paths()
-                if self.incremental and ap_init.my_wardrobe_json.is_file():
-                    try:
-                        prev_data = json.loads(ap_init.my_wardrobe_json.read_text(encoding="utf-8"))
-                        owned_icons_tmp: set[str] = set()
-                        owned_bases_tmp: set[str] = set()
-                        for item in prev_data.get("wardrobe", []):
-                            if not isinstance(item, dict) or not item.get("id"):
-                                continue
-                            bid = str(item["id"])
-                            self._existing_wardrobe_items[bid] = json.loads(json.dumps(item, ensure_ascii=False))
-                            owned_bases_tmp.add(bid)
-                            owned_icons_tmp.add(bid)
-                            for oid in item.get("owned_icon_ids", []):
-                                owned_icons_tmp.add(str(oid))
-                        self._existing_owned_icon_ids = frozenset(owned_icons_tmp)
-                        self._existing_base_ids = frozenset(owned_bases_tmp)
-                    except Exception:
-                        pass
+                if ap_init.my_wardrobe_json.is_file():
+                    loaded_items, loaded_icons = _load_existing_wardrobe(ap_init.my_wardrobe_json)
+                    self._existing_wardrobe_items = loaded_items
+                    self._existing_owned_icon_ids = frozenset(loaded_icons)
+                    self._existing_base_ids = frozenset(loaded_items.keys())
             except Exception as e:
                 self._load_error = e
             finally:
@@ -1921,27 +1938,21 @@ class StreamingMatcher:
             self._pool.shutdown(wait=False)
 
         ap = get_account_paths()
+        # 无论全新录入还是更新录入，始终以现有衣柜为基底（只增不减）
+        account_items: dict[str, dict[str, Any]] = json.loads(
+            json.dumps(self._existing_wardrobe_items, ensure_ascii=False)
+        )
+        matched_icon_ids: set[str] = set(self._existing_owned_icon_ids)
+        prev_base_cnt = len(account_items)
+        prev_variant_cnt = len(matched_icon_ids)
+        prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
+        prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
         if self.incremental:
             ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
-            account_items: dict[str, dict[str, Any]] = {
-                k: json.loads(json.dumps(v, ensure_ascii=False))
-                for k, v in self._existing_wardrobe_items.items()
-            }
-            matched_icon_ids: set[str] = set(self._existing_owned_icon_ids)
-            prev_base_cnt = len(account_items)
-            prev_variant_cnt = len(matched_icon_ids)
-            prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
-            prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
         else:
             if ap.unmatched_dir.exists():
                 shutil.rmtree(ap.unmatched_dir, ignore_errors=True)
             ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
-            account_items = {}
-            matched_icon_ids = set()
-            prev_base_cnt = 0
-            prev_variant_cnt = 0
-            prev_evo_by_id = {}
-            prev_glow_by_id = {}
         raw_matches_cnt = 0
         total_cards_scanned = 0
         raw_unmatched_all: list[dict[str, Any]] = []
@@ -1994,8 +2005,8 @@ class StreamingMatcher:
                         entry["matched_variants"].append(base_cloth["name"])
 
         _reconcile_wardrobe_invariants(account_items, self._clothes_by_id, matched_icon_ids)
-        if self.incremental:
-            # 防止增量局部扫描样本导致已有套装进化/焕新状态被意外降级
+        if prev_evo_by_id or prev_glow_by_id:
+            # 防止任何局部/中断/重录扫描导致已有套装进化/焕新状态被意外降级
             for bid, entry in account_items.items():
                 if bid in prev_evo_by_id and int(entry.get("evolution_stage", 0) or 0) < prev_evo_by_id[bid]:
                     entry["evolution_stage"] = prev_evo_by_id[bid]

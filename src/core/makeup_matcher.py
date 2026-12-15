@@ -340,7 +340,19 @@ def _export_makeup_results(
     incremental: bool = False,
     existing_items: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    account_items: dict[str, dict[str, Any]] = dict(existing_items or {}) if incremental else {}
+    ap = get_account_paths()
+    # 只增不减合并：始终保留已有妆容（仅新账号为空基底）
+    account_items: dict[str, dict[str, Any]] = {}
+    if existing_items:
+        account_items = {str(k): dict(v) for k, v in existing_items.items() if isinstance(v, dict)}
+    elif ap.my_makeups_json.is_file():
+        try:
+            prev_data = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
+            for item in prev_data.get("makeups", []):
+                if isinstance(item, dict) and item.get("id"):
+                    account_items[str(item["id"])] = dict(item)
+        except Exception:
+            pass
     prev_cnt = len(account_items)
     raw_unmatched: list[dict[str, Any]] = []
     total_scanned = 0
@@ -620,7 +632,7 @@ class StreamingMakeupMatcher:
                     cm.setdefault(self._by_id[iid]["category_name"], []).append(i)
                 self._cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cm.items()}
                 ap_init = get_account_paths()
-                if self.incremental and ap_init.my_makeups_json.is_file():
+                if ap_init.my_makeups_json.is_file():
                     try:
                         prev_data = json.loads(ap_init.my_makeups_json.read_text(encoding="utf-8"))
                         ids_tmp: set[str] = set()
