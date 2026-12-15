@@ -48,6 +48,7 @@
     tags: [],
     tagMode: 'any',
     search: '',
+    sourceGroups: [],
     page: 0,
     pageSize: readStoredPageSize('nikki_ps_wardrobe', WARDROBE_PAGE_SIZE_OPTIONS, 36),
     totalPages: 1,
@@ -55,6 +56,7 @@
     mkCat: '全部',
     mkRarities: [],
     mkStyles: [],
+    mkSourceGroups: [],
     mkSearch: '',
     mkPage: 0,
     mkPageSize: readStoredPageSize('nikki_ps_makeup', MAKEUP_PAGE_SIZE_OPTIONS, 36),
@@ -62,13 +64,16 @@
     filterOptions: {
       rarities: [],
       tags: [],
+      sourceGroups: [],
       mkRarities: [],
       mkStyles: [],
+      mkSourceGroups: [],
     },
     filterModal: {
-      scope: 'wardrobe', // 'wardrobe' | 'makeup'
+      scope: 'wardrobe', // 'wardrobe' | 'makeup' | 'wh-item'
       draftSec1: [],
       draftSec2: [],
+      draftSec3: [],
       draftTagMode: 'any',
     },
     appearance: {
@@ -94,12 +99,23 @@
       hoveredTile: null,
     },
     warehouse: {
-      tab: 'codes',
+      tab: 'codes', // 'codes' | 'items' | 'containers'
+      codeTab: 'ext', // 'ext' | 'custom'
+      itemTab: 'all', // 'all' | 'cloth' | 'makeup'
+      itemCat: '全部',
+      itemRarities: [],
+      itemTags: [],
+      itemTagMode: 'any',
       search: '',
       items: [],
       total: 0,
       customItems: [],
       customTotal: 0,
+      customPartItems: [],
+      customPartCounts: { all: 0, cloth: 0, makeup: 0 },
+      customPartTotal: 0,
+      containers: [],
+      expandedContainers: {},
       page: 0,
       pageSize: readStoredPageSize('nikki_ps_warehouse', WAREHOUSE_PAGE_SIZE_OPTIONS, 12),
       totalPages: 1,
@@ -363,7 +379,7 @@
         <div class="account-card${activeCls}" data-acc-id="${escapeHtml(acc.id)}" role="button" tabindex="0">
           <div class="account-card-head">
             <div class="account-card-title-wrap">
-              <span class="account-card-name">${escapeHtml(acc.name)}</span>
+              <span class="account-card-name is-renamable" data-acc-inline-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="点击修改账号名称">${escapeHtml(acc.name)}</span>
               ${acc.active ? '<span class="account-active-badge">当前账号</span>' : ''}
             </div>
             <div class="account-card-actions">
@@ -399,12 +415,34 @@
 
     grid.querySelectorAll('.account-card[data-acc-id]').forEach((card) => {
       card.addEventListener('click', async (e) => {
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button') || e.target.closest('.is-renamable') || e.target.closest('.inline-rename-input')) return;
         const aid = card.dataset.accId;
         if (!aid) return;
         const cur = accs.find((x) => x.id === aid);
         if (cur && cur.active) return;
         await switchToAccount(aid);
+      });
+    });
+
+    grid.querySelectorAll('[data-acc-inline-ren]').forEach((nameEl) => {
+      nameEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const aid = nameEl.dataset.accInlineRen;
+        const oldName = nameEl.dataset.accName || nameEl.textContent || '';
+        startInlineRename(nameEl, oldName, {
+          onSave: async (trimmed) => {
+            if (!trimmed || trimmed === oldName) return;
+            const a = api();
+            if (!a || typeof a.rename_account !== 'function') return;
+            const res = await a.rename_account(aid, trimmed);
+            if (res && res.ok) {
+              renderAccounts(res);
+              showToast('已更新账号名称');
+            } else {
+              showToast((res && res.error) || '重命名失败');
+            }
+          },
+        });
       });
     });
 
@@ -539,23 +577,81 @@
     catSel.innerHTML = opts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
     state.filterOptions.rarities = (opts.rarities || []).filter((r) => r !== '全部星级');
     state.filterOptions.tags = (opts.tags || []).filter((t) => t !== '全部标签');
+    state.filterOptions.sourceGroups = opts.source_groups || [];
+    if ($('wh-item-filter-cat')) {
+      $('wh-item-filter-cat').innerHTML = (opts.categories || ['全部']).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    }
     if (mkOpts) {
       $('mk-filter-cat').innerHTML = mkOpts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
       state.filterOptions.mkRarities = (mkOpts.rarities || []).filter((r) => r !== '全部星级');
       state.filterOptions.mkStyles = (mkOpts.styles || []).filter((s) => s !== '全部风格');
+      state.filterOptions.mkSourceGroups = mkOpts.source_groups || state.filterOptions.sourceGroups;
     }
     renderActiveFilterBar('wardrobe');
     renderActiveFilterBar('makeup');
+  }
+
+  function startInlineRename(targetEl, currentValue, opts = {}) {
+    if (!targetEl || targetEl.querySelector('.inline-rename-input')) return;
+    const origText = targetEl.textContent;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'inline-rename-input';
+    input.value = currentValue || '';
+    input.placeholder = opts.placeholder || '输入新名称（留空恢复默认）';
+    input.maxLength = opts.maxLength || 64;
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      const val = input.value.trim();
+      targetEl.textContent = origText;
+      if (save && typeof opts.onSave === 'function') {
+        await opts.onSave(val);
+      }
+    };
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('mousedown', (e) => e.stopPropagation());
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+    targetEl.textContent = '';
+    targetEl.appendChild(input);
+    input.focus();
+    input.select();
+  }
+
+  function buildFavCornerBtn(kind, id, favorited) {
+    const isFav = !!favorited;
+    return `<button class="fav-corner-btn${isFav ? ' is-fav' : ''}" type="button" data-fav-kind="${escapeHtml(kind)}" data-fav-id="${escapeHtml(id)}" title="${isFav ? '取消收藏' : '收藏到仓库'}">${isFav ? '★' : '☆'}</button>`;
+  }
+
+  function buildContainerSelect(kind, id) {
+    const cons = state.warehouse.containers || [];
+    if (!cons.length) {
+      return `<select class="wh-container-select" disabled title="请先在「集装箱」中新建分组"><option value="">暂无集装箱</option></select>`;
+    }
+    const opts = cons.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
+    return `<select class="wh-container-select" data-add-box-kind="${escapeHtml(kind)}" data-add-box-id="${escapeHtml(id)}" title="加入集装箱分组"><option value="">加入集装箱</option>${opts}</select>`;
   }
 
   function renderActiveFilterBar(scope) {
     const isMk = scope === 'makeup';
     const sec1 = isMk ? state.mkRarities : state.rarities;
     const sec2 = isMk ? state.mkStyles : state.tags;
+    const sec3 = isMk ? (state.mkSourceGroups || []) : (state.sourceGroups || []);
     const btn = $(isMk ? 'btn-open-makeup-filter' : 'btn-open-wardrobe-filter');
     const badge = $(isMk ? 'makeup-filter-badge' : 'wardrobe-filter-badge');
     const chipsBox = $(isMk ? 'makeup-active-chips' : 'wardrobe-active-chips');
-    const total = sec1.length + sec2.length;
+    const total = sec1.length + sec2.length + sec3.length;
 
     if (btn) btn.classList.toggle('has-active', total > 0);
     if (badge) {
@@ -575,14 +671,22 @@
         `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="2" data-rm-val="${escapeHtml(t)}" title="点击移除">${escapeHtml(t)}<span class="active-chip-x">×</span></button>`
       );
     });
+    sec3.forEach((g) => {
+      chips.push(
+        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="3" data-rm-val="${escapeHtml(g)}" title="点击移除">来源:${escapeHtml(g)}<span class="active-chip-x">×</span></button>`
+      );
+    });
     chipsBox.innerHTML = chips.join('');
   }
 
   function renderFilterModalBody() {
     const fm = state.filterModal;
     const isMk = fm.scope === 'makeup';
+    const isWhItem = fm.scope === 'wh-item';
     const opts1 = isMk ? state.filterOptions.mkRarities : state.filterOptions.rarities;
     const opts2 = isMk ? state.filterOptions.mkStyles : state.filterOptions.tags;
+    const opts3 = isMk ? (state.filterOptions.mkSourceGroups || []) : (state.filterOptions.sourceGroups || []);
+    const showSec3 = !isWhItem && ((isMk && state.mkSource === 'unowned') || (!isMk && state.source === 'unowned'));
 
     $('filter-modal-title').textContent = isMk ? '星级与风格筛选' : '星级与标签筛选';
     $('filter-sec2-title').textContent = isMk ? '风格' : '标签';
@@ -609,7 +713,21 @@
       return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="2" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
     }).join('');
 
-    const cnt = fm.draftSec1.length + fm.draftSec2.length;
+    const sec3Wrap = $('filter-sec3-wrap');
+    if (sec3Wrap) {
+      sec3Wrap.classList.toggle('hidden', !showSec3);
+      if (showSec3) {
+        const d3 = fm.draftSec3 || [];
+        $('filter-sec3-meta').textContent = d3.length ? `已选 ${d3.length} 项` : '不限（可多选）';
+        $('btn-clear-sec3').classList.toggle('hidden', d3.length === 0);
+        $('filter-sec3-grid').innerHTML = opts3.map((val) => {
+          const sel = d3.includes(val);
+          return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="3" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+        }).join('');
+      }
+    }
+
+    const cnt = fm.draftSec1.length + fm.draftSec2.length + (showSec3 ? (fm.draftSec3 || []).length : 0);
     $('btn-modal-apply-filter').textContent = cnt > 0 ? `确定筛选 (${cnt})` : '显示全部';
   }
 
@@ -618,10 +736,17 @@
     if (scope === 'makeup') {
       state.filterModal.draftSec1 = state.mkRarities.slice();
       state.filterModal.draftSec2 = state.mkStyles.slice();
+      state.filterModal.draftSec3 = (state.mkSourceGroups || []).slice();
       state.filterModal.draftTagMode = 'any';
+    } else if (scope === 'wh-item') {
+      state.filterModal.draftSec1 = (state.warehouse.itemRarities || []).slice();
+      state.filterModal.draftSec2 = (state.warehouse.itemTags || []).slice();
+      state.filterModal.draftSec3 = [];
+      state.filterModal.draftTagMode = state.warehouse.itemTagMode || 'any';
     } else {
       state.filterModal.draftSec1 = state.rarities.slice();
       state.filterModal.draftSec2 = state.tags.slice();
+      state.filterModal.draftSec3 = (state.sourceGroups || []).slice();
       state.filterModal.draftTagMode = state.tagMode || 'any';
     }
     renderFilterModalBody();
@@ -641,6 +766,7 @@
       rarities: state.rarities,
       tags: state.tags,
       tag_mode: state.tagMode,
+      source_groups: state.source === 'unowned' ? (state.sourceGroups || []) : [],
       search: state.search,
       page: state.page,
       page_size: state.pageSize,
@@ -649,16 +775,19 @@
     $('cnt-my').textContent = res.counts.my;
     $('cnt-all').textContent = res.counts.all;
     $('cnt-unmatched').textContent = res.counts.unmatched;
+    if ($('cnt-unowned')) $('cnt-unowned').textContent = res.counts.unowned !== undefined ? res.counts.unowned : 0;
     const varTotal = res.total_variants !== undefined ? res.total_variants : res.total;
     $('filter-summary').textContent = res.source === 'unmatched'
       ? `共 ${res.total} 张`
-      : `共 ${varTotal} 件（${res.total} 款）`;
+      : (res.source === 'unowned' ? `共 ${res.total} 款未获取` : `共 ${varTotal} 件（${res.total} 款）`);
 
     state.page = res.page;
     state.totalPages = Math.max(1, res.total_pages);
     $('pager-info').textContent = res.source === 'unmatched'
       ? `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${res.total} 张）`
-      : `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${varTotal} 件 / ${res.total} 款）`;
+      : (res.source === 'unowned'
+        ? `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${res.total} 款）`
+        : `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${varTotal} 件 / ${res.total} 款）`);
     $('btn-prev-page').disabled = state.page <= 0;
     $('btn-next-page').disabled = !res.total || state.page >= state.totalPages - 1;
     updateJumpControls($('wardrobe-page-jump'), $('btn-wardrobe-page-jump'), res.total, state.totalPages);
@@ -694,6 +823,7 @@
       cat: state.mkCat,
       rarities: state.mkRarities,
       styles: state.mkStyles,
+      source_groups: state.mkSource === 'unowned' ? (state.mkSourceGroups || []) : [],
       search: state.mkSearch,
       page: state.mkPage,
       page_size: state.mkPageSize,
@@ -702,7 +832,10 @@
     $('mk-cnt-my').textContent = res.counts.my;
     $('mk-cnt-all').textContent = res.counts.all;
     $('mk-cnt-unmatched').textContent = res.counts.unmatched;
-    $('mk-filter-summary').textContent = res.source === 'unmatched' ? `共 ${res.total} 张` : `共 ${res.total} 件`;
+    if ($('mk-cnt-unowned')) $('mk-cnt-unowned').textContent = res.counts.unowned !== undefined ? res.counts.unowned : 0;
+    $('mk-filter-summary').textContent = res.source === 'unmatched'
+      ? `共 ${res.total} 张`
+      : (res.source === 'unowned' ? `共 ${res.total} 件未获取` : `共 ${res.total} 件`);
 
     state.mkPage = res.page;
     state.mkTotalPages = Math.max(1, res.total_pages);
@@ -714,14 +847,45 @@
     const grid = $('makeup-grid');
     const empty = $('makeup-empty');
     if (!res.items || !res.items.length) {
+      grid.className = 'wardrobe-grid';
       grid.innerHTML = '';
       empty.classList.remove('hidden');
       $('mk-empty-text').textContent = res.source === 'unmatched'
         ? '当前没有未匹配的妆容截图'
-        : (res.source === 'my' ? '暂无已录入妆容，可点击悬浮星「妆容录入」或切到「妆容总库」浏览' : '当前筛选条件下暂无妆容');
+        : (res.source === 'unowned'
+          ? '当前筛选条件下没有未获取的妆容'
+          : (res.source === 'my' ? '暂无已录入妆容，可点击悬浮星「妆容录入」或切到「妆容总库」浏览' : '当前筛选条件下暂无妆容'));
       return;
     }
     empty.classList.add('hidden');
+    if (res.source === 'unowned') {
+      grid.className = 'unowned-list';
+      grid.innerHTML = res.items.map((it) => {
+        const dispName = it.display_name || it.name;
+        const srcList = Array.isArray(it.sources) ? it.sources : [];
+        const srcStr = srcList.length ? srcList.join('、') : '获取信息敬请期待';
+        const isLong = srcStr.length > 26;
+        const imgInfo = resolveDisplayImg(it.id, it.thumb_url, true);
+        return `
+          <div class="unowned-row" data-makeup-id="${escapeHtml(it.id)}">
+            <div class="unowned-thumb-wrap">
+              ${buildFavCornerBtn('makeup', it.id, it.favorited)}
+              <img ${buildImgAttrs(imgInfo, '')} loading="lazy" alt="">
+            </div>
+            <div class="unowned-main">
+              <div class="unowned-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}${it.set_name ? ' · ' + escapeHtml(it.set_name) : ''}</div>
+            </div>
+            <div class="unowned-source-col">
+              <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
+              ${isLong ? '<button class="unowned-expand-btn" type="button" data-expand-source="1">展开</button>' : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+    grid.className = 'wardrobe-grid';
     grid.innerHTML = res.items.map((it) => {
       if (res.source === 'unmatched') {
         return `
@@ -739,12 +903,14 @@
         cls.push('tier-evo');
         stamp = '<span class="card-stamp evo">满进</span>';
       }
+      const dispName = it.display_name || it.name;
       const imgInfo = resolveDisplayImg(it.id, it.thumb_url, true);
       return `
         <div class="${cls.join(' ')}" data-makeup-id="${escapeHtml(it.id)}">
+          ${buildFavCornerBtn('makeup', it.id, it.favorited)}
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
-          <div class="cloth-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+          <div class="cloth-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
           <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}</div>
         </div>
       `;
@@ -788,6 +954,7 @@
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-preview-box ${d.is_evolved ? 'owned-evo' : (d.owned ? 'owned-glow' : '')}">
+          ${buildFavCornerBtn('makeup', d.id, d.favorited)}
           <img ${buildImgAttrs(heroImg, '')} alt="">
         </div>
         <div class="detail-meta">
@@ -798,7 +965,7 @@
             <span>·</span>
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
-          <h2 class="detail-title">${escapeHtml(d.name)}</h2>
+          <h2 class="detail-title is-renamable" data-detail-ren-kind="makeup" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(d.display_name || d.name)}</h2>
           <div class="detail-suit">所属妆容套：${escapeHtml(d.set_name)}</div>
           <div class="detail-tags">${badgesHtml}</div>
         </div>
@@ -814,10 +981,55 @@
       ` : ''}
       ${renderDetailSourcesSection(d.sources)}
     `;
+    bindDetailMetaActions();
     $('detail-body').querySelectorAll('[data-jump-makeup]').forEach((el) => {
       el.addEventListener('click', () => openMakeupDetail(el.dataset.jumpMakeup));
     });
     $('detail-overlay').classList.remove('hidden');
+  }
+
+  function bindDetailMetaActions() {
+    const body = $('detail-body');
+    if (!body) return;
+    body.querySelectorAll('[data-fav-kind]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const kind = btn.dataset.favKind;
+        const id = btn.dataset.favId;
+        const res = await api()?.toggle_item_favorite(kind, id);
+        if (res && res.ok) {
+          btn.classList.toggle('is-fav', !!res.favorited);
+          btn.textContent = res.favorited ? '★' : '☆';
+          btn.title = res.favorited ? '取消收藏' : '收藏到仓库';
+          showToast(res.favorited ? '已收藏到仓库' : '已取消收藏');
+          if (state.nav === 'wardrobe') loadGallery(false);
+          else if (state.nav === 'makeup') loadMakeupGallery(false);
+          else if (state.nav === 'warehouse') loadWarehouse();
+        }
+      });
+    });
+    body.querySelectorAll('[data-detail-ren-kind]').forEach((titleEl) => {
+      titleEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kind = titleEl.dataset.detailRenKind;
+        const id = titleEl.dataset.detailRenId;
+        const curCustom = titleEl.dataset.detailRenVal || '';
+        startInlineRename(titleEl, curCustom || titleEl.textContent || '', {
+          placeholder: '输入自定义名称（留空恢复默认）',
+          onSave: async (val) => {
+            const res = await api()?.set_item_custom_name(kind, id, val);
+            if (res && res.ok) {
+              showToast(res.custom_name ? '已保存自定义名称' : '已恢复默认名称');
+              if (kind === 'makeup') openMakeupDetail(id);
+              else openClothDetail(id);
+              if (state.nav === 'wardrobe') loadGallery(false);
+              else if (state.nav === 'makeup') loadMakeupGallery(false);
+              else if (state.nav === 'warehouse') loadWarehouse();
+            }
+          },
+        });
+      });
+    });
   }
 
   async function openMakeupUnmatchedDetail(uid) {
@@ -853,12 +1065,43 @@
     const grid = $('wardrobe-grid');
     const empty = $('wardrobe-empty');
     if (!items || !items.length) {
+      grid.className = 'wardrobe-grid';
       grid.innerHTML = '';
       empty.classList.remove('hidden');
-      $('empty-text').textContent = source === 'unmatched' ? '太棒了，当前没有未匹配的截图' : '当前筛选条件下暂无服装';
+      $('empty-text').textContent = source === 'unmatched'
+        ? '太棒了，当前没有未匹配的截图'
+        : (source === 'unowned' ? '当前筛选条件下没有未获取的服装' : '当前筛选条件下暂无服装');
       return;
     }
     empty.classList.add('hidden');
+    if (source === 'unowned') {
+      grid.className = 'unowned-list';
+      grid.innerHTML = items.map((it) => {
+        const dispName = it.display_name || it.name;
+        const srcList = Array.isArray(it.sources) ? it.sources : [];
+        const srcStr = srcList.length ? srcList.join('、') : '获取信息敬请期待';
+        const isLong = srcStr.length > 26;
+        const imgInfo = resolveDisplayImg(it.id, it.thumb_url, false);
+        return `
+          <div class="unowned-row" data-cloth-id="${escapeHtml(it.id)}">
+            <div class="unowned-thumb-wrap">
+              ${buildFavCornerBtn('cloth', it.id, it.favorited)}
+              <img ${buildImgAttrs(imgInfo, '')} loading="lazy" alt="">
+            </div>
+            <div class="unowned-main">
+              <div class="unowned-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${it.suit_name ? ' · ' + escapeHtml(it.suit_name) : ''}</div>
+            </div>
+            <div class="unowned-source-col">
+              <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
+              ${isLong ? '<button class="unowned-expand-btn" type="button" data-expand-source="1">展开</button>' : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+    grid.className = 'wardrobe-grid';
     grid.innerHTML = items.map((it) => {
       if (source === 'unmatched') {
         return `
@@ -880,12 +1123,14 @@
         cls.push('tier-glow');
         stamp = `<span class="card-stamp glow">焕新</span>`;
       }
+      const dispName = it.display_name || it.name;
       const imgInfo = resolveDisplayImg(it.id, it.thumb_url, false);
       return `
         <div class="${cls.join(' ')}" data-cloth-id="${escapeHtml(it.id)}">
+          ${buildFavCornerBtn('cloth', it.id, it.favorited)}
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
-          <div class="cloth-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+          <div class="cloth-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
           <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
         </div>
       `;
@@ -940,6 +1185,7 @@
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div id="detail-preview-box" class="detail-preview-box ${previewBoxClass}">
+          ${buildFavCornerBtn('cloth', d.id, d.favorited)}
           <img id="detail-preview-img" src="${d.img_url}" alt="">
         </div>
         <div class="detail-meta">
@@ -950,7 +1196,7 @@
             <span>·</span>
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
-          <h2 class="detail-title">${escapeHtml(d.name)}</h2>
+          <h2 class="detail-title is-renamable" data-detail-ren-kind="cloth" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(d.display_name || d.name)}</h2>
           <div class="detail-suit">所属套装：${escapeHtml(d.suit_display)}</div>
           <div class="detail-tags">${badgesHtml}${tagsHtml}</div>
         </div>
@@ -982,7 +1228,8 @@
       ${renderDetailSourcesSection(d.sources)}
     `;
 
-    // 绑定形态切换点击
+    // 绑定形态切换点击 + 收藏与改名
+    bindDetailMetaActions();
     $('detail-body').querySelectorAll('.variant-card').forEach((card) => {
       card.addEventListener('click', () => {
         $('detail-body').querySelectorAll('.variant-card').forEach((c) => c.classList.remove('selected'));
@@ -1536,28 +1783,58 @@
     state.codeHelper.hoveredTile = null;
   }
 
-  // ==================== 页面 2.8：仓库（搭配码 & 自定义搭配码） ====================
+  // ==================== 页面 2.8：仓库（搭配码 / 部件自定义&收藏 / 集装箱） ====================
   async function loadWarehouse() {
     const a = api();
     if (!a) return;
     try {
       const q = state.warehouse.search || '';
-      const [resCodes, resCustom] = await Promise.all([
+      const [resCodes, resCustom, resItems, resCons] = await Promise.all([
         a.list_warehouse_outfit_codes(q),
         typeof a.list_custom_warehouse_outfit_codes === 'function'
           ? a.list_custom_warehouse_outfit_codes(q)
           : Promise.resolve({ ok: true, items: [], total: 0 }),
+        typeof a.query_warehouse_custom_items === 'function'
+          ? a.query_warehouse_custom_items({
+              sub_tab: state.warehouse.itemTab || 'all',
+              cat: state.warehouse.itemCat || '全部',
+              rarities: state.warehouse.itemRarities || [],
+              tags: state.warehouse.itemTags || [],
+              tag_mode: state.warehouse.itemTagMode || 'any',
+              search: q,
+              page: state.warehouse.page || 0,
+              page_size: state.warehouse.pageSize || 12,
+            })
+          : Promise.resolve({ ok: true, counts: { all: 0, cloth: 0, makeup: 0 }, total: 0, items: [] }),
+        typeof a.list_warehouse_containers === 'function'
+          ? a.list_warehouse_containers()
+          : Promise.resolve({ ok: true, containers: [], total: 0 }),
       ]);
       if (resCodes && resCodes.ok) {
         state.warehouse.items = resCodes.items || [];
         state.warehouse.total = Number(resCodes.total || 0);
-        $('wh-cnt-codes').textContent = String(state.warehouse.total);
+        if ($('wh-cnt-codes')) $('wh-cnt-codes').textContent = String(state.warehouse.total);
       }
       if (resCustom && resCustom.ok) {
         state.warehouse.customItems = resCustom.items || [];
         state.warehouse.customTotal = Number(resCustom.total || 0);
-        const cEl = $('wh-cnt-custom');
-        if (cEl) cEl.textContent = String(state.warehouse.customTotal);
+        if ($('wh-cnt-custom')) $('wh-cnt-custom').textContent = String(state.warehouse.customTotal);
+      }
+      if ($('wh-cnt-codes-all')) {
+        $('wh-cnt-codes-all').textContent = String((state.warehouse.total || 0) + (state.warehouse.customTotal || 0));
+      }
+      if (resItems && resItems.ok) {
+        state.warehouse.customPartItems = resItems.items || [];
+        state.warehouse.customPartCounts = resItems.counts || { all: 0, cloth: 0, makeup: 0 };
+        state.warehouse.customPartTotal = Number(resItems.total || 0);
+        if ($('wh-cnt-items')) $('wh-cnt-items').textContent = String(state.warehouse.customPartCounts.all || 0);
+        if ($('wh-cnt-item-all')) $('wh-cnt-item-all').textContent = String(state.warehouse.customPartCounts.all || 0);
+        if ($('wh-cnt-item-cloth')) $('wh-cnt-item-cloth').textContent = String(state.warehouse.customPartCounts.cloth || 0);
+        if ($('wh-cnt-item-makeup')) $('wh-cnt-item-makeup').textContent = String(state.warehouse.customPartCounts.makeup || 0);
+      }
+      if (resCons && resCons.ok) {
+        state.warehouse.containers = resCons.containers || [];
+        if ($('wh-cnt-containers')) $('wh-cnt-containers').textContent = String(resCons.total || 0);
       }
       renderWarehouseList();
     } catch (e) {
@@ -1565,10 +1842,127 @@
     }
   }
 
+  function renderWarehouseItemFilterBadge() {
+    const cnt = (state.warehouse.itemRarities || []).length + (state.warehouse.itemTags || []).length;
+    const badge = $('wh-item-filter-badge');
+    const btn = $('btn-open-wh-item-filter');
+    if (btn) btn.classList.toggle('has-active', cnt > 0);
+    if (badge) {
+      badge.textContent = String(cnt);
+      badge.classList.toggle('hidden', cnt === 0);
+    }
+  }
+
   function renderWarehouseList() {
     const listEl = $('warehouse-code-list');
     const emptyEl = $('warehouse-empty');
-    const isCustom = state.warehouse.tab === 'custom';
+    const tab = state.warehouse.tab || 'codes';
+
+    if ($('wh-sub-codes-bar')) $('wh-sub-codes-bar').classList.toggle('hidden', tab !== 'codes');
+    if ($('wh-sub-items-bar')) $('wh-sub-items-bar').classList.toggle('hidden', tab !== 'items');
+    if ($('btn-wh-new-container')) $('btn-wh-new-container').classList.toggle('hidden', tab !== 'containers');
+    renderWarehouseItemFilterBadge();
+
+    if (tab === 'containers') {
+      const q = (state.warehouse.search || '').toLowerCase();
+      const cons = (state.warehouse.containers || []).filter((c) => !q || String(c.name || '').toLowerCase().includes(q));
+      const infoEl = $('wh-pager-info');
+      if (infoEl) infoEl.textContent = `共 ${cons.length} 个集装箱`;
+      if ($('btn-wh-prev-page')) $('btn-wh-prev-page').disabled = true;
+      if ($('btn-wh-next-page')) $('btn-wh-next-page').disabled = true;
+      if (!cons.length) {
+        listEl.className = 'wh-container-grid';
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        $('wh-empty-text').textContent = '暂无集装箱分组，点击右上角「+ 新建集装箱」创建一个吧';
+        return;
+      }
+      emptyEl.classList.add('hidden');
+      listEl.className = 'wh-container-grid';
+      listEl.innerHTML = cons.map((con) => {
+        const expanded = !!state.warehouse.expandedContainers[con.id];
+        const prevs = (con.items || []).slice(0, 6).map((it) =>
+          it.thumb_url
+            ? `<img class="wh-preview-thumb" src="${it.thumb_url}" title="${escapeHtml(it.display_name)}" alt="">`
+            : `<div class="wh-preview-thumb tile-thumb-fallback" title="${escapeHtml(it.display_name)}">?</div>`
+        ).join('');
+        const extra = Math.max(0, (con.items || []).length - 6);
+        const rowsHtml = expanded
+          ? `<div class="wh-container-items">
+              ${(con.items || []).length ? con.items.map((it) => `
+                <div class="wh-container-item-row" data-box-open-kind="${escapeHtml(it.kind)}" data-box-open-id="${escapeHtml(it.id)}" data-box-open-code="${escapeHtml(it.code || '')}">
+                  ${it.thumb_url ? `<img class="wh-container-item-thumb" src="${it.thumb_url}" alt="">` : '<div class="wh-container-item-thumb tile-thumb-fallback">?</div>'}
+                  <div class="wh-container-item-info">
+                    <div class="wh-container-item-name">${escapeHtml(it.display_name)}</div>
+                    <div class="wh-container-item-sub">${escapeHtml(it.sub_label || '')}</div>
+                  </div>
+                  <button class="btn btn-danger-ghost btn-sm" type="button" data-box-rm-cid="${escapeHtml(con.id)}" data-box-rm-kind="${escapeHtml(it.kind)}" data-box-rm-id="${escapeHtml(it.id)}">移出</button>
+                </div>
+              `).join('') : '<div class="source-empty">集装箱暂无内容，可在搭配码或「部件自定义&收藏」卡片中选择加入</div>'}
+            </div>`
+          : '';
+        return `
+          <article class="atelier-card wh-container-card" data-container-id="${escapeHtml(con.id)}">
+            <div class="wh-container-head">
+              <div class="wh-container-name is-renamable" data-box-ren-id="${escapeHtml(con.id)}" data-box-ren-name="${escapeHtml(con.name)}" title="点击重命名集装箱">${escapeHtml(con.name)}</div>
+              <span class="wh-pill adopted mono">${con.item_count || 0} 项</span>
+            </div>
+            <div class="wh-preview-strip">${prevs}${extra > 0 ? `<span class="wh-preview-more mono">+${extra}</span>` : ''}</div>
+            <div class="wh-card-actions">
+              <button class="btn btn-primary btn-sm" type="button" data-box-toggle="${escapeHtml(con.id)}">${expanded ? '收起内容' : '查看内容'}</button>
+              <button class="btn btn-danger-ghost btn-sm" type="button" data-box-del="${escapeHtml(con.id)}" data-box-name="${escapeHtml(con.name)}">删除集装箱</button>
+            </div>
+            ${rowsHtml}
+          </article>
+        `;
+      }).join('');
+      return;
+    }
+
+    if (tab === 'items') {
+      const items = state.warehouse.customPartItems || [];
+      const total = Number(state.warehouse.customPartTotal || 0);
+      const pageSize = state.warehouse.pageSize || 12;
+      const totalPages = total ? Math.max(1, Math.ceil(total / pageSize)) : 0;
+      state.warehouse.totalPages = Math.max(1, totalPages);
+      state.warehouse.page = totalPages ? Math.min(Math.max(0, state.warehouse.page), totalPages - 1) : 0;
+      const infoEl = $('wh-pager-info');
+      if (infoEl) infoEl.textContent = `第 ${total ? state.warehouse.page + 1 : 0} / ${totalPages} 页（共 ${total} 件）`;
+      if ($('btn-wh-prev-page')) $('btn-wh-prev-page').disabled = !total || state.warehouse.page <= 0;
+      if ($('btn-wh-next-page')) $('btn-wh-next-page').disabled = !total || state.warehouse.page >= totalPages - 1;
+      updateJumpControls($('warehouse-page-jump'), $('btn-wh-page-jump'), total, totalPages);
+
+      if (!items.length) {
+        listEl.className = 'wardrobe-grid';
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        $('wh-empty-text').textContent = '暂无已自定义命名或收藏的部件（点击衣柜/妆容室图标右上角 ☆ 收藏或点击名称即可加入）';
+        return;
+      }
+      emptyEl.classList.add('hidden');
+      listEl.className = 'wardrobe-grid';
+      listEl.innerHTML = items.map((it) => {
+        const isMk = it.kind === 'makeup';
+        const imgInfo = resolveDisplayImg(it.id, it.thumb_url, isMk);
+        const cls = ['cloth-card'];
+        if (!it.owned) cls.push('unowned');
+        if (it.is_evolved || it.evolution_stage > 0) cls.push('tier-evo');
+        else if (it.glowed_up) cls.push('tier-glow');
+        const dispName = it.display_name || it.name;
+        return `
+          <div class="${cls.join(' ')}" data-wh-item-kind="${escapeHtml(it.kind)}" data-wh-item-id="${escapeHtml(it.id)}">
+            ${buildFavCornerBtn(it.kind, it.id, it.favorited)}
+            <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
+            <div class="cloth-name is-renamable" data-rename-kind="${escapeHtml(it.kind)}" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
+            <div class="wh-item-card-foot">${buildContainerSelect(it.kind, it.id)}</div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    const isCustom = state.warehouse.codeTab === 'custom';
     const items = isCustom ? (state.warehouse.customItems || []) : (state.warehouse.items || []);
     const total = items.length;
     const pageSize = state.warehouse.pageSize || 12;
@@ -1587,16 +1981,17 @@
     updateJumpControls($('warehouse-page-jump'), $('btn-wh-page-jump'), total, totalPages);
 
     if (!total) {
+      listEl.className = 'wh-code-grid';
       listEl.innerHTML = '';
       emptyEl.classList.remove('hidden');
       if (state.warehouse.search) {
         $('wh-empty-text').textContent = isCustom
           ? '没有符合搜索条件的自定义搭配码'
-          : '没有符合搜索条件的已保存搭配码';
+          : '没有符合搜索条件的外部搭配码';
       } else {
         $('wh-empty-text').textContent = isCustom
           ? '暂无自定义搭配码（采纳平替后点击「自定义保存」即可收录）'
-          : '暂无已保存的搭配码';
+          : '暂无已保存的外部搭配码';
       }
       return;
     }
@@ -1605,6 +2000,7 @@
     const pageItems = items.slice(start, start + pageSize);
 
     emptyEl.classList.add('hidden');
+    listEl.className = 'wh-code-grid';
     listEl.innerHTML = pageItems.map((rec) => {
       const previews = (rec.preview_items || []).slice(0, 7);
       const extraCnt = Math.max(0, (rec.cloth_count || 0) + (rec.makeup_count || 0) - previews.length);
@@ -1631,12 +2027,13 @@
       const timeStr = String(rec.updated_at || rec.created_at || '').replace('T', ' ').slice(0, 16);
       const noteHtml = rec.note ? `<div class="wh-card-note">${escapeHtml(rec.note)}</div>` : '';
       const recKey = isCustom ? rec.id : rec.code;
+      const boxKind = isCustom ? 'custom_code' : 'code';
 
       return `
         <article class="atelier-card wh-code-card" data-wh-id="${escapeHtml(recKey)}" data-wh-code="${escapeHtml(rec.code)}" data-wh-kind="${isCustom ? 'custom' : 'codes'}">
           <div class="wh-card-top">
             <div style="min-width:0;flex:1;">
-              <div class="wh-card-title">${escapeHtml(rec.title || rec.code)}</div>
+              <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="点击修改搭配码名称">${escapeHtml(rec.title || rec.code)}</div>
               ${noteHtml}
             </div>
             <button class="code-chip-copy" type="button" data-wh-action="copy" title="点击复制原搭配码">${escapeHtml(rec.code)}</button>
@@ -1652,6 +2049,7 @@
           <div class="wh-card-actions">
             <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">查看</button>
             <button class="btn btn-secondary btn-sm" type="button" data-wh-action="edit">备注</button>
+            ${buildContainerSelect(boxKind, recKey)}
             <button class="btn btn-danger-ghost btn-sm" type="button" data-wh-action="delete">删除</button>
           </div>
         </article>
@@ -2346,6 +2744,7 @@
       state.mkCat = '全部';
       state.mkRarities = [];
       state.mkStyles = [];
+      state.mkSourceGroups = [];
       state.mkSearch = '';
       state.mkPage = 0;
       $('mk-filter-cat').value = '全部';
@@ -2394,8 +2793,53 @@
         if (e.key === 'Enter') doMkJump();
       });
     }
-    $('makeup-grid').addEventListener('click', (e) => {
-      const card = e.target.closest('.cloth-card');
+    const handleSharedCardInteraction = async (e, reloadFn) => {
+      const favBtn = e.target.closest('[data-fav-kind]');
+      if (favBtn) {
+        e.stopPropagation();
+        const res = await api()?.toggle_item_favorite(favBtn.dataset.favKind, favBtn.dataset.favId);
+        if (res && res.ok) {
+          favBtn.classList.toggle('is-fav', !!res.favorited);
+          favBtn.textContent = res.favorited ? '★' : '☆';
+          favBtn.title = res.favorited ? '取消收藏' : '收藏到仓库';
+          showToast(res.favorited ? '已收藏到仓库' : '已取消收藏');
+        }
+        return true;
+      }
+      const expBtn = e.target.closest('[data-expand-source]');
+      if (expBtn) {
+        e.stopPropagation();
+        const txtEl = expBtn.parentElement && expBtn.parentElement.querySelector('.unowned-source-text');
+        if (txtEl) {
+          const isExp = txtEl.classList.toggle('is-expanded');
+          expBtn.textContent = isExp ? '收起' : '展开';
+        }
+        return true;
+      }
+      const renEl = e.target.closest('[data-rename-kind]');
+      if (renEl) {
+        e.stopPropagation();
+        const kind = renEl.dataset.renameKind;
+        const id = renEl.dataset.renameId;
+        const curCustom = renEl.dataset.renameVal || '';
+        startInlineRename(renEl, curCustom || renEl.textContent || '', {
+          placeholder: '输入自定义名称（留空恢复默认）',
+          onSave: async (val) => {
+            const res = await api()?.set_item_custom_name(kind, id, val);
+            if (res && res.ok) {
+              showToast(res.custom_name ? '已保存自定义名称' : '已恢复默认名称');
+              if (typeof reloadFn === 'function') reloadFn();
+            }
+          },
+        });
+        return true;
+      }
+      return false;
+    };
+
+    $('makeup-grid').addEventListener('click', async (e) => {
+      if (await handleSharedCardInteraction(e, () => loadMakeupGallery(false))) return;
+      const card = e.target.closest('.cloth-card, .unowned-row');
       if (!card) return;
       if (card.dataset.mkUnmatchedId) {
         openMakeupUnmatchedDetail(card.dataset.mkUnmatchedId);
@@ -2444,12 +2888,14 @@
         const val = chip.dataset.rmVal;
         if (sc === 'makeup') {
           if (sec === '1') state.mkRarities = state.mkRarities.filter((x) => x !== val);
+          else if (sec === '3') state.mkSourceGroups = (state.mkSourceGroups || []).filter((x) => x !== val);
           else state.mkStyles = state.mkStyles.filter((x) => x !== val);
           state.mkPage = 0;
           renderActiveFilterBar('makeup');
           loadMakeupGallery(false);
         } else {
           if (sec === '1') state.rarities = state.rarities.filter((x) => x !== val);
+          else if (sec === '3') state.sourceGroups = (state.sourceGroups || []).filter((x) => x !== val);
           else state.tags = state.tags.filter((x) => x !== val);
           state.page = 0;
           renderActiveFilterBar('wardrobe');
@@ -2464,7 +2910,9 @@
       if (!chip) return;
       const sec = chip.dataset.chipSec;
       const val = chip.dataset.chipVal;
-      const arr = sec === '1' ? state.filterModal.draftSec1 : state.filterModal.draftSec2;
+      const arr = sec === '1'
+        ? state.filterModal.draftSec1
+        : (sec === '3' ? state.filterModal.draftSec3 : state.filterModal.draftSec2);
       const idx = arr.indexOf(val);
       if (idx >= 0) arr.splice(idx, 1);
       else arr.push(val);
@@ -2472,6 +2920,7 @@
     };
     $('filter-sec1-grid').addEventListener('click', toggleModalChip);
     $('filter-sec2-grid').addEventListener('click', toggleModalChip);
+    if ($('filter-sec3-grid')) $('filter-sec3-grid').addEventListener('click', toggleModalChip);
     $('btn-clear-sec1').addEventListener('click', () => {
       state.filterModal.draftSec1 = [];
       renderFilterModalBody();
@@ -2480,6 +2929,12 @@
       state.filterModal.draftSec2 = [];
       renderFilterModalBody();
     });
+    if ($('btn-clear-sec3')) {
+      $('btn-clear-sec3').addEventListener('click', () => {
+        state.filterModal.draftSec3 = [];
+        renderFilterModalBody();
+      });
+    }
     $('filter-tag-mode-wrap').addEventListener('click', (e) => {
       const btn = e.target.closest('.mini-mode-btn');
       if (!btn) return;
@@ -2489,6 +2944,7 @@
     $('btn-modal-reset-filter').addEventListener('click', () => {
       state.filterModal.draftSec1 = [];
       state.filterModal.draftSec2 = [];
+      state.filterModal.draftSec3 = [];
       state.filterModal.draftTagMode = 'any';
       renderFilterModalBody();
     });
@@ -2502,13 +2958,22 @@
       if (fm.scope === 'makeup') {
         state.mkRarities = fm.draftSec1.slice();
         state.mkStyles = fm.draftSec2.slice();
+        state.mkSourceGroups = (fm.draftSec3 || []).slice();
         state.mkPage = 0;
         renderActiveFilterBar('makeup');
         closeFilterModal();
         loadMakeupGallery(false);
+      } else if (fm.scope === 'wh-item') {
+        state.warehouse.itemRarities = fm.draftSec1.slice();
+        state.warehouse.itemTags = fm.draftSec2.slice();
+        state.warehouse.itemTagMode = fm.draftTagMode || 'any';
+        state.warehouse.page = 0;
+        closeFilterModal();
+        loadWarehouse();
       } else {
         state.rarities = fm.draftSec1.slice();
         state.tags = fm.draftSec2.slice();
+        state.sourceGroups = (fm.draftSec3 || []).slice();
         state.tagMode = fm.draftTagMode || 'any';
         state.page = 0;
         renderActiveFilterBar('wardrobe');
@@ -2529,6 +2994,7 @@
       state.cat = '全部';
       state.rarities = [];
       state.tags = [];
+      state.sourceGroups = [];
       state.tagMode = 'any';
       state.search = '';
       state.page = 0;
@@ -2579,8 +3045,9 @@
       });
     }
 
-    $('wardrobe-grid').addEventListener('click', (e) => {
-      const card = e.target.closest('.cloth-card');
+    $('wardrobe-grid').addEventListener('click', async (e) => {
+      if (await handleSharedCardInteraction(e, () => loadGallery(false))) return;
+      const card = e.target.closest('.cloth-card, .unowned-row');
       if (!card) return;
       if (card.dataset.unmatchedId) {
         openUnmatchedDetail(card.dataset.unmatchedId);
@@ -2736,9 +3203,76 @@
           b.classList.toggle('active', b.dataset.whTab === state.warehouse.tab);
         });
         $('warehouse-list-wrap').scrollTop = 0;
+        if (state.warehouse.tab === 'items') loadWarehouse();
+        else renderWarehouseList();
+      });
+    });
+
+    document.querySelectorAll('#page-warehouse [data-wh-code-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.warehouse.codeTab = btn.dataset.whCodeTab || 'ext';
+        state.warehouse.page = 0;
+        document.querySelectorAll('#page-warehouse [data-wh-code-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.whCodeTab === state.warehouse.codeTab);
+        });
+        $('warehouse-list-wrap').scrollTop = 0;
         renderWarehouseList();
       });
     });
+
+    document.querySelectorAll('#page-warehouse [data-wh-item-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.warehouse.itemTab = btn.dataset.whItemTab || 'all';
+        state.warehouse.page = 0;
+        document.querySelectorAll('#page-warehouse [data-wh-item-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.whItemTab === state.warehouse.itemTab);
+        });
+        $('warehouse-list-wrap').scrollTop = 0;
+        loadWarehouse();
+      });
+    });
+
+    if ($('wh-item-filter-cat')) {
+      $('wh-item-filter-cat').addEventListener('change', (e) => {
+        state.warehouse.itemCat = e.target.value;
+        state.warehouse.page = 0;
+        loadWarehouse();
+      });
+    }
+    if ($('btn-open-wh-item-filter')) {
+      $('btn-open-wh-item-filter').addEventListener('click', () => openFilterModal('wh-item'));
+    }
+    if ($('btn-reset-wh-item-filter')) {
+      $('btn-reset-wh-item-filter').addEventListener('click', () => {
+        state.warehouse.itemCat = '全部';
+        state.warehouse.itemRarities = [];
+        state.warehouse.itemTags = [];
+        state.warehouse.itemTagMode = 'any';
+        state.warehouse.search = '';
+        state.warehouse.page = 0;
+        if ($('wh-item-filter-cat')) $('wh-item-filter-cat').value = '全部';
+        if ($('wh-search-input')) $('wh-search-input').value = '';
+        loadWarehouse();
+      });
+    }
+    if ($('btn-wh-new-container')) {
+      $('btn-wh-new-container').addEventListener('click', async () => {
+        const name = window.prompt('请输入新集装箱的名称：', '');
+        if (name === null) return;
+        const trimmed = name.trim();
+        if (!trimmed) {
+          showToast('集装箱名称不能为空');
+          return;
+        }
+        const res = await api()?.create_warehouse_container(trimmed);
+        if (res && res.ok) {
+          showToast(`已创建集装箱「${trimmed}」`);
+          loadWarehouse();
+        } else {
+          showToast((res && res.error) || '创建失败');
+        }
+      });
+    }
 
     $('wh-search-input').addEventListener('input', (e) => {
       state.warehouse.search = e.target.value.trim();
@@ -2754,7 +3288,8 @@
         if (state.warehouse.page > 0) {
           state.warehouse.page--;
           $('warehouse-list-wrap').scrollTop = 0;
-          renderWarehouseList();
+          if (state.warehouse.tab === 'items') loadWarehouse();
+          else renderWarehouseList();
         }
       });
     }
@@ -2763,7 +3298,8 @@
         if (state.warehouse.page < state.warehouse.totalPages - 1) {
           state.warehouse.page++;
           $('warehouse-list-wrap').scrollTop = 0;
-          renderWarehouseList();
+          if (state.warehouse.tab === 'items') loadWarehouse();
+          else renderWarehouseList();
         }
       });
     }
@@ -2777,7 +3313,8 @@
         writeStoredPageSize('nikki_ps_warehouse', nextSize);
         state.warehouse.page = 0;
         $('warehouse-list-wrap').scrollTop = 0;
-        renderWarehouseList();
+        if (state.warehouse.tab === 'items') loadWarehouse();
+        else renderWarehouseList();
       });
     }
     const doWhJump = () => {
@@ -2785,7 +3322,8 @@
       if (target === null || target === state.warehouse.page) return;
       state.warehouse.page = target;
       $('warehouse-list-wrap').scrollTop = 0;
-      renderWarehouseList();
+      if (state.warehouse.tab === 'items') loadWarehouse();
+      else renderWarehouseList();
     };
     if ($('btn-wh-page-jump')) $('btn-wh-page-jump').addEventListener('click', doWhJump);
     if ($('warehouse-page-jump')) {
@@ -2794,7 +3332,123 @@
       });
     }
 
+    $('warehouse-code-list').addEventListener('change', async (e) => {
+      const sel = e.target.closest('[data-add-box-kind]');
+      if (!sel) return;
+      const boxId = sel.value;
+      if (!boxId) return;
+      const kind = sel.dataset.addBoxKind;
+      const itemId = sel.dataset.addBoxId;
+      sel.value = '';
+      const res = await api()?.add_to_warehouse_container(boxId, kind, itemId);
+      if (res && res.ok) {
+        const box = (state.warehouse.containers || []).find((c) => c.id === boxId);
+        showToast(res.added ? `已加入集装箱「${(box && box.name) || ''}」` : '该项已在目标集装箱中');
+        loadWarehouse();
+      } else {
+        showToast((res && res.error) || '加入失败');
+      }
+    });
+
     $('warehouse-code-list').addEventListener('click', async (e) => {
+      if (e.target.closest('.wh-container-select')) return;
+      if (await handleSharedCardInteraction(e, () => loadWarehouse())) return;
+
+      // 搭配码标题就地改名
+      const codeRen = e.target.closest('[data-code-ren-id]');
+      if (codeRen) {
+        e.stopPropagation();
+        const kind = codeRen.dataset.codeRenKind;
+        const id = codeRen.dataset.codeRenId;
+        const note = codeRen.dataset.codeRenNote || '';
+        const oldTitle = codeRen.textContent || '';
+        startInlineRename(codeRen, oldTitle, {
+          onSave: async (val) => {
+            if (!val || val === oldTitle) return;
+            const res = kind === 'custom'
+              ? await api()?.update_custom_warehouse_outfit_code(id, val, note)
+              : await api()?.update_warehouse_outfit_code(id, val, note);
+            if (res && res.ok) {
+              showToast('已更新搭配码名称');
+              loadWarehouse();
+            }
+          },
+        });
+        return;
+      }
+
+      // 集装箱操作
+      const boxRen = e.target.closest('[data-box-ren-id]');
+      if (boxRen) {
+        e.stopPropagation();
+        const cid = boxRen.dataset.boxRenId;
+        const oldName = boxRen.dataset.boxRenName || '';
+        startInlineRename(boxRen, oldName, {
+          onSave: async (val) => {
+            if (!val || val === oldName) return;
+            const res = await api()?.rename_warehouse_container(cid, val);
+            if (res && res.ok) {
+              showToast('已更新集装箱名称');
+              loadWarehouse();
+            }
+          },
+        });
+        return;
+      }
+      const boxToggle = e.target.closest('[data-box-toggle]');
+      if (boxToggle) {
+        const cid = boxToggle.dataset.boxToggle;
+        state.warehouse.expandedContainers[cid] = !state.warehouse.expandedContainers[cid];
+        renderWarehouseList();
+        return;
+      }
+      const boxDel = e.target.closest('[data-box-del]');
+      if (boxDel) {
+        const cid = boxDel.dataset.boxDel;
+        const name = boxDel.dataset.boxName || cid;
+        const ok = await openConfirmModal('删除集装箱', `确定删除集装箱 <span class="confirm-highlight">${escapeHtml(name)}</span> 吗？（不会删除里面的搭配码或收藏部件本身）`, '确认删除');
+        if (!ok) return;
+        const res = await api()?.delete_warehouse_container(cid);
+        if (res && res.ok) {
+          showToast('已删除集装箱');
+          loadWarehouse();
+        }
+        return;
+      }
+      const boxRm = e.target.closest('[data-box-rm-cid]');
+      if (boxRm) {
+        e.stopPropagation();
+        const res = await api()?.remove_from_warehouse_container(boxRm.dataset.boxRmCid, boxRm.dataset.boxRmKind, boxRm.dataset.boxRmId);
+        if (res && res.ok) {
+          showToast('已从集装箱移出');
+          loadWarehouse();
+        }
+        return;
+      }
+      const boxOpen = e.target.closest('[data-box-open-kind]');
+      if (boxOpen) {
+        const k = boxOpen.dataset.boxOpenKind;
+        const id = boxOpen.dataset.boxOpenId;
+        if (k === 'cloth') openClothDetail(id);
+        else if (k === 'makeup') openMakeupDetail(id);
+        else if (k === 'code') {
+          const rec = (state.warehouse.items || []).find((x) => x.code === id);
+          if (rec) openWarehouseViewModal(rec, false);
+        } else if (k === 'custom_code') {
+          const rec = (state.warehouse.customItems || []).find((x) => x.id === id);
+          if (rec) openWarehouseViewModal(rec, true);
+        }
+        return;
+      }
+
+      // 仓库「部件自定义&收藏」卡片点击查看详情
+      const whItemCard = e.target.closest('[data-wh-item-kind]');
+      if (whItemCard) {
+        if (whItemCard.dataset.whItemKind === 'makeup') openMakeupDetail(whItemCard.dataset.whItemId);
+        else openClothDetail(whItemCard.dataset.whItemId);
+        return;
+      }
+
       const btn = e.target.closest('[data-wh-action]');
       if (!btn) return;
       const card = btn.closest('.wh-code-card');
@@ -2822,7 +3476,7 @@
       if (action === 'delete') {
         const label = isCustom ? (rec ? rec.title : recId) : code;
         const ok = await openConfirmModal(
-          isCustom ? '移除自定义搭配码' : '移除仓库搭配码',
+          isCustom ? '移除自定义搭配码' : '移除外部搭配码',
           `确定从仓库移除 <span class="confirm-highlight">${escapeHtml(label)}</span> 吗？`,
           '确认移除'
         );

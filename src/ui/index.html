@@ -239,6 +239,7 @@
               <button class="seg-btn active" data-source="my" type="button">我的衣柜 <span id="cnt-my" class="mono">0</span></button>
               <button class="seg-btn" data-source="all" type="button">全量总库 <span id="cnt-all" class="mono">0</span></button>
               <button class="seg-btn" data-source="unmatched" type="button">未匹配 <span id="cnt-unmatched" class="mono">0</span></button>
+              <button class="seg-btn" data-source="unowned" type="button">查看获取 <span id="cnt-unowned" class="mono">0</span></button>
             </div>
 
             <div class="filter-top-right">
@@ -325,6 +326,7 @@
               <button class="seg-btn active" data-mk-source="my" type="button">我的妆容 <span id="mk-cnt-my" class="mono">0</span></button>
               <button class="seg-btn" data-mk-source="all" type="button">妆容总库 <span id="mk-cnt-all" class="mono">0</span></button>
               <button class="seg-btn" data-mk-source="unmatched" type="button">未匹配 <span id="mk-cnt-unmatched" class="mono">0</span></button>
+              <button class="seg-btn" data-mk-source="unowned" type="button">查看获取 <span id="mk-cnt-unowned" class="mono">0</span></button>
             </div>
 
             <div class="filter-top-right">
@@ -447,8 +449,9 @@
         <div class="atelier-card filter-bar">
           <div class="filter-row-top">
             <div class="segmented" role="tablist">
-              <button class="seg-btn active" data-wh-tab="codes" type="button">搭配码 <span id="wh-cnt-codes" class="mono">0</span></button>
-              <button class="seg-btn" data-wh-tab="custom" type="button">自定义搭配码 <span id="wh-cnt-custom" class="mono">0</span></button>
+              <button class="seg-btn active" data-wh-tab="codes" type="button">搭配码 <span id="wh-cnt-codes-all" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-tab="items" type="button">部件自定义&amp;收藏 <span id="wh-cnt-items" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-tab="containers" type="button">集装箱 <span id="wh-cnt-containers" class="mono">0</span></button>
             </div>
             <div class="filter-top-right">
               <div class="search-box">
@@ -458,8 +461,38 @@
                 </svg>
                 <input id="wh-search-input" type="text" placeholder="搜索搭配码、名称或备注">
               </div>
+              <button id="btn-wh-new-container" class="btn btn-primary btn-sm hidden" type="button">+ 新建集装箱</button>
               <button id="btn-refresh-warehouse" class="btn btn-secondary btn-sm" type="button">刷新</button>
             </div>
+          </div>
+
+          <!-- 搭配码 三级目录 -->
+          <div id="wh-sub-codes-bar" class="filter-row-bottom">
+            <div class="segmented segmented-sm" role="tablist">
+              <button class="seg-btn active" data-wh-code-tab="ext" type="button">外部搭配码 <span id="wh-cnt-codes" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-code-tab="custom" type="button">自定义搭配码 <span id="wh-cnt-custom" class="mono">0</span></button>
+            </div>
+          </div>
+
+          <!-- 部件自定义&收藏 三级目录与筛选 -->
+          <div id="wh-sub-items-bar" class="filter-row-bottom hidden">
+            <div class="segmented segmented-sm" role="tablist">
+              <button class="seg-btn active" data-wh-item-tab="all" type="button">全部 <span id="wh-cnt-item-all" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-item-tab="cloth" type="button">部件区域 <span id="wh-cnt-item-cloth" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-item-tab="makeup" type="button">妆容区域 <span id="wh-cnt-item-makeup" class="mono">0</span></button>
+            </div>
+            <label class="select-wrap">
+              <span>部位</span>
+              <select id="wh-item-filter-cat"></select>
+            </label>
+            <button id="btn-open-wh-item-filter" class="filter-trigger-btn" type="button">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M3 4.5H17L11.8 10.6V15.4L8.2 17V10.6L3 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              </svg>
+              <span>星级与标签筛选</span>
+              <span id="wh-item-filter-badge" class="filter-count-badge mono hidden">0</span>
+            </button>
+            <button id="btn-reset-wh-item-filter" class="btn-link" type="button">重置筛选</button>
           </div>
         </div>
 
@@ -977,6 +1010,15 @@
             <button id="btn-clear-sec2" class="btn-link filter-sec-clear hidden" type="button">清空</button>
           </div>
           <div id="filter-sec2-grid" class="filter-chip-grid filter-chip-scroll"></div>
+        </div>
+        <!-- 板块 3：获取方式大类多选（仅「查看获取」显示） -->
+        <div id="filter-sec3-wrap" class="filter-section hidden">
+          <div class="filter-sec-head">
+            <span class="filter-sec-title">获取方式</span>
+            <span id="filter-sec3-meta" class="filter-sec-meta">不限（可多选）</span>
+            <button id="btn-clear-sec3" class="btn-link filter-sec-clear hidden" type="button">清空</button>
+          </div>
+          <div id="filter-sec3-grid" class="filter-chip-grid"></div>
         </div>
       </div>
 

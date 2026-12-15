@@ -1313,14 +1313,25 @@ class OutfitCodeAnalyzer:
 
 
 class _WarehouseStore:
-    """仓库持久化存储（当前包含「搭配码」子分区）。"""
+    """仓库持久化存储（搭配码、自定义搭配码、部件自定义命名、收藏、集装箱分组）。"""
 
     def __init__(self, path: Path | None = None) -> None:
         self._explicit_path = path
         self._last_path: Path | None = None
         self._lock = threading.Lock()
-        self._data: dict[str, Any] = {"version": 2, "outfit_codes": [], "custom_outfit_codes": []}
+        self._data: dict[str, Any] = self._empty_data()
         self._loaded = False
+
+    @staticmethod
+    def _empty_data() -> dict[str, Any]:
+        return {
+            "version": 3,
+            "outfit_codes": [],
+            "custom_outfit_codes": [],
+            "custom_names": {"cloth": {}, "makeup": {}},
+            "favorites": {"cloth": [], "makeup": []},
+            "containers": [],
+        }
 
     @property
     def path(self) -> Path:
@@ -1341,16 +1352,32 @@ class _WarehouseStore:
                 if isinstance(loaded, dict):
                     codes = loaded.get("outfit_codes")
                     customs = loaded.get("custom_outfit_codes")
+                    raw_names = loaded.get("custom_names")
+                    names_cloth = raw_names.get("cloth") if isinstance(raw_names, dict) and isinstance(raw_names.get("cloth"), dict) else {}
+                    names_mk = raw_names.get("makeup") if isinstance(raw_names, dict) and isinstance(raw_names.get("makeup"), dict) else {}
+                    raw_favs = loaded.get("favorites")
+                    fav_cloth = raw_favs.get("cloth") if isinstance(raw_favs, dict) and isinstance(raw_favs.get("cloth"), list) else []
+                    fav_mk = raw_favs.get("makeup") if isinstance(raw_favs, dict) and isinstance(raw_favs.get("makeup"), list) else []
+                    containers = loaded.get("containers")
                     self._data = {
-                        "version": 2,
+                        "version": 3,
                         "outfit_codes": codes if isinstance(codes, list) else [],
                         "custom_outfit_codes": customs if isinstance(customs, list) else [],
+                        "custom_names": {
+                            "cloth": {str(k): str(v) for k, v in names_cloth.items() if str(v).strip()},
+                            "makeup": {str(k): str(v) for k, v in names_mk.items() if str(v).strip()},
+                        },
+                        "favorites": {
+                            "cloth": list(dict.fromkeys(str(x) for x in fav_cloth if str(x).strip())),
+                            "makeup": list(dict.fromkeys(str(x) for x in fav_mk if str(x).strip())),
+                        },
+                        "containers": [c for c in (containers if isinstance(containers, list) else []) if isinstance(c, dict) and c.get("id")],
                     }
                     self._loaded = True
                     return self._data
             except Exception:
                 pass
-        self._data = {"version": 2, "outfit_codes": [], "custom_outfit_codes": []}
+        self._data = self._empty_data()
         self._loaded = True
         return self._data
 
@@ -1466,6 +1493,7 @@ class _WarehouseStore:
             data["outfit_codes"] = [rec for rec in data["outfit_codes"] if rec.get("code") != norm]
             removed = before - len(data["outfit_codes"])
             if removed > 0:
+                self._prune_container_ref("code", norm)
                 self._save()
                 return {"ok": True, "removed": removed, "count": len(data["outfit_codes"])}
         return {"ok": False, "error": "未找到该搭配码记录", "count": len(data["outfit_codes"])}
@@ -1646,6 +1674,7 @@ class _WarehouseStore:
             data["custom_outfit_codes"] = [rec for rec in lst if rec.get("id") != custom_id]
             removed = before - len(data["custom_outfit_codes"])
             if removed > 0:
+                self._prune_container_ref("custom_code", custom_id)
                 self._save()
                 return {"ok": True, "removed": removed, "count": len(data["custom_outfit_codes"])}
         return {"ok": False, "error": "未找到该自定义搭配记录", "count": len(data.get("custom_outfit_codes", []))}
@@ -1694,3 +1723,155 @@ class _WarehouseStore:
             "filtered_total": len(filtered),
             "items": filtered,
         }
+
+    # -------------------- 部件自定义命名 / 收藏 / 集装箱 --------------------
+    def _prune_container_ref(self, kind: str, item_id: str) -> None:
+        k = str(kind or "")
+        iid = str(item_id or "")
+        for con in self._data.get("containers", []):
+            items = con.get("items")
+            if isinstance(items, list):
+                con["items"] = [it for it in items if not (str(it.get("kind", "")) == k and str(it.get("id", "")) == iid)]
+
+    def get_user_meta(self) -> dict[str, Any]:
+        with self._lock:
+            data = self._load(force=False)
+            cn = data.get("custom_names") or {}
+            fv = data.get("favorites") or {}
+            return {
+                "custom_names": {
+                    "cloth": dict(cn.get("cloth") or {}),
+                    "makeup": dict(cn.get("makeup") or {}),
+                },
+                "favorites": {
+                    "cloth": list(fv.get("cloth") or []),
+                    "makeup": list(fv.get("makeup") or []),
+                },
+            }
+
+    def set_item_custom_name(self, kind: str, item_id: str, name: str) -> dict[str, Any]:
+        k = "makeup" if str(kind).strip().lower() == "makeup" else "cloth"
+        iid = str(item_id or "").strip()
+        if not iid:
+            return {"ok": False, "error": "部件 ID 无效"}
+        cleaned = str(name or "").strip()[:64]
+        with self._lock:
+            data = self._load(force=False)
+            bucket = data.setdefault("custom_names", {"cloth": {}, "makeup": {}}).setdefault(k, {})
+            if cleaned:
+                bucket[iid] = cleaned
+            else:
+                bucket.pop(iid, None)
+            self._save()
+            return {"ok": True, "kind": k, "id": iid, "custom_name": cleaned}
+
+    def toggle_item_favorite(self, kind: str, item_id: str) -> dict[str, Any]:
+        k = "makeup" if str(kind).strip().lower() == "makeup" else "cloth"
+        iid = str(item_id or "").strip()
+        if not iid:
+            return {"ok": False, "error": "部件 ID 无效"}
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.setdefault("favorites", {"cloth": [], "makeup": []}).setdefault(k, [])
+            if iid in lst:
+                lst.remove(iid)
+                fav = False
+            else:
+                lst.append(iid)
+                fav = True
+            self._save()
+            return {"ok": True, "kind": k, "id": iid, "favorited": fav}
+
+    def list_containers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            data = self._load(force=False)
+            out = []
+            for con in data.get("containers", []):
+                c = dict(con)
+                c["items"] = [dict(it) for it in (con.get("items") or []) if isinstance(it, dict)]
+                out.append(c)
+            out.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
+            return out
+
+    def create_container(self, name: str) -> dict[str, Any]:
+        cleaned = str(name or "").strip()[:48]
+        if not cleaned:
+            return {"ok": False, "error": "集装箱名称不能为空"}
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        cid = f"box_{dt.datetime.now().strftime('%Y%m%d%H%M%S_%f')}"
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.setdefault("containers", [])
+            rec = {
+                "id": cid,
+                "name": cleaned,
+                "created_at": now,
+                "updated_at": now,
+                "items": [],
+            }
+            lst.append(rec)
+            self._save()
+            return {"ok": True, "container": dict(rec)}
+
+    def rename_container(self, container_id: str, name: str) -> dict[str, Any]:
+        cid = str(container_id or "").strip()
+        cleaned = str(name or "").strip()[:48]
+        if not cleaned:
+            return {"ok": False, "error": "集装箱名称不能为空"}
+        with self._lock:
+            data = self._load(force=False)
+            for con in data.get("containers", []):
+                if str(con.get("id")) == cid:
+                    con["name"] = cleaned
+                    con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "container": dict(con)}
+        return {"ok": False, "error": "未找到该集装箱"}
+
+    def delete_container(self, container_id: str) -> dict[str, Any]:
+        cid = str(container_id or "").strip()
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.get("containers", [])
+            before = len(lst)
+            data["containers"] = [c for c in lst if str(c.get("id")) != cid]
+            if len(data["containers"]) < before:
+                self._save()
+                return {"ok": True}
+        return {"ok": False, "error": "未找到该集装箱"}
+
+    def add_to_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
+        cid = str(container_id or "").strip()
+        k = str(kind or "").strip().lower()
+        iid = str(item_id or "").strip()
+        if k not in ("code", "custom_code", "cloth", "makeup") or not iid:
+            return {"ok": False, "error": "无效的分组对象"}
+        with self._lock:
+            data = self._load(force=False)
+            for con in data.get("containers", []):
+                if str(con.get("id")) == cid:
+                    items = con.setdefault("items", [])
+                    exists = any(str(it.get("kind")) == k and str(it.get("id")) == iid for it in items)
+                    if not exists:
+                        items.append({"kind": k, "id": iid})
+                        con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                        self._save()
+                    return {"ok": True, "added": not exists, "container": dict(con)}
+        return {"ok": False, "error": "未找到该集装箱"}
+
+    def remove_from_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
+        cid = str(container_id or "").strip()
+        k = str(kind or "").strip().lower()
+        iid = str(item_id or "").strip()
+        with self._lock:
+            data = self._load(force=False)
+            for con in data.get("containers", []):
+                if str(con.get("id")) == cid:
+                    items = con.get("items") or []
+                    before = len(items)
+                    con["items"] = [it for it in items if not (str(it.get("kind")) == k and str(it.get("id")) == iid)]
+                    if len(con["items"]) < before:
+                        con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                        self._save()
+                    return {"ok": True, "removed": before - len(con["items"]), "container": dict(con)}
+        return {"ok": False, "error": "未找到该集装箱"}
