@@ -318,10 +318,51 @@ def fetch_outfit_payload(
             tmp = primary_cache.with_suffix(".tmp")
             tmp.write_text(raw_text, encoding="utf-8")
             tmp.replace(primary_cache)
+            _enforce_cache_size_limit(primary_cache.parent, keep_file=primary_cache)
         except OSError:
             pass
 
     return obj_id, raw_text, parsed, False
+
+
+def _enforce_cache_size_limit(
+    cache_dir: Path,
+    max_bytes: int = 16 * 1024 * 1024,
+    keep_file: Path | None = None,
+) -> int:
+    """当搭配码缓存目录超过阈值（默认 16 MB）时，按修改时间从旧到新自动清理最古早的缓存文件。"""
+    if not cache_dir.is_dir():
+        return 0
+    keep_resolved = keep_file.resolve() if keep_file is not None else None
+    entries: list[tuple[float, int, Path]] = []
+    total = 0
+    for fp in cache_dir.glob("*.json"):
+        try:
+            st = fp.stat()
+            entries.append((st.st_mtime, st.st_size, fp))
+            total += st.st_size
+        except OSError:
+            continue
+    if total <= max_bytes:
+        return 0
+    entries.sort(key=lambda x: x[0])
+    removed = 0
+    for _mt, sz, fp in entries:
+        if total <= max_bytes:
+            break
+        if keep_resolved is not None:
+            try:
+                if fp.resolve() == keep_resolved:
+                    continue
+            except OSError:
+                pass
+        try:
+            fp.unlink()
+            total -= sz
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def infer_cloth_type_from_item_id(item_id: int) -> int | None:

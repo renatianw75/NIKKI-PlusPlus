@@ -894,19 +894,40 @@ def build_or_load_onbody_cache(
 # ---------------------------------------------------------------------------
 
 _GUARD_CONCEPTS: list[tuple[str, tuple[str, ...]]] = [
+    ("hair_twintail", ("双马尾", "双辫", "双股", "twintail", "pigtail", "twin braid")),
+    ("hair_ponytail", ("马尾", "单辫", "麻花辫", "高马尾", "低马尾", "ponytail", "braid")),
+    ("hair_bun", ("丸子", "盘发", "发髻", "包头", "bun", "updo", "chignon")),
+    ("hair_short", ("短发", "齐耳", "波波", "bob", "short hair", "pixie")),
+    ("coat_cape", ("披肩", "斗篷", "披风", "cape", "cloak", "shawl", "mantle")),
+    ("coat_jacket", ("夹克", "西装", "风衣", "大衣", "开衫", "外套", "jacket", "blazer", "trench", "cardigan", "coat")),
+    ("top_sleeveless", ("吊带", "抹胸", "背心", "无袖", "camisole", "tank", "sleeveless", "tube top")),
+    ("top_longsleeve", ("长袖", "衬衫", "毛衣", "卫衣", "针织衫", "shirt", "sweater", "hoodie", "long sleeve")),
     ("sub_skirt", ("裙", "百褶", "纱裙", "蓬蓬", "skirt", "pleated", "tutu")),
     ("sub_pants", ("长裤", "西裤", "牛仔裤", "阔腿裤", "喇叭裤", "背带裤", "工装裤", "裤", "pants", "trousers", "jeans", "slacks")),
     ("sub_shorts", ("短裤", "热裤", "灯笼裤", "五分裤", "shorts", "bloomers")),
+    ("shoe_boot", ("长靴", "过膝靴", "中筒靴", "马丁靴", "短靴", "靴", "boot", "boots")),
+    ("shoe_sandal", ("凉鞋", "拖鞋", "sandal", "slipper")),
+    ("shoe_heel", ("高跟", "玛丽珍", "单鞋", "heel", "mary jane", "pump")),
+    ("shoe_sneaker", ("运动鞋", "帆布鞋", "板鞋", "sneaker", "trainer")),
+    ("hairacc_crown", ("皇冠", "王冠", "发冠", "冠冕", "crown", "tiara", "diadem")),
+    ("hairacc_bow", ("蝴蝶结", "丝带", "发带", "bow", "ribbon", "headband")),
+    ("hairacc_flower", ("花环", "发花", "wreath", "garland")),
+    ("hairacc_clip", ("发卡", "发夹", "发簪", "hairpin", "clip", "barrette")),
+    ("hat_beret", ("贝雷帽", "beret")),
+    ("hat_wide", ("礼帽", "宽檐帽", "草帽", "遮阳帽", "女巫帽", "top hat", "sun hat", "witch hat", "wide brim")),
+    ("hat_veil", ("头纱", "面纱", "veil")),
     ("hand_umbrella", ("伞", "阳伞", "油纸伞", "umbrella", "parasol")),
     ("hand_wand", ("权杖", "法杖", "魔杖", "手杖", "杖", "wand", "staff", "scepter", "cane")),
     ("hand_lantern", ("提灯", "花灯", "灯笼", "烛台", "lantern", "lamp")),
     ("hand_fan", ("折扇", "团扇", "羽扇", "fan")),
     ("hand_bag", ("提篮", "花篮", "手提包", "小包", "bag", "basket", "purse", "satchel", "handbag")),
     ("hand_plush", ("玩偶", "小熊", "兔偶", "布偶", "娃娃", "plush", "doll", "teddy", "bear")),
+    ("hand_instrument", ("琴", "笛", "琵琶", "提琴", "竖琴", "乐器", "violin", "harp", "flute", "lute", "guitar")),
     ("face_glasses", ("眼镜", "墨镜", "镜片", "单片镜", "glasses", "spectacles", "monocle", "sunglasses")),
     ("face_mask", ("面具", "眼罩", "半面", "mask", "eyepatch")),
     ("back_wing", ("羽翼", "翅膀", "蝶翼", "翼", "翅", "wing", "wings")),
     ("back_cape", ("披风", "斗篷", "披肩", "cape", "cloak", "shawl", "mantle")),
+    ("back_bow", ("蝴蝶结", "大蝴蝶结", "bow")),
 ]
 
 _COMPILED_GUARDS: list[tuple[str, re.Pattern[str] | None, tuple[str, ...]]] = []
@@ -917,18 +938,44 @@ for _cname, _kws in _GUARD_CONCEPTS:
     _COMPILED_GUARDS.append((_cname, _en_re, _zh_kws))
 
 MUTUALLY_EXCLUSIVE_SUBTYPES: dict[str, list[tuple[str, str]]] = {
+    "1": [
+        ("hair_short", "hair_twintail"),
+        ("hair_short", "hair_ponytail"),
+        ("hair_bun", "hair_twintail"),
+    ],
+    "3": [("coat_cape", "coat_jacket")],
+    "4": [("top_sleeveless", "top_longsleeve")],
     "5": [("sub_skirt", "sub_pants"), ("sub_skirt", "sub_shorts")],
+    "7": [
+        ("shoe_boot", "shoe_sandal"),
+        ("shoe_boot", "shoe_heel"),
+        ("shoe_boot", "shoe_sneaker"),
+        ("shoe_sandal", "shoe_sneaker"),
+    ],
+    "101": [
+        ("hairacc_crown", "hairacc_bow"),
+        ("hairacc_crown", "hairacc_clip"),
+        ("hairacc_flower", "hairacc_clip"),
+    ],
+    "102": [
+        ("hat_beret", "hat_wide"),
+        ("hat_beret", "hat_veil"),
+        ("hat_wide", "hat_veil"),
+    ],
     "114": [
         ("hand_umbrella", "hand_wand"),
         ("hand_umbrella", "hand_bag"),
         ("hand_umbrella", "hand_plush"),
         ("hand_umbrella", "hand_fan"),
+        ("hand_umbrella", "hand_instrument"),
         ("hand_wand", "hand_bag"),
         ("hand_wand", "hand_plush"),
         ("hand_lantern", "hand_plush"),
+        ("hand_instrument", "hand_plush"),
+        ("hand_instrument", "hand_bag"),
     ],
     "108": [("face_glasses", "face_mask")],
-    "111": [("back_wing", "back_cape")],
+    "111": [("back_wing", "back_cape"), ("back_bow", "back_wing")],
 }
 
 # 纯视觉观感主导的分部位权重：(shape_版型轮廓, struct_剪裁光影结构, color_色盘色彩, rarity_星级精细度)
@@ -1286,6 +1333,133 @@ class SubstituteRecommender:
         s_luma = float(np.clip((luma_dot + 0.25) / 1.25, 0.0, 1.0))
         return float(np.clip(0.58 * s_hog + 0.42 * s_luma, 0.0, 1.0))
 
+    @staticmethod
+    def _chroma_hue_gate(lab_a: np.ndarray, lab_b: np.ndarray) -> float:
+        """有彩色 vs 黑白灰隔离门控 + 高饱和色相大偏离软惩罚。"""
+        ca = float(math.hypot(float(lab_a[1]), float(lab_a[2])))
+        cb = float(math.hypot(float(lab_b[1]), float(lab_b[2])))
+        if (ca >= 24.0 and cb <= 9.0) or (cb >= 24.0 and ca <= 9.0):
+            return 0.76
+        if ca >= 18.0 and cb >= 18.0:
+            ha = math.atan2(float(lab_a[2]), float(lab_a[1]))
+            hb = math.atan2(float(lab_b[2]), float(lab_b[1]))
+            dh = abs(ha - hb)
+            if dh > math.pi:
+                dh = 2.0 * math.pi - dh
+            deg = math.degrees(dh)
+            if deg > 55.0:
+                t = min(1.0, (deg - 55.0) / 100.0)
+                return 1.0 - 0.22 * t
+        return 1.0
+
+    @staticmethod
+    def _category_geometry_gate(
+        cat_id: str,
+        v1: dict[str, np.ndarray] | None,
+        v2: dict[str, np.ndarray] | None,
+        o1: dict[str, np.ndarray] | None,
+        o2: dict[str, np.ndarray] | None,
+    ) -> float:
+        """
+        分部位几何硬特征门控（利用已缓存的 ob_geo 50d 与 geo 62d 向量，零额外磁盘缓存）：
+        返回 [0.58, 1.0] 的精细倍率，强化长短、蓬度、分叉、厚重感等肉眼关键差异。
+        """
+        terms: list[tuple[float, float]] = []  # (abs_diff_norm, weight)
+        has_ob = o1 is not None and o2 is not None
+        has_ic = v1 is not None and v2 is not None
+        if has_ob:
+            og1, og2 = o1["ob_geo"], o2["ob_geo"]
+        if has_ic:
+            g1, g2 = v1["geo"], v2["geo"]
+
+        if cat_id == "1":  # 发型：发长 + 双马尾分叉 + 下部发量 + 对称度
+            if has_ob:
+                terms.append((abs(float(og1[1] - og2[1])) / 0.55, 1.5))
+                terms.append((abs(float(og1[2] - og2[2])) / 0.55, 1.4))
+                terms.append((float(np.mean(np.abs(og1[42:50] - og2[42:50]))) / 0.35, 1.3))
+                terms.append((abs(float(np.mean(og1[22:30]) - np.mean(og2[22:30]))) / 0.35, 1.1))
+                terms.append((abs(float(og1[8] - og2[8])) / 0.45, 0.7))
+        elif cat_id == "2":  # 连衣裙：裙长 + 下摆蓬度/宽度 + 领口/上身宽度
+            if has_ob:
+                terms.append((abs(float(og1[1] - og2[1])) / 0.50, 1.6))
+                terms.append((abs(float(np.mean(og1[24:30]) - np.mean(og2[24:30]))) / 0.30, 1.8))
+                terms.append((abs(float(np.max(og1[24:30]) - np.max(og2[24:30]))) / 0.32, 1.4))
+                terms.append((abs(float(og1[5] - og2[5])) / 0.48, 1.2))
+                terms.append((abs(float(og1[0] - og2[0])) / 0.42, 0.9))
+                terms.append((abs(float(np.mean(og1[14:19]) - np.mean(og2[14:19]))) / 0.30, 0.9))
+        elif cat_id == "3":  # 外套：衣长 + 敞开/斗篷中空度 + 肩宽/整体宽
+            if has_ob:
+                terms.append((abs(float(og1[1] - og2[1])) / 0.52, 1.4))
+                terms.append((abs(float(og1[2] - og2[2])) / 0.52, 1.3))
+                terms.append((float(np.mean(np.abs(og1[42:50] - og2[42:50]))) / 0.35, 1.3))
+                terms.append((abs(float(og1[5] - og2[5])) / 0.48, 1.1))
+                terms.append((abs(float(np.mean(og1[14:20]) - np.mean(og2[14:20]))) / 0.30, 1.0))
+        elif cat_id == "4":  # 上衣：短款露脐 vs 长款 + 袖宽/肩跨度
+            if has_ob:
+                terms.append((abs(float(og1[1] - og2[1])) / 0.48, 1.5))
+                terms.append((abs(float(og1[2] - og2[2])) / 0.48, 1.3))
+                terms.append((abs(float(og1[5] - og2[5])) / 0.45, 1.2))
+                terms.append((abs(float(np.mean(og1[14:20]) - np.mean(og2[14:20]))) / 0.30, 1.1))
+        elif cat_id == "5":  # 下装：裙 vs 裤中空分叉 + 裙/裤长 + 下摆宽
+            if has_ob:
+                terms.append((float(np.mean(np.abs(og1[42:50] - og2[42:50]))) / 0.30, 1.8))
+                terms.append((abs(float(og1[1] - og2[1])) / 0.48, 1.4))
+                terms.append((abs(float(np.mean(og1[24:30]) - np.mean(og2[24:30]))) / 0.32, 1.4))
+        elif cat_id == "6":  # 袜子：严格腿部覆盖高度（短袜/中筒/过膝/连裤）
+            if has_ob:
+                terms.append((abs(float(og1[0] - og2[0])) / 0.40, 1.7))
+                terms.append((abs(float(og1[2] - og2[2])) / 0.45, 1.6))
+                terms.append((float(np.mean(np.abs(og1[30:42] - og2[30:42]))) / 0.30, 1.4))
+        elif cat_id == "7":  # 鞋子：靴筒高度 + 图标长宽比 + 镂空/厚重度
+            if has_ob:
+                terms.append((abs(float(og1[0] - og2[0])) / 0.42, 1.5))
+                terms.append((abs(float(og1[2] - og2[2])) / 0.45, 1.5))
+            if has_ic:
+                terms.append((abs(float(g1[0] - g2[0])) / 0.65, 1.2))
+                terms.append((float(np.mean(np.abs(g1[43:53] - g2[43:53]))) / 0.40, 0.9))
+                terms.append((abs(float(g1[61] - g2[61])) / 0.45, 0.8))
+        elif cat_id == "107":  # 手套：袖长 + 蕾丝/露指填充与繁复度
+            if has_ob:
+                terms.append((abs(float(og1[2] - og2[2])) / 0.48, 1.4))
+            if has_ic:
+                terms.append((abs(float(g1[0] - g2[0])) / 0.65, 1.3))
+                terms.append((abs(float(g1[1] - g2[1])) / 0.35, 1.0))
+                terms.append((abs(float(g1[61] - g2[61])) / 0.45, 0.9))
+        elif cat_id == "103":  # 耳饰：耳钉 vs 长流苏/耳坠
+            if has_ic:
+                terms.append((abs(float(g1[0] - g2[0])) / 0.60, 1.6))
+                terms.append((abs(float(g1[2] - g2[2])) / 0.38, 1.4))
+                terms.append((float(np.mean(np.abs(g1[11:27] - g2[11:27]))) / 0.35, 1.1))
+        elif cat_id in ("104", "106"):  # 颈饰/项圈：贴颈项圈 vs 长吊坠
+            if has_ic:
+                terms.append((abs(float(g1[0] - g2[0])) / 0.60, 1.5))
+                terms.append((float(np.mean(np.abs(g1[8:11] - g2[8:11]))) / 0.32, 1.2))
+                terms.append((float(np.mean(np.abs(g1[43:53] - g2[43:53]))) / 0.38, 1.2))
+        elif cat_id in ("101", "102"):  # 发饰/帽子：体积尺幅 + 长宽比 + 对称
+            if has_ic:
+                terms.append((abs(float(g1[2] - g2[2])) / 0.42, 1.4))
+                terms.append((abs(float(g1[0] - g2[0])) / 0.65, 1.2))
+                terms.append((abs(float(g1[3] - g2[3])) / 0.45, 0.9))
+            if has_ob:
+                terms.append((abs(float(og1[6] - og2[6])) / 0.45, 1.2))
+        elif cat_id in ("105", "112", "113"):  # 腕饰/戒指/臂饰：精致 vs 厚重
+            if has_ic:
+                terms.append((abs(float(g1[1] - g2[1])) / 0.35, 1.2))
+                terms.append((abs(float(g1[2] - g2[2])) / 0.40, 1.2))
+                terms.append((abs(float(g1[61] - g2[61])) / 0.45, 1.0))
+        else:  # 面/胸/挂/背/手持/肤绘/幻形等
+            if has_ic:
+                terms.append((abs(float(g1[0] - g2[0])) / 0.68, 1.2))
+                terms.append((abs(float(g1[2] - g2[2])) / 0.45, 1.2))
+                terms.append((abs(float(g1[3] - g2[3])) / 0.45, 0.9))
+                terms.append((abs(float(g1[61] - g2[61])) / 0.45, 0.9))
+
+        if not terms:
+            return 1.0
+        wsum = sum(w for _, w in terms)
+        d2 = sum(w * min(d, 2.2) ** 2 for d, w in terms) / max(wsum, 1e-6)
+        return float(np.clip(math.exp(-0.28 * d2), 0.58, 1.0))
+
     def _lab_distribution_sim(self, v1: dict[str, np.ndarray], v2: dict[str, np.ndarray]) -> float:
         c1, w1 = v1["dom_lab"], v1["dom_w"]
         c2, w2 = v2["dom_lab"], v2["dom_w"]
@@ -1297,7 +1471,8 @@ class SubstituteRecommender:
         s_hist = float(np.clip(np.dot(v1["lab_hist"], v2["lab_hist"]), 0.0, 1.0))
         cs_diff = np.abs(v1["color_stats"] - v2["color_stats"])
         s_tone = float(math.exp(-1.6 * float(np.mean(cs_diff))))
-        return float(np.clip(0.56 * s_chamfer + 0.28 * s_hist + 0.16 * s_tone, 0.0, 1.0))
+        ch_gate = self._chroma_hue_gate(c1[0], c2[0])
+        return float(np.clip((0.56 * s_chamfer + 0.28 * s_hist + 0.16 * s_tone) * ch_gate, 0.0, 1.0))
 
     def _target_colors_vs_variant(
         self,
@@ -1314,7 +1489,8 @@ class SubstituteRecommender:
             w = float(tc["weight"])
             de = fashion_delta_e(tc["lab"][None, :], c_labs)
             sims = delta_e_to_sim(de, scale=23.0)
-            weighted_best = float(np.max(sims * (0.72 + 0.28 * np.clip(c_ws * 2.5, 0.0, 1.0))))
+            gates = np.array([self._chroma_hue_gate(tc["lab"], cl) for cl in c_labs], dtype=np.float32)
+            weighted_best = float(np.max(sims * gates * (0.72 + 0.28 * np.clip(c_ws * 2.5, 0.0, 1.0))))
             score_sum += w * weighted_best
             total_w += w
         return score_sum / max(total_w, 1e-6)
@@ -1453,12 +1629,12 @@ class SubstituteRecommender:
     def recommend(
         self,
         target_item: dict[str, Any],
-        top_k: int = 5,
+        top_k: int = 10,
         weights: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """为红框/黄框服装部件从个人衣柜推荐 Top-K 双视角平替（支持玩家自定义各因子权重）。"""
         self._ensure_ready()
-        top_k = max(1, min(20, int(5 if top_k is None else top_k)))
+        top_k = max(1, min(36, int(10 if top_k is None else top_k)))
 
         if target_item.get("is_makeup"):
             return {"ok": False, "items": []}
@@ -1641,6 +1817,17 @@ class SubstituteRecommender:
                     has_free_slider,
                     slider_score=0.95 if use_dye_target else 0.85,
                 )
+                # 按可染区数量轻微加权，优先推荐大面积可染部件
+                cand_dye_areas = int(cand_full.get("dye_area_count") or 0)
+                if cand_dye_areas >= 5:
+                    dye_area_mult = 1.00
+                elif cand_dye_areas >= 3:
+                    dye_area_mult = 0.97
+                elif cand_dye_areas == 2:
+                    dye_area_mult = 0.92
+                else:
+                    dye_area_mult = 0.86
+                s_dye_reach *= dye_area_mult
             else:
                 s_dye_reach, dye_hint_text, dye_pal_names = 0.0, "", []
 
@@ -1679,6 +1866,9 @@ class SubstituteRecommender:
                     s_shape = 0.40
                     s_struct = 0.40
                     s_color_nat = 0.40
+
+                cat_geo_gate = self._category_geometry_gate(target_cat_id, target_vis, cvis, target_ob, cand_ob)
+                s_shape = float(np.clip(s_shape * (0.68 + 0.32 * cat_geo_gate), 0.0, 1.0))
 
                 if use_dye_target:
                     dye_eff = s_dye_reach * 0.96
@@ -1751,9 +1941,9 @@ class SubstituteRecommender:
                 "message": f"衣柜中暂无其他「{target_cat_name}」部件可作平替。",
             }
 
-        # 软 MMR 去重（Top-1 绝对最优，Top-2..K 兼顾视觉多样，最终严格按真实匹配度降序）
+        # 软 MMR 去重（前 10 名兼顾视觉多样，第 11~36 名紧贴真实相似度排序）
         scored.sort(key=lambda x: -x["raw_total"])
-        pool = scored[: max(top_k * 5, 36)]
+        pool = scored[: max(top_k * 3, 60)]
         selected: list[dict[str, Any]] = []
         used_idx: set[int] = set()
 
@@ -1764,6 +1954,8 @@ class SubstituteRecommender:
                 continue
             best_j = -1
             best_mmr = -1e9
+            alpha = 0.94 if rank_i < 10 else 0.98
+            beta = 1.0 - alpha
             for j, cand in enumerate(pool):
                 if j in used_idx:
                     continue
@@ -1778,7 +1970,7 @@ class SubstituteRecommender:
                         red = max(red, 0.82)
                     if red > max_red:
                         max_red = red
-                mmr = 0.94 * cand["raw_total"] - 0.06 * max_red
+                mmr = alpha * cand["raw_total"] - beta * max_red
                 if mmr > best_mmr:
                     best_mmr = mmr
                     best_j = j

@@ -190,7 +190,7 @@ def focus_window_at(x: int, y: int) -> None:
         pass
 
 
-CONFIG_VERSION = 6
+CONFIG_VERSION = 7
 
 DEFAULT_CONFIG = {
     "config_version": CONFIG_VERSION,
@@ -199,11 +199,11 @@ DEFAULT_CONFIG = {
     "scroll_steps": 6,
     "scroll_delta_per_step": -120,
     "scroll_step_interval": 0.005,
-    "scroll_delay": 0.14,
-    "click_delay": 0.42,
+    "scroll_delay": 0.10,
+    "click_delay": 0.32,
     "probe_delay": 0.22,
     "max_scrolls_per_category": 96,
-    "same_frame_stop_count": 3,
+    "same_frame_stop_count": 2,
     "diff_threshold": 1.0,
     "categories_calibrated": False,
     "categories": [
@@ -1836,7 +1836,7 @@ class CaptureController:
         self,
         bbox: tuple[int, int, int, int],
         grid_rel: tuple[int, int, int, int],
-        min_wait: float = 0.14,
+        min_wait: float = 0.10,
         max_wait: float = 0.62,
     ) -> Image.Image:
         """
@@ -1850,7 +1850,7 @@ class CaptureController:
         prev = ImageGrab.grab(bbox=bbox, all_screens=True)
         prev_g = prev.crop(grid_rel)
         while not self.stop_event.is_set() and (time.time() - t0) < max_wait:
-            if self._sleep_interruptible(0.06):
+            if self._sleep_interruptible(0.045):
                 break
             cur = ImageGrab.grab(bbox=bbox, all_screens=True)
             cur_g = cur.crop(grid_rel)
@@ -2001,17 +2001,27 @@ class CaptureController:
 
     @staticmethod
     def _resolve_session_dir(root_dir: Path, incremental: bool) -> tuple[Path, str]:
-        """更新录入复用最新录入会话文件夹（增量插入），全新录入新建时间戳文件夹。"""
+        """更新录入复用最新录入会话文件夹（增量插入），全新录入新建时间戳文件夹并自动清理旧会话（仅保留最新 1 份）。"""
+        import shutil
+
         ts_now = time.strftime("%Y%m%d_%H%M%S")
-        if incremental and root_dir.is_dir():
-            existing = sorted(
+        existing = (
+            sorted(
                 [d for d in root_dir.iterdir() if d.is_dir() and not d.name.startswith(".")],
                 key=lambda d: d.name,
             )
-            if existing:
-                return existing[-1], f"inc_{ts_now}"
+            if root_dir.is_dir()
+            else []
+        )
+        if incremental and existing:
+            for old_d in existing[:-1]:
+                shutil.rmtree(old_d, ignore_errors=True)
+            return existing[-1], f"inc_{ts_now}"
         session_dir = root_dir / ts_now
         session_dir.mkdir(parents=True, exist_ok=True)
+        for old_d in existing:
+            if old_d.resolve() != session_dir.resolve():
+                shutil.rmtree(old_d, ignore_errors=True)
         return session_dir, "page"
 
     def start_capture(
@@ -2054,11 +2064,11 @@ class CaptureController:
                 scroll_steps = int(cfg.get("scroll_steps", 12))
                 scroll_delta = int(cfg.get("scroll_delta_per_step", -120))
                 step_interval = float(cfg.get("scroll_step_interval", 0.006))
-                scroll_delay = float(cfg.get("scroll_delay", 0.18))
-                click_delay = float(cfg.get("click_delay", 0.42))
-                probe_delay = float(cfg.get("probe_delay", 0.24))
+                scroll_delay = float(cfg.get("scroll_delay", 0.10))
+                click_delay = float(cfg.get("click_delay", 0.32))
+                probe_delay = float(cfg.get("probe_delay", 0.22))
                 max_scrolls = int(cfg.get("max_scrolls_per_category", 80))
-                same_stop = int(cfg.get("same_frame_stop_count", 3))
+                same_stop = int(cfg.get("same_frame_stop_count", 2))
                 diff_thr = float(cfg.get("diff_threshold", 1.0))
                 use_calibrated = bool(cfg.get("categories_calibrated", False))
 
@@ -2686,7 +2696,7 @@ class CaptureController:
                 scroll_delay = float(cfg.get("scroll_delay", 0.18))
                 click_delay = float(cfg.get("click_delay", 0.42))
                 max_scrolls = int(cfg.get("max_scrolls_per_category", 40))
-                same_stop = int(cfg.get("same_frame_stop_count", 3))
+                same_stop = int(cfg.get("same_frame_stop_count", 2))
                 diff_thr = float(cfg.get("diff_threshold", 1.0))
 
                 if not is_admin() and self.notify_cb:

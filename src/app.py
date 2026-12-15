@@ -184,7 +184,7 @@ def _classify_source_groups(sources: list[str]) -> list[str]:
     return groups
 
 DEFAULT_APP_SETTINGS: dict[str, Any] = {
-    "substitute_count": 5,
+    "substitute_count": 10,
     "display_image_mode": "icon",
     "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
     "makeup_substitute_count": 3,
@@ -1546,9 +1546,34 @@ class _WebApi:
         return self._app.delete_account(account_id)
 
 
+def _prune_old_capture_dirs(cap_dir: Path, keep: int = 1) -> int:
+    """自动清理旧的录入会话目录，默认仅保留最新 1 份。"""
+    if not cap_dir.is_dir():
+        return 0
+    dirs = sorted(
+        [d for d in cap_dir.iterdir() if d.is_dir() and not d.name.startswith(".")],
+        key=lambda d: d.name,
+        reverse=True,
+    )
+    removed = 0
+    for old_d in dirs[max(0, int(keep)):]:
+        try:
+            shutil.rmtree(old_d, ignore_errors=True)
+            removed += 1
+        except Exception:
+            pass
+    return removed
+
+
 class Nikki5App:
     def __init__(self) -> None:
         cleanup_old_update_files()
+        try:
+            _init_ap = get_account_paths()
+            _prune_old_capture_dirs(_init_ap.captures_dir, keep=1)
+            _prune_old_capture_dirs(_init_ap.captures_makeup_dir, keep=1)
+        except Exception:
+            pass
         self.busy = False
         self.makeup_busy = False
         self._updating = False
@@ -1655,7 +1680,7 @@ class Nikki5App:
                 loaded = json.loads(APP_SETTINGS_JSON.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     if "substitute_count" in loaded:
-                        cfg["substitute_count"] = max(1, min(20, int(loaded["substitute_count"])))
+                        cfg["substitute_count"] = max(1, min(36, int(loaded["substitute_count"])))
                     if loaded.get("display_image_mode") in ("icon", "onbody"):
                         cfg["display_image_mode"] = loaded["display_image_mode"]
                     if "match_weights" in loaded:
@@ -1693,7 +1718,7 @@ class Nikki5App:
 
     def get_app_settings(self) -> dict[str, Any]:
         return {
-            "substitute_count": int(self.app_settings.get("substitute_count", 5)),
+            "substitute_count": int(self.app_settings.get("substitute_count", 10)),
             "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
             "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
             "makeup_substitute_count": int(self.app_settings.get("makeup_substitute_count", 3)),
@@ -1712,7 +1737,7 @@ class Nikki5App:
             changed = False
             if "substitute_count" in cfg:
                 try:
-                    self.app_settings["substitute_count"] = max(1, min(20, int(cfg["substitute_count"])))
+                    self.app_settings["substitute_count"] = max(1, min(36, int(cfg["substitute_count"])))
                     changed = True
                 except Exception:
                     pass
@@ -2812,6 +2837,12 @@ class Nikki5App:
         self.store.reload(force=True)
         self.makeup_store.reload(force=True)
         self.warehouse_store.reload()
+        try:
+            _sw_ap = get_account_paths()
+            _prune_old_capture_dirs(_sw_ap.captures_dir, keep=1)
+            _prune_old_capture_dirs(_sw_ap.captures_makeup_dir, keep=1)
+        except Exception:
+            pass
         self._push_stats()
         return res
 

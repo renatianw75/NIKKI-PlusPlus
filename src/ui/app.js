@@ -130,7 +130,7 @@
       viewAdoptions: {},
     },
     settings: {
-      substitute_count: 5,
+      substitute_count: 10,
       display_image_mode: 'icon',
       match_weights: {
         shape: 42,
@@ -2151,7 +2151,7 @@
   const DEFAULT_MAKEUP_WEIGHTS = { color: 46, shape: 28, texture: 20, meta: 6 };
 
   function applyAppSettings(cfg) {
-    const val = Math.max(1, Math.min(20, Number((cfg && cfg.substitute_count) || state.settings.substitute_count || 5)));
+    const val = Math.max(1, Math.min(36, Number((cfg && cfg.substitute_count) || state.settings.substitute_count || 10)));
     const mode = (cfg && (cfg.display_image_mode === 'onbody' || cfg.display_image_mode === 'icon'))
       ? cfg.display_image_mode
       : (state.settings.display_image_mode || 'icon');
@@ -2196,7 +2196,7 @@
     if (valEl) valEl.textContent = String(val);
     if (slider) slider.value = String(val);
     if (decBtn) decBtn.disabled = val <= 1;
-    if (incBtn) incBtn.disabled = val >= 20;
+    if (incBtn) incBtn.disabled = val >= 36;
     document.querySelectorAll('.setting-slider-scale [data-tick]').forEach((btn) => {
       btn.classList.toggle('active', Number(btn.dataset.tick) === val);
     });
@@ -2299,7 +2299,7 @@
   }
 
   function commitSubstituteCount(nextVal, immediate) {
-    const val = Math.max(1, Math.min(20, Number(nextVal) || 5));
+    const val = Math.max(1, Math.min(36, Number(nextVal) || 10));
     commitAppSettings({ substitute_count: val }, immediate);
   }
 
@@ -2658,24 +2658,6 @@
     });
 
     $('btn-open-captures').addEventListener('click', () => api()?.open_captures_dir());
-    $('btn-cleanup-captures').addEventListener('click', async () => {
-      const a = api();
-      if (!a) return;
-      const preview = await a.preview_cleanup_old_captures();
-      if (!preview || !preview.can_clean) {
-        if (preview && preview.message) showToast(preview.message);
-        return;
-      }
-      const ok = await openConfirmModal(
-        '确认清理旧录入数据',
-        `将保留最新一次录入：<br><span class="confirm-highlight">${escapeHtml(preview.latest)}</span><br>并永久删除其余 <b>${preview.old_count}</b> 份历史录入目录，确定继续吗？`,
-        '确认清理'
-      );
-      if (!ok) return;
-      const res = await a.execute_cleanup_old_captures();
-      if (res && res.message) showToast(res.message);
-      loadStats();
-    });
     $('btn-open-library').addEventListener('click', () => {
       state.source = 'all';
       state.page = 0;
@@ -2686,26 +2668,8 @@
     });
     $('btn-start-match').addEventListener('click', () => api()?.start_match());
 
-    // 独立妆容录入/匹配 4 键操作
+    // 独立妆容录入/匹配操作
     $('btn-open-mk-captures').addEventListener('click', () => api()?.open_makeup_captures_dir());
-    $('btn-cleanup-mk-captures').addEventListener('click', async () => {
-      const a = api();
-      if (!a) return;
-      const preview = await a.preview_cleanup_old_makeup_captures();
-      if (!preview || !preview.can_clean) {
-        if (preview && preview.message) showToast(preview.message);
-        return;
-      }
-      const ok = await openConfirmModal(
-        '确认清理旧妆容录入',
-        `将保留最新一次妆容录入：<br><span class="confirm-highlight">${escapeHtml(preview.latest)}</span><br>并永久删除其余 <b>${preview.old_count}</b> 份历史妆容录入目录，确定继续吗？`,
-        '确认清理'
-      );
-      if (!ok) return;
-      const res = await a.execute_cleanup_old_makeup_captures();
-      if (res && res.message) showToast(res.message);
-      loadStats();
-    });
     $('btn-open-mk-library').addEventListener('click', () => {
       state.mkSource = 'all';
       state.mkPage = 0;
@@ -3584,7 +3548,7 @@
     $('btn-reset-settings').addEventListener('click', async () => {
       const a = api();
       if (!a || typeof a.reset_app_settings !== 'function') {
-        applyAppSettings({ substitute_count: 5, display_image_mode: 'icon' });
+        applyAppSettings({ substitute_count: 10, display_image_mode: 'icon' });
         return;
       }
       const cfg = await a.reset_app_settings();
@@ -4515,7 +4479,7 @@
     try {
       const [appearance, appSettings] = await Promise.all([
         a.get_appearance(),
-        typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 5 }),
+        typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 10 }),
         initFilterOptions(),
         loadStats(),
         loadAccounts(),
