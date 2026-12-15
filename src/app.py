@@ -1888,21 +1888,26 @@ class Nikki5App:
         import subprocess
 
         exe_path = Path(sys.executable).resolve()
+        env = dict(os.environ)
         if getattr(sys, "frozen", False):
-            cmd_args = [str(exe_path), *sys.argv[1:]]
             work_dir = str(exe_path.parent)
+            env["NIKKI_RESTART_EXE"] = str(exe_path)
+            env["NIKKI_RESTART_DIR"] = work_dir
+            cmd_line = 'cmd.exe /c ping -n 3 127.0.0.1 >nul & start "" /D "%NIKKI_RESTART_DIR%" "%NIKKI_RESTART_EXE%"'
         else:
             script_path = Path(__file__).resolve()
-            cmd_args = [str(exe_path), str(script_path), *sys.argv[1:]]
             work_dir = str(script_path.parent)
+            env["NIKKI_RESTART_EXE"] = str(exe_path)
+            env["NIKKI_RESTART_DIR"] = work_dir
+            env["NIKKI_RESTART_SCRIPT"] = str(script_path)
+            cmd_line = 'cmd.exe /c ping -n 3 127.0.0.1 >nul & start "" /D "%NIKKI_RESTART_DIR%" "%NIKKI_RESTART_EXE%" "%NIKKI_RESTART_SCRIPT%"'
 
         try:
-            launch_cmd = subprocess.list2cmdline(cmd_args)
-            helper = f"ping -n 3 127.0.0.1 >nul & start \"\" /D \"{work_dir}\" {launch_cmd}"
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
-                ["cmd", "/c", helper],
+                cmd_line,
                 cwd=work_dir,
+                env=env,
                 creationflags=flags,
                 close_fds=True,
             )

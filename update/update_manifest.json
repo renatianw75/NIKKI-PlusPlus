@@ -1,13 +1,13 @@
 {
-  "app_version": "1.0.1",
+  "app_version": "1.0.0",
   "data_version": "3.0.1",
-  "notes": "NIKKI++ v1.0.1：录入稳帧/切区/触底安全提速（保留防漏重叠比例）；分部位平替推荐精度全面升级（默认10件/上限36件、几何硬门控、色相饱和度隔离、可染面积加权）；自动清理旧录入（仅留最新1份）与16MB搭配码缓存上限；R2优先双线路更新。",
-  "package_url": "https://dl.120655.xyz/winupdate.zip?v=1.0.1",
-  "sha256": "6aa3a806b01da78dcc12a19267b2b21fa67bd0da5cd7563abef3b68182a5e5eb",
+  "notes": "NIKKI++ v1.0.0 正式版：全离线图鉴、多本地账号「首页」与「数据管理」、稳定高速录入与自动存储清理、分部位智能平替推荐（默认10件/上限36件）、R2 优先双线路自动更新与无弹窗自动重启。",
+  "package_url": "https://dl.120655.xyz/winupdate.zip?v=1.0.0",
+  "sha256": "",
   "fallback_urls": [
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.1/winupdate.zip",
-      "sha256": "6aa3a806b01da78dcc12a19267b2b21fa67bd0da5cd7563abef3b68182a5e5eb"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.0/NIKKI%2B%2B_v1.0.0_Windows.zip",
+      "sha256": "ab1327721e6d1cb1f2a3fb2a13c712e7391af927c46885bcc0fa193492b9b495"
     }
   ]
 }
