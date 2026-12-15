@@ -1,13 +1,13 @@
 {
-  "app_version": "1.0.0",
+  "app_version": "1.1.0",
   "data_version": "3.0.1",
-  "notes": "NIKKI++ v1.0.0 正式版：全离线图鉴、多本地账号「首页」与「数据管理」、稳定高速录入与自动存储清理、分部位智能平替推荐（默认10件/上限36件）、R2 优先双线路自动更新与无弹窗自动重启。",
-  "package_url": "https://dl.120655.xyz/winupdate.zip?v=1.0.0",
-  "sha256": "",
+  "notes": "NIKKI++ v1.1.0：仓库搭配码自修正（增删空槽位、同栏目复制、更换部件含部位互斥校验、多选色盘高亮与配饰参数记录）、部件状态快照自动复制保存（可独立改名与分装集装箱）、集装箱空白记事本。",
+  "package_url": "https://dl.120655.xyz/winupdate.zip?v=1.1.0",
+  "sha256": "0b09520d8d1b7c1486b0caddc8e80775554cdde395feecf6f758ca6a9fcf999c",
   "fallback_urls": [
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.0.0/NIKKI%2B%2B_v1.0.0_Windows.zip",
-      "sha256": "175ed6c3806d69f01f60c2b9b1ad54160e2e0b932f8256dd6ea43357dffd7aa9"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.1.0/NIKKI%2B%2B_v1.1.0_Windows.zip",
+      "sha256": "fce12ec3d3072cc14ed6b1843a02c0e00afec10e135a369109eacfd03c4bbb55"
     }
   ]
 }

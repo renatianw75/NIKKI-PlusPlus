@@ -602,6 +602,7 @@ class _WardrobeStore:
                     raw_hex = f"#{hlist[0]}" if hlist else "#CCCCCC"
                     colors.append(raw_hex if ok else _mute_hex(raw_hex))
                 entry = {
+                    "id": int(pid) if str(pid).isdigit() else pid,
                     "name": pal.get("name", ""),
                     "tier_label": ok_txt if ok else lock_txt,
                     "colors": colors,
@@ -627,6 +628,7 @@ class _WardrobeStore:
             "unlocked_palettes": unlocked_palettes,
             "locked_palettes": locked_palettes,
             "sources": [str(s).strip() for s in (info.get("sources_zh") or []) if str(s).strip()],
+            "is_accessory": bool(str(info.get("category_name") or "").startswith("饰品/")),
         }
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
@@ -1483,6 +1485,30 @@ class _WebApi:
 
     def remove_from_warehouse_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
         return self._app.remove_from_warehouse_container(container_id=container_id, kind=kind, item_id=item_id)
+
+    def update_warehouse_container_note(self, container_id: str, note: str) -> dict[str, Any]:
+        return self._app.update_warehouse_container_note(container_id=container_id, note=note)
+
+    def duplicate_warehouse_outfit_code(self, kind: str, rec_id: str) -> dict[str, Any]:
+        return self._app.duplicate_warehouse_outfit_code(kind=kind, rec_id=rec_id)
+
+    def save_warehouse_outfit_code_edits(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_warehouse_outfit_code_edits(payload or {})
+
+    def create_warehouse_part_state(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.create_warehouse_part_state(payload or {})
+
+    def rename_warehouse_part_state(self, state_id: str, name: str) -> dict[str, Any]:
+        return self._app.rename_warehouse_part_state(state_id=state_id, name=name)
+
+    def delete_warehouse_part_state(self, state_id: str) -> dict[str, Any]:
+        return self._app.delete_warehouse_part_state(state_id=state_id)
+
+    def get_warehouse_part_state_detail(self, state_id: str) -> dict[str, Any] | None:
+        return self._app.get_warehouse_part_state_detail(state_id=state_id)
+
+    def search_clothes_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.search_clothes_for_picker(params or {})
 
     # 平替推荐与程序设置 API
     def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
@@ -2705,21 +2731,61 @@ class Nikki5App:
                     "thumb_url": f"/images/makeups/{mid}.webp",
                 })
 
+            for ps in self.warehouse_store.list_part_states():
+                cid = str(ps.get("cloth_id") or "")
+                full = self.store.all_by_id.get(cid)
+                if not full:
+                    continue
+                cname = full.get("category_name", "")
+                cshort = cname.split("/")[-1] if "/" in cname else cname
+                my_rec = self.store.my_by_id.get(cid)
+                rarity_val = full.get("rarity") or full.get("version")
+                hp = ps.get("highlighted_palettes") or []
+                cp = ps.get("custom_params")
+                suit_obj = full.get("suit")
+                combined.append({
+                    "kind": "part_state",
+                    "id": str(ps.get("id") or ""),
+                    "state_id": str(ps.get("id") or ""),
+                    "cloth_id": cid,
+                    "name": full.get("name", ""),
+                    "custom_name": str(ps.get("display_name") or ""),
+                    "display_name": str(ps.get("display_name") or full.get("name", "")),
+                    "favorited": False,
+                    "category_name": cname,
+                    "category_short": cshort,
+                    "rarity_val": rarity_val,
+                    "rarity_str": format_rarity(rarity_val) or "未知",
+                    "tags": format_tags(full.get("tag_ids")),
+                    "style_zh": full.get("style_zh", ""),
+                    "suit_name": suit_obj.get("name", "") if isinstance(suit_obj, dict) else "",
+                    "owned": my_rec is not None,
+                    "glowed_up": bool(my_rec.get("glowed_up")) if my_rec else False,
+                    "evolution_stage": int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0,
+                    "is_evolved": False,
+                    "is_accessory": bool(str(cname).startswith("饰品/")),
+                    "highlighted_palettes": hp,
+                    "custom_params": cp,
+                    "has_dye_highlight": bool(hp),
+                    "has_custom_params": cp is not None,
+                    "thumb_url": f"/images/clothes/{cid}.webp",
+                })
+
             counts = {
                 "all": len(combined),
-                "cloth": sum(1 for x in combined if x["kind"] == "cloth"),
+                "cloth": sum(1 for x in combined if x["kind"] in ("cloth", "part_state")),
                 "makeup": sum(1 for x in combined if x["kind"] == "makeup"),
             }
 
             filtered = []
             for it in combined:
-                if sub_tab == "cloth" and it["kind"] != "cloth":
+                if sub_tab == "cloth" and it["kind"] not in ("cloth", "part_state"):
                     continue
                 if sub_tab == "makeup" and it["kind"] != "makeup":
                     continue
                 if cat != "全部":
                     if cat == "饰品(全部)":
-                        if it["kind"] != "cloth" or not it["category_name"].startswith("饰品"):
+                        if it["kind"] not in ("cloth", "part_state") or not it["category_name"].startswith("饰品"):
                             continue
                     elif it["category_name"] != cat and it["category_short"] != cat:
                         continue
@@ -2761,8 +2827,14 @@ class Nikki5App:
             meta = self.warehouse_store.get_user_meta()
             cn_cloth = (meta.get("custom_names") or {}).get("cloth") or {}
             cn_mk = (meta.get("custom_names") or {}).get("makeup") or {}
-            codes_by_id = {str(r.get("code")): r for r in self.warehouse_store.list_outfit_codes().get("items", [])}
+            codes_by_id: dict[str, dict[str, Any]] = {}
+            for r in self.warehouse_store.list_outfit_codes().get("items", []):
+                if r.get("id"):
+                    codes_by_id[str(r.get("id"))] = r
+                if r.get("code") and str(r.get("code")) not in codes_by_id:
+                    codes_by_id[str(r.get("code"))] = r
             customs_by_id = {str(r.get("id")): r for r in self.warehouse_store.list_custom_outfit_codes().get("items", [])}
+            pstates_by_id = {str(ps.get("id")): ps for ps in self.warehouse_store.list_part_states()}
 
             out = []
             for con in self.warehouse_store.list_containers():
@@ -2822,9 +2894,35 @@ class Nikki5App:
                             "sub_label": f"妆容/{full.get('category_name', '')}",
                             "thumb_url": f"/images/makeups/{iid}.webp",
                         })
+                    elif k == "part_state":
+                        ps = pstates_by_id.get(iid)
+                        if not ps:
+                            continue
+                        cid = str(ps.get("cloth_id") or "")
+                        full = self.store.all_by_id.get(cid)
+                        if not full:
+                            continue
+                        tags_txt = []
+                        if ps.get("highlighted_palettes"):
+                            tags_txt.append(f"染×{len(ps['highlighted_palettes'])}")
+                        if ps.get("custom_params"):
+                            tags_txt.append("含参数")
+                        sub_lbl = full.get("category_name", "服装")
+                        if tags_txt:
+                            sub_lbl += " · " + " / ".join(tags_txt)
+                        resolved_items.append({
+                            "kind": "part_state",
+                            "id": iid,
+                            "cloth_id": cid,
+                            "code": "",
+                            "display_name": str(ps.get("display_name") or full.get("name", "")),
+                            "sub_label": sub_lbl,
+                            "thumb_url": f"/images/clothes/{cid}.webp",
+                        })
                 out.append({
                     "id": str(con.get("id")),
                     "name": str(con.get("name") or ""),
+                    "note": str(con.get("note") or ""),
                     "created_at": str(con.get("created_at") or ""),
                     "updated_at": str(con.get("updated_at") or ""),
                     "item_count": len(resolved_items),
@@ -2848,6 +2946,139 @@ class Nikki5App:
 
     def remove_from_warehouse_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
         return self.warehouse_store.remove_from_container(container_id, kind, item_id)
+
+    def update_warehouse_container_note(self, container_id: str, note: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.update_container_note(container_id, note)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def duplicate_warehouse_outfit_code(self, kind: str, rec_id: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.duplicate_outfit_code(kind, rec_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_warehouse_outfit_code_edits(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error": "参数格式无效"}
+            return self.warehouse_store.save_outfit_code_edits(
+                kind=str(payload.get("kind") or "codes"),
+                rec_id=str(payload.get("rec_id") or payload.get("id") or ""),
+                edits=payload.get("edits") or {},
+                added_slots=payload.get("added_slots") or [],
+                removed_keys=payload.get("removed_keys") or [],
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def create_warehouse_part_state(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error": "参数格式无效"}
+            cid = str(payload.get("cloth_id") or "").strip()
+            if not cid:
+                return {"ok": False, "error": "缺少部件 ID"}
+            self.store.reload(force=False)
+            full = self.store.all_by_id.get(cid)
+            if not full:
+                return {"ok": False, "error": "未找到该部件"}
+            meta = self.warehouse_store.get_user_meta()
+            cn_cloth = (meta.get("custom_names") or {}).get("cloth") or {}
+            base_name = str(payload.get("base_display_name") or "").strip() or str(cn_cloth.get(cid) or full.get("name") or cid)
+            is_acc = bool(str(full.get("category_name") or "").startswith("饰品/"))
+            custom_params = payload.get("custom_params") if is_acc else None
+            return self.warehouse_store.create_part_state(
+                cloth_id=cid,
+                base_display_name=base_name,
+                highlighted_palettes=payload.get("highlighted_palettes") or [],
+                custom_params=custom_params,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def rename_warehouse_part_state(self, state_id: str, name: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.rename_part_state(state_id, name)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_warehouse_part_state(self, state_id: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.delete_part_state(state_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_warehouse_part_state_detail(self, state_id: str) -> dict[str, Any] | None:
+        ps = self.warehouse_store.get_part_state(state_id)
+        if not ps:
+            return None
+        d = self.get_cloth_detail(str(ps.get("cloth_id") or ""))
+        if not d:
+            return None
+        d["state_id"] = str(ps.get("id") or "")
+        d["display_name"] = str(ps.get("display_name") or d.get("name", ""))
+        d["custom_name"] = str(ps.get("display_name") or "")
+        d["highlighted_palettes"] = ps.get("highlighted_palettes") or []
+        d["custom_params"] = ps.get("custom_params")
+        d["is_part_state"] = True
+        return d
+
+    def search_clothes_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            kw = str(params.get("search") or "").strip().lower()
+            cat = str(params.get("cat") or "全部").strip()
+            owned_only = bool(params.get("owned_only", False))
+            excluded = {str(x).strip() for x in (params.get("excluded_cats") or []) if str(x).strip()}
+            limit = max(1, min(120, int(params.get("limit", 80) or 80)))
+            meta = self.warehouse_store.get_user_meta()
+            cn_cloth = (meta.get("custom_names") or {}).get("cloth") or {}
+
+            out: list[dict[str, Any]] = []
+            for item in self.store.all_clothes:
+                cid = str(item.get("id") or "")
+                cname = str(item.get("category_name") or "")
+                if cname in excluded:
+                    continue
+                if cat != "全部":
+                    if cat == "饰品(全部)":
+                        if not cname.startswith("饰品/"):
+                            continue
+                    elif cname != cat:
+                        continue
+                my_rec = self.store.my_by_id.get(cid)
+                is_owned = my_rec is not None
+                if owned_only and not is_owned:
+                    continue
+                nm = str(item.get("name") or "")
+                cn = str(cn_cloth.get(cid) or "")
+                suit_obj = item.get("suit")
+                suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+                if kw:
+                    hay = f"{nm} {cn} {suit_nm} {cname} {cid}".lower()
+                    if kw not in hay:
+                        continue
+                rarity_val = item.get("rarity") or item.get("version")
+                cshort = cname.split("/")[-1] if "/" in cname else cname
+                out.append({
+                    "id": cid,
+                    "name": nm,
+                    "display_name": cn or nm,
+                    "category_name": cname,
+                    "category_short": cshort,
+                    "rarity_str": format_rarity(rarity_val) or "未知",
+                    "owned": is_owned,
+                    "dyeable": bool(item.get("dyeable")),
+                    "is_accessory": bool(cname.startswith("饰品/")),
+                    "thumb_url": f"/images/clothes/{cid}.webp",
+                })
+                if len(out) >= limit:
+                    break
+            return {"ok": True, "items": out, "count": len(out)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "count": 0}
 
     def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
         try:

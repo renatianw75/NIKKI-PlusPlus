@@ -1366,13 +1366,149 @@ class _WarehouseStore:
     @staticmethod
     def _empty_data() -> dict[str, Any]:
         return {
-            "version": 3,
+            "version": 4,
             "outfit_codes": [],
             "custom_outfit_codes": [],
             "custom_names": {"cloth": {}, "makeup": {}},
             "favorites": {"cloth": [], "makeup": []},
+            "part_states": [],
             "containers": [],
         }
+
+    @staticmethod
+    def _normalize_highlighted_palettes(raw: Any) -> list[int]:
+        out: list[int] = []
+        seen: set[int] = set()
+        if isinstance(raw, list):
+            for x in raw:
+                try:
+                    pid = int(x)
+                except (TypeError, ValueError):
+                    continue
+                if pid not in seen:
+                    seen.add(pid)
+                    out.append(pid)
+        out.sort()
+        return out
+
+    @staticmethod
+    def _normalize_custom_params(raw: Any) -> dict[str, Any] | None:
+        if not isinstance(raw, dict):
+            return None
+
+        def _f(val: Any, default: float = 0.0) -> float:
+            try:
+                return round(float(val), 2)
+            except (TypeError, ValueError):
+                return default
+
+        def _vec3(obj: Any, default_val: float) -> dict[str, float]:
+            src = obj if isinstance(obj, dict) else {}
+            return {
+                "x": _f(src.get("x"), default_val),
+                "y": _f(src.get("y"), default_val),
+                "z": _f(src.get("z"), default_val),
+            }
+
+        scale = _vec3(raw.get("scale"), 100.0)
+        translation = _vec3(raw.get("translation"), 0.0)
+        rotation = _vec3(raw.get("rotation"), 0.0)
+        hidden = bool(raw.get("hidden", False))
+        cm_raw = raw.get("cloth_match")
+        cloth_match = bool(cm_raw) if isinstance(cm_raw, bool) else None
+        note = str(raw.get("note") or "").strip()[:300]
+        return {
+            "scale": scale,
+            "translation": translation,
+            "rotation": rotation,
+            "hidden": hidden,
+            "cloth_match": cloth_match,
+            "note": note,
+        }
+
+    @classmethod
+    def _normalize_outfit_edits(cls, raw_edits: Any) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        if not isinstance(raw_edits, dict):
+            return out
+        for k, v in raw_edits.items():
+            key = str(k or "").strip()
+            if not key or not isinstance(v, dict):
+                continue
+            entry: dict[str, Any] = {}
+            rep_id = str(v.get("replaced_cloth_id") or "").strip()
+            if rep_id:
+                entry["replaced_cloth_id"] = rep_id
+                for meta_k in ("_replaced_name", "_replaced_cat", "_replaced_thumb"):
+                    mv = str(v.get(meta_k) or "").strip()
+                    if mv:
+                        entry[meta_k] = mv
+            hp = cls._normalize_highlighted_palettes(v.get("highlighted_palettes"))
+            if hp:
+                entry["highlighted_palettes"] = hp
+            cp = cls._normalize_custom_params(v.get("custom_params"))
+            if cp is not None:
+                entry["custom_params"] = cp
+            if entry:
+                out[key] = entry
+        return out
+
+    @staticmethod
+    def _normalize_added_slots(raw_slots: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if not isinstance(raw_slots, list):
+            return out
+        for s in raw_slots:
+            if not isinstance(s, dict):
+                continue
+            sid = str(s.get("slot_id") or "").strip()
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            item: dict[str, Any] = {"slot_id": sid}
+            cid = str(s.get("cloth_id") or "").strip()
+            if cid:
+                item["cloth_id"] = cid
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _normalize_removed_keys(raw_removed: Any) -> list[str]:
+        if not isinstance(raw_removed, list):
+            return []
+        return list(dict.fromkeys(str(x).strip() for x in raw_removed if str(x).strip()))
+
+    @classmethod
+    def _normalize_code_record(cls, rec: dict[str, Any], is_custom: bool = False) -> dict[str, Any]:
+        r = dict(rec)
+        if not r.get("id"):
+            r["id"] = str(r.get("code") or "")
+        r["edits"] = cls._normalize_outfit_edits(r.get("edits"))
+        r["added_slots"] = cls._normalize_added_slots(r.get("added_slots"))
+        r["removed_keys"] = cls._normalize_removed_keys(r.get("removed_keys"))
+        if is_custom and not isinstance(r.get("replacements"), dict):
+            r["replacements"] = {}
+        return r
+
+    @staticmethod
+    def _match_code_record(rec: dict[str, Any], key: str) -> bool:
+        k = str(key or "").strip()
+        if not k:
+            return False
+        return str(rec.get("id") or "") == k or str(rec.get("code") or "") == k
+
+    @staticmethod
+    def _next_copy_title(base_title: str, existing_titles: set[str]) -> str:
+        t = str(base_title or "").strip() or "搭配"
+        stem = re.sub(r"（副本\d*）$", "", t).strip() or t
+        cand = f"{stem}（副本）"
+        if cand not in existing_titles:
+            return cand
+        idx = 2
+        while f"{stem}（副本{idx}）" in existing_titles:
+            idx += 1
+        return f"{stem}（副本{idx}）"
 
     @property
     def path(self) -> Path:
@@ -1399,11 +1535,30 @@ class _WarehouseStore:
                     raw_favs = loaded.get("favorites")
                     fav_cloth = raw_favs.get("cloth") if isinstance(raw_favs, dict) and isinstance(raw_favs.get("cloth"), list) else []
                     fav_mk = raw_favs.get("makeup") if isinstance(raw_favs, dict) and isinstance(raw_favs.get("makeup"), list) else []
+                    raw_pstates = loaded.get("part_states")
                     containers = loaded.get("containers")
+                    norm_containers: list[dict[str, Any]] = []
+                    for c in (containers if isinstance(containers, list) else []):
+                        if isinstance(c, dict) and c.get("id"):
+                            nc = dict(c)
+                            nc["note"] = str(c.get("note") or "")
+                            norm_containers.append(nc)
+                    norm_pstates: list[dict[str, Any]] = []
+                    for ps in (raw_pstates if isinstance(raw_pstates, list) else []):
+                        if isinstance(ps, dict) and ps.get("id") and ps.get("cloth_id"):
+                            norm_pstates.append({
+                                "id": str(ps["id"]),
+                                "cloth_id": str(ps["cloth_id"]),
+                                "display_name": str(ps.get("display_name") or ""),
+                                "highlighted_palettes": self._normalize_highlighted_palettes(ps.get("highlighted_palettes")),
+                                "custom_params": self._normalize_custom_params(ps.get("custom_params")),
+                                "created_at": str(ps.get("created_at") or ""),
+                                "updated_at": str(ps.get("updated_at") or ""),
+                            })
                     self._data = {
-                        "version": 3,
-                        "outfit_codes": codes if isinstance(codes, list) else [],
-                        "custom_outfit_codes": customs if isinstance(customs, list) else [],
+                        "version": 4,
+                        "outfit_codes": [self._normalize_code_record(r, False) for r in (codes if isinstance(codes, list) else []) if isinstance(r, dict)],
+                        "custom_outfit_codes": [self._normalize_code_record(r, True) for r in (customs if isinstance(customs, list) else []) if isinstance(r, dict)],
                         "custom_names": {
                             "cloth": {str(k): str(v) for k, v in names_cloth.items() if str(v).strip()},
                             "makeup": {str(k): str(v) for k, v in names_mk.items() if str(v).strip()},
@@ -1412,7 +1567,8 @@ class _WarehouseStore:
                             "cloth": list(dict.fromkeys(str(x) for x in fav_cloth if str(x).strip())),
                             "makeup": list(dict.fromkeys(str(x) for x in fav_mk if str(x).strip())),
                         },
-                        "containers": [c for c in (containers if isinstance(containers, list) else []) if isinstance(c, dict) and c.get("id")],
+                        "part_states": norm_pstates,
+                        "containers": norm_containers,
                     }
                     self._loaded = True
                     return self._data
@@ -1432,14 +1588,17 @@ class _WarehouseStore:
         norm = extract_share_code(code) or code
         with self._lock:
             data = self._load(force=False)
-            return any(rec.get("code") == norm for rec in data["outfit_codes"])
+            return any(self._match_code_record(rec, norm) for rec in data["outfit_codes"])
 
     def get_outfit_code(self, code: str) -> dict[str, Any] | None:
         norm = extract_share_code(code) or code
         with self._lock:
             data = self._load(force=False)
             for rec in data["outfit_codes"]:
-                if rec.get("code") == norm:
+                if str(rec.get("id") or "") == str(code or "").strip():
+                    return dict(rec)
+            for rec in data["outfit_codes"]:
+                if self._match_code_record(rec, norm):
                     return dict(rec)
         return None
 
@@ -1473,13 +1632,13 @@ class _WarehouseStore:
         with self._lock:
             data = self._load(force=False)
             existing_idx = next(
-                (i for i, rec in enumerate(data["outfit_codes"]) if rec.get("code") == norm),
+                (i for i, rec in enumerate(data["outfit_codes"]) if rec.get("id") == norm or (rec.get("code") == norm and rec.get("id") == rec.get("code"))),
                 None,
             )
             if existing_idx is not None:
                 old = data["outfit_codes"][existing_idx]
                 rec = {
-                    "id": norm,
+                    "id": old.get("id") or norm,
                     "code": norm,
                     "title": title.strip() if title.strip() else (old.get("title") or analysis.get("suggested_title") or f"搭配 {norm}"),
                     "note": note.strip() if note else old.get("note", ""),
@@ -1490,6 +1649,9 @@ class _WarehouseStore:
                     "dyed_count": int(summary.get("dyed_count", 0)),
                     "customized_count": int(summary.get("customized_count", 0)),
                     "preview_items": preview_items,
+                    "edits": old.get("edits") if isinstance(old.get("edits"), dict) else {},
+                    "added_slots": old.get("added_slots") if isinstance(old.get("added_slots"), list) else [],
+                    "removed_keys": old.get("removed_keys") if isinstance(old.get("removed_keys"), list) else [],
                 }
                 data["outfit_codes"][existing_idx] = rec
                 updated = True
@@ -1506,6 +1668,9 @@ class _WarehouseStore:
                     "dyed_count": int(summary.get("dyed_count", 0)),
                     "customized_count": int(summary.get("customized_count", 0)),
                     "preview_items": preview_items,
+                    "edits": {},
+                    "added_slots": [],
+                    "removed_keys": [],
                 }
                 data["outfit_codes"].append(rec)
                 updated = False
@@ -1514,12 +1679,20 @@ class _WarehouseStore:
             return {"ok": True, "updated": updated, "item": dict(rec), "count": len(data["outfit_codes"])}
 
     def update_outfit_code_meta(self, code: str, title: str, note: str) -> dict[str, Any]:
-        norm = extract_share_code(code) or code
+        raw_key = str(code or "").strip()
+        norm = extract_share_code(raw_key) or raw_key
         with self._lock:
             data = self._load(force=False)
             for rec in data["outfit_codes"]:
-                if rec.get("code") == norm:
-                    rec["title"] = title.strip() or f"搭配 {norm}"
+                if str(rec.get("id") or "") == raw_key:
+                    rec["title"] = title.strip() or f"搭配 {rec.get('code', norm)}"
+                    rec["note"] = note.strip()
+                    rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "item": dict(rec)}
+            for rec in data["outfit_codes"]:
+                if self._match_code_record(rec, norm):
+                    rec["title"] = title.strip() or f"搭配 {rec.get('code', norm)}"
                     rec["note"] = note.strip()
                     rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
@@ -1527,17 +1700,82 @@ class _WarehouseStore:
         return {"ok": False, "error": "未找到该搭配码记录"}
 
     def delete_outfit_code(self, code: str) -> dict[str, Any]:
-        norm = extract_share_code(code) or code
+        raw_key = str(code or "").strip()
+        norm = extract_share_code(raw_key) or raw_key
         with self._lock:
             data = self._load(force=False)
-            before = len(data["outfit_codes"])
-            data["outfit_codes"] = [rec for rec in data["outfit_codes"] if rec.get("code") != norm]
-            removed = before - len(data["outfit_codes"])
-            if removed > 0:
-                self._prune_container_ref("code", norm)
+            lst = data["outfit_codes"]
+            before = len(lst)
+            target = next((r for r in lst if str(r.get("id") or "") == raw_key), None)
+            if target is None:
+                target = next((r for r in lst if self._match_code_record(r, norm)), None)
+            if target is not None:
+                target_id = str(target.get("id") or target.get("code") or raw_key)
+                data["outfit_codes"] = [r for r in lst if r is not target]
+                removed = before - len(data["outfit_codes"])
+                self._prune_container_ref("code", target_id)
                 self._save()
                 return {"ok": True, "removed": removed, "count": len(data["outfit_codes"])}
         return {"ok": False, "error": "未找到该搭配码记录", "count": len(data["outfit_codes"])}
+
+    def duplicate_outfit_code(self, kind: str, rec_id: str) -> dict[str, Any]:
+        is_custom = str(kind or "").strip().lower() == "custom"
+        key = str(rec_id or "").strip()
+        list_key = "custom_outfit_codes" if is_custom else "outfit_codes"
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.setdefault(list_key, [])
+            src = next((r for r in lst if str(r.get("id") or "") == key), None)
+            if src is None and not is_custom:
+                norm = extract_share_code(key) or key
+                src = next((r for r in lst if self._match_code_record(r, norm)), None)
+            if src is None:
+                return {"ok": False, "error": "未找到要复制的搭配码记录"}
+            now = dt.datetime.now().isoformat(timespec="seconds")
+            ts = dt.datetime.now().strftime("%Y%m%d%H%M%S_%f")
+            base_code = str(src.get("code") or "").rstrip("#")
+            prefix = "custom" if is_custom else "ext"
+            new_id = f"{prefix}_{base_code}_{ts}"
+            existing_titles = {str(r.get("title") or "") for r in lst}
+            new_title = self._next_copy_title(str(src.get("title") or src.get("code") or "搭配"), existing_titles)
+            dup = json.loads(json.dumps(src))
+            dup["id"] = new_id
+            dup["title"] = new_title
+            dup["created_at"] = now
+            dup["updated_at"] = now
+            lst.append(dup)
+            self._save()
+            return {"ok": True, "item": dict(dup), "count": len(lst)}
+
+    def save_outfit_code_edits(
+        self,
+        kind: str,
+        rec_id: str,
+        edits: Any,
+        added_slots: Any,
+        removed_keys: Any,
+    ) -> dict[str, Any]:
+        is_custom = str(kind or "").strip().lower() == "custom"
+        key = str(rec_id or "").strip()
+        list_key = "custom_outfit_codes" if is_custom else "outfit_codes"
+        norm_edits = self._normalize_outfit_edits(edits)
+        norm_slots = self._normalize_added_slots(added_slots)
+        norm_removed = self._normalize_removed_keys(removed_keys)
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.get(list_key, [])
+            target = next((r for r in lst if str(r.get("id") or "") == key), None)
+            if target is None and not is_custom:
+                norm = extract_share_code(key) or key
+                target = next((r for r in lst if self._match_code_record(r, norm)), None)
+            if target is None:
+                return {"ok": False, "error": "未找到对应的搭配码记录"}
+            target["edits"] = norm_edits
+            target["added_slots"] = norm_slots
+            target["removed_keys"] = norm_removed
+            target["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            self._save()
+            return {"ok": True, "item": json.loads(json.dumps(target))}
 
     def list_outfit_codes(
         self,
@@ -1669,6 +1907,9 @@ class _WarehouseStore:
                     "replaced_count": len(clean_rep),
                     "replacements": clean_rep,
                     "preview_items": preview_items,
+                    "edits": old.get("edits") if isinstance(old.get("edits"), dict) else {},
+                    "added_slots": old.get("added_slots") if isinstance(old.get("added_slots"), list) else [],
+                    "removed_keys": old.get("removed_keys") if isinstance(old.get("removed_keys"), list) else [],
                 }
                 lst[existing_idx] = rec
                 updated = True
@@ -1688,6 +1929,9 @@ class _WarehouseStore:
                     "replaced_count": len(clean_rep),
                     "replacements": clean_rep,
                     "preview_items": preview_items,
+                    "edits": {},
+                    "added_slots": [],
+                    "removed_keys": [],
                 }
                 lst.append(rec)
                 updated = False
@@ -1823,16 +2067,114 @@ class _WarehouseStore:
             self._save()
             return {"ok": True, "kind": k, "id": iid, "favorited": fav}
 
+    # -------------------- 仓库部件状态副本（自动复制，独立命名） --------------------
+    def list_part_states(self) -> list[dict[str, Any]]:
+        with self._lock:
+            data = self._load(force=False)
+            out = [json.loads(json.dumps(ps)) for ps in data.get("part_states", []) if isinstance(ps, dict)]
+            out.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
+            return out
+
+    def get_part_state(self, state_id: str) -> dict[str, Any] | None:
+        sid = str(state_id or "").strip()
+        if not sid:
+            return None
+        with self._lock:
+            data = self._load(force=False)
+            for ps in data.get("part_states", []):
+                if str(ps.get("id") or "") == sid:
+                    return json.loads(json.dumps(ps))
+        return None
+
+    def create_part_state(
+        self,
+        cloth_id: str,
+        base_display_name: str,
+        highlighted_palettes: Any = None,
+        custom_params: Any = None,
+    ) -> dict[str, Any]:
+        cid = str(cloth_id or "").strip()
+        if not cid:
+            return {"ok": False, "error": "部件 ID 无效"}
+        raw_base = str(base_display_name or "").strip() or cid
+        stem = re.sub(r"（\d+）$", "", raw_base).strip() or raw_base
+        hp = self._normalize_highlighted_palettes(highlighted_palettes)
+        cp = self._normalize_custom_params(custom_params)
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        sid = f"pstate_{cid}_{dt.datetime.now().strftime('%Y%m%d%H%M%S_%f')}"
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.setdefault("part_states", [])
+            used_names = {str(x.get("display_name") or "") for x in lst}
+            n = 1
+            while f"{stem}（{n}）" in used_names:
+                n += 1
+            display_name = f"{stem}（{n}）"
+            rec = {
+                "id": sid,
+                "cloth_id": cid,
+                "display_name": display_name,
+                "highlighted_palettes": hp,
+                "custom_params": cp,
+                "created_at": now,
+                "updated_at": now,
+            }
+            lst.append(rec)
+            self._save()
+            return {"ok": True, "item": json.loads(json.dumps(rec)), "count": len(lst)}
+
+    def rename_part_state(self, state_id: str, name: str) -> dict[str, Any]:
+        sid = str(state_id or "").strip()
+        cleaned = str(name or "").strip()[:64]
+        if not sid or not cleaned:
+            return {"ok": False, "error": "名称不能为空"}
+        with self._lock:
+            data = self._load(force=False)
+            for ps in data.get("part_states", []):
+                if str(ps.get("id") or "") == sid:
+                    ps["display_name"] = cleaned
+                    ps["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "item": json.loads(json.dumps(ps))}
+        return {"ok": False, "error": "未找到该部件状态副本"}
+
+    def delete_part_state(self, state_id: str) -> dict[str, Any]:
+        sid = str(state_id or "").strip()
+        with self._lock:
+            data = self._load(force=False)
+            lst = data.get("part_states", [])
+            before = len(lst)
+            data["part_states"] = [ps for ps in lst if str(ps.get("id") or "") != sid]
+            if len(data["part_states"]) < before:
+                self._prune_container_ref("part_state", sid)
+                self._save()
+                return {"ok": True, "removed": before - len(data["part_states"]), "count": len(data["part_states"])}
+        return {"ok": False, "error": "未找到该部件状态副本"}
+
     def list_containers(self) -> list[dict[str, Any]]:
         with self._lock:
             data = self._load(force=False)
             out = []
             for con in data.get("containers", []):
                 c = dict(con)
+                c["note"] = str(con.get("note") or "")
                 c["items"] = [dict(it) for it in (con.get("items") or []) if isinstance(it, dict)]
                 out.append(c)
             out.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
             return out
+
+    def update_container_note(self, container_id: str, note: str) -> dict[str, Any]:
+        cid = str(container_id or "").strip()
+        cleaned = str(note or "")[:5000]
+        with self._lock:
+            data = self._load(force=False)
+            for con in data.get("containers", []):
+                if str(con.get("id")) == cid:
+                    con["note"] = cleaned
+                    con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                    self._save()
+                    return {"ok": True, "container": dict(con)}
+        return {"ok": False, "error": "未找到该集装箱"}
 
     def create_container(self, name: str) -> dict[str, Any]:
         cleaned = str(name or "").strip()[:48]
@@ -1885,7 +2227,7 @@ class _WarehouseStore:
         cid = str(container_id or "").strip()
         k = str(kind or "").strip().lower()
         iid = str(item_id or "").strip()
-        if k not in ("code", "custom_code", "cloth", "makeup") or not iid:
+        if k not in ("code", "custom_code", "cloth", "makeup", "part_state") or not iid:
             return {"ok": False, "error": "无效的分组对象"}
         with self._lock:
             data = self._load(force=False)

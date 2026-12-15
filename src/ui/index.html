@@ -1057,11 +1057,26 @@
           <h3 id="wh-view-title" class="confirm-title">搭配详情</h3>
           <button id="wh-view-code-btn" class="code-chip-copy" type="button" title="点击复制搭配码"></button>
         </div>
-        <button id="btn-close-wh-view" class="modal-close-inline" type="button" aria-label="关闭">
-          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
-            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-        </button>
+        <div class="wh-view-head-actions">
+          <button id="btn-wh-view-edit-toggle" class="icon-pencil-btn" type="button" title="编辑搭配码（增删槽位/复制搭配/自修正）" aria-label="编辑搭配码">
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+              <path d="M13.8 3.2L16.8 6.2L6.8 16.2L3 17L3.8 13.2L13.8 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M11.6 5.4L14.6 8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button id="btn-close-wh-view" class="modal-close-inline" type="button" aria-label="关闭">
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+              <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div id="wh-view-edit-bar" class="wh-view-edit-bar hidden">
+        <span class="wh-edit-bar-hint">编辑模式：点击部件可更换/高亮色盘/记录配饰参数；点击右上角 × 可移除槽位</span>
+        <div class="wh-edit-bar-actions">
+          <button id="btn-wh-add-slot" class="btn btn-secondary btn-sm" type="button">+ 增加空部件位置</button>
+          <button id="btn-wh-dup-code" class="btn btn-secondary btn-sm" type="button">复制到同栏目</button>
+        </div>
       </div>
       <div class="wh-view-bar">
         <div class="wh-view-bar-row">
@@ -1184,6 +1199,30 @@
       <div id="startup-notice-body" class="startup-body"></div>
       <div class="startup-foot">
         <button id="btn-startup-notice-ack" class="btn btn-primary startup-ack-btn" type="button">我已知晓，本版本不再提醒</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 集装箱记事本弹窗 ==================== -->
+  <div id="wh-box-note-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="集装箱记事本">
+    <div class="confirm-sheet wh-box-note-sheet">
+      <div class="confirm-head wh-box-note-head">
+        <div class="wh-box-note-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 id="wh-box-note-title" class="confirm-title">集装箱记事本</h3>
+        </div>
+        <button id="btn-wh-box-note-close" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="wh-box-note-body">
+        <textarea id="wh-box-note-text" class="wh-box-note-textarea" rows="10" maxlength="5000" placeholder="在这里随手记点什么…（搭配灵感、染色方案、偏移参数备注等）"></textarea>
+      </div>
+      <div class="confirm-actions">
+        <button id="btn-wh-box-note-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-wh-box-note-save" class="btn btn-primary" type="button">保存备注</button>
       </div>
     </div>
   </div>

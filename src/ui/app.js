@@ -124,11 +124,19 @@
       searchTimer: null,
       viewCode: '',
       viewCustomId: '',
+      viewRecId: '',
+      viewKind: 'codes',
+      viewEditMode: false,
+      viewEdits: {},
+      viewAddedSlots: [],
+      viewRemovedKeys: [],
+      noteBoxId: '',
       viewAnalysis: null,
       viewSeq: 0,
       viewItemMap: {},
       viewAdoptions: {},
     },
+    detailCtx: null,
     settings: {
       substitute_count: 10,
       display_image_mode: 'icon',
@@ -1149,12 +1157,299 @@
     }).join('');
   }
 
-  // ==================== 服装详情弹窗（精修去 AI 味版） ====================
-  async function openClothDetail(clothId) {
+  // ==================== 服装详情弹窗（含仓库铅笔编辑 / 部件状态副本） ====================
+  const PENCIL_SVG = '<svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M13.8 3.2L16.8 6.2L6.8 16.2L3 17L3.8 13.2L13.8 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M11.6 5.4L14.6 8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
+  const PICKER_CATEGORIES = [
+    '全部', '发型', '连衣裙', '外套', '上衣', '下装', '袜子', '鞋子',
+    '饰品/发饰', '饰品/帽子', '饰品/耳饰', '饰品/颈饰', '饰品/项圈',
+    '饰品/胸饰', '饰品/手持物', '饰品/手套', '饰品/面饰', '饰品/背饰',
+    '饰品/腕饰', '饰品/臂饰', '饰品/挂饰', '饰品/肤绘', '饰品/戒指', '饰品/幻形饰物',
+  ];
+
+  function defaultCustomParams(src) {
+    const s = (src && typeof src === 'object') ? src : {};
+    const v3 = (o, defVal) => ({
+      x: Number.isFinite(Number(o && o.x)) ? Number(o.x) : defVal,
+      y: Number.isFinite(Number(o && o.y)) ? Number(o.y) : defVal,
+      z: Number.isFinite(Number(o && o.z)) ? Number(o.z) : defVal,
+    });
+    return {
+      scale: v3(s.scale, 100),
+      translation: v3(s.translation, 0),
+      rotation: v3(s.rotation, 0),
+      hidden: !!s.hidden,
+      cloth_match: typeof s.cloth_match === 'boolean' ? s.cloth_match : false,
+      note: String(s.note || ''),
+    };
+  }
+
+  function formatCustomParamsSummary(cp) {
+    if (!cp || typeof cp !== 'object') return null;
+    const sc = cp.scale || { x: 100, y: 100, z: 100 };
+    const tr = cp.translation || { x: 0, y: 0, z: 0 };
+    const rt = cp.rotation || { x: 0, y: 0, z: 0 };
+    const scaleText = (sc.x === sc.y && sc.y === sc.z)
+      ? `${Math.round(sc.x)}%`
+      : `X ${Math.round(sc.x)}% · Y ${Math.round(sc.y)}% · Z ${Math.round(sc.z)}%`;
+    const transText = (tr.x || tr.y || tr.z)
+      ? `X ${Number(tr.x) >= 0 ? '+' : ''}${tr.x} · Y ${Number(tr.y) >= 0 ? '+' : ''}${tr.y} · Z ${Number(tr.z) >= 0 ? '+' : ''}${tr.z}`
+      : '默认 (0)';
+    const rotText = (rt.x || rt.y || rt.z)
+      ? `X ${Number(rt.x) >= 0 ? '+' : ''}${rt.x}° · Y ${Number(rt.y) >= 0 ? '+' : ''}${rt.y}° · Z ${Number(rt.z) >= 0 ? '+' : ''}${rt.z}°`
+      : '默认 (0°)';
+    return {
+      pattern_variant: null,
+      effect_hidden: false,
+      regions: [{
+        label: cp.note ? `记录参数 · ${cp.note}` : '记录参数',
+        hidden: !!cp.hidden,
+        cloth_match: typeof cp.cloth_match === 'boolean' ? cp.cloth_match : null,
+        scale_text: scaleText,
+        translation_text: transText,
+        rotation_text: rotText,
+      }],
+    };
+  }
+
+  function computeExcludedCatsForSlot(excludeSlotKey) {
+    const occupied = new Set();
+    const res = state.warehouse.viewAnalysis;
+    const edits = state.warehouse.viewEdits || {};
+    const removed = new Set(state.warehouse.viewRemovedKeys || []);
+    if (res && Array.isArray(res.clothes_items)) {
+      res.clothes_items.forEach((it) => {
+        const key = `c_${it.id_str}`;
+        if (key === excludeSlotKey || removed.has(key)) return;
+        const ed = edits[key];
+        const cat = (ed && ed._replaced_cat) || it.category_name || '';
+        if (cat) occupied.add(cat);
+      });
+    }
+    (state.warehouse.viewAddedSlots || []).forEach((s) => {
+      const key = `slot_${s.slot_id}`;
+      if (key === excludeSlotKey) return;
+      const ed = edits[key];
+      const cat = (ed && ed._replaced_cat) || s._cat || '';
+      if (cat) occupied.add(cat);
+    });
+    const reasons = {};
+    if (occupied.has('连衣裙')) {
+      reasons['上衣'] = '与已有连衣裙互斥';
+      reasons['下装'] = '与已有连衣裙互斥';
+    }
+    if (occupied.has('上衣') || occupied.has('下装')) {
+      reasons['连衣裙'] = '与已有上衣/下装互斥';
+    }
+    occupied.forEach((c) => {
+      if (!reasons[c]) reasons[c] = '该部位已有部件';
+    });
+    return { excluded: Object.keys(reasons), reasons };
+  }
+
+  function buildCustomParamsEditorHtml(cp) {
+    const p = defaultCustomParams(cp);
+    return `
+      <div class="detail-edit-title">可自定义配饰参数记录</div>
+      <div class="param-editor-grid">
+        <div class="param-group-label">缩放比例（%）</div>
+        <label class="param-field"><span>X</span><input type="number" step="1" data-p-vec="scale" data-p-axis="x" value="${p.scale.x}"></label>
+        <label class="param-field"><span>Y</span><input type="number" step="1" data-p-vec="scale" data-p-axis="y" value="${p.scale.y}"></label>
+        <label class="param-field"><span>Z</span><input type="number" step="1" data-p-vec="scale" data-p-axis="z" value="${p.scale.z}"></label>
+        <div class="param-group-label">位移偏移（XYZ）</div>
+        <label class="param-field"><span>X</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="x" value="${p.translation.x}"></label>
+        <label class="param-field"><span>Y</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="y" value="${p.translation.y}"></label>
+        <label class="param-field"><span>Z</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="z" value="${p.translation.z}"></label>
+        <div class="param-group-label">旋转角度（°）</div>
+        <label class="param-field"><span>X</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="x" value="${p.rotation.x}"></label>
+        <label class="param-field"><span>Y</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="y" value="${p.rotation.y}"></label>
+        <label class="param-field"><span>Z</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="z" value="${p.rotation.z}"></label>
+      </div>
+      <div class="param-flags-row">
+        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="hidden"${p.hidden ? ' checked' : ''}> 隐藏</label>
+        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="cloth_match"${p.cloth_match ? ' checked' : ''}> 自动贴合</label>
+      </div>
+      <input type="text" class="param-note-input" data-p-note maxlength="120" value="${escapeHtml(p.note)}" placeholder="参数备注（选填）">
+    `;
+  }
+
+  function readCustomParamsFromContainer(rootEl) {
+    if (!rootEl) return null;
+    const scale = { x: 100, y: 100, z: 100 };
+    const translation = { x: 0, y: 0, z: 0 };
+    const rotation = { x: 0, y: 0, z: 0 };
+    const map = { scale, translation, rotation };
+    rootEl.querySelectorAll('[data-p-vec]').forEach((inp) => {
+      const vec = map[inp.dataset.pVec];
+      const axis = inp.dataset.pAxis;
+      if (vec && axis) {
+        const v = Number(inp.value);
+        vec[axis] = Number.isFinite(v) ? v : vec[axis];
+      }
+    });
+    const hidEl = rootEl.querySelector('[data-p-flag="hidden"]');
+    const cmEl = rootEl.querySelector('[data-p-flag="cloth_match"]');
+    const noteEl = rootEl.querySelector('[data-p-note]');
+    return {
+      scale,
+      translation,
+      rotation,
+      hidden: !!(hidEl && hidEl.checked),
+      cloth_match: !!(cmEl && cmEl.checked),
+      note: noteEl ? noteEl.value.trim() : '',
+    };
+  }
+
+  async function openClothDetail(clothId, ctx) {
     const a = api();
     if (!a) return;
-    const d = await a.get_cloth_detail(clothId);
+    const isPartState = ctx && ctx.mode === 'part_state' && ctx.stateId;
+    const d = isPartState
+      ? await a.get_warehouse_part_state_detail(ctx.stateId)
+      : (clothId ? await a.get_cloth_detail(clothId) : null);
+
+    // 搭配码新增空槽位尚未选择部件
+    if (!d && ctx && ctx.mode === 'wh_code') {
+      state.detailCtx = Object.assign({ editing: true, selectedClothId: '', highlightedPalettes: [], customParams: null, isAccessory: false }, ctx);
+      renderEmptySlotDetailModal();
+      return;
+    }
     if (!d) return;
+
+    const editableCtx = ctx && (ctx.mode === 'wh_code' || ctx.mode === 'wh_item' || ctx.mode === 'part_state');
+    const initHl = editableCtx
+      ? Array.isArray(ctx.highlightedPalettes) ? ctx.highlightedPalettes.map((x) => Number(x))
+        : (Array.isArray(d.highlighted_palettes) ? d.highlighted_palettes.map((x) => Number(x)) : [])
+      : [];
+    const initCp = editableCtx
+      ? (ctx.customParams !== undefined ? ctx.customParams : (d.custom_params || null))
+      : null;
+
+    state.detailCtx = editableCtx ? Object.assign({}, ctx, {
+      editing: !!ctx.startEditing,
+      selectedClothId: String(d.id),
+      baseDisplayName: String(d.display_name || d.name || ''),
+      highlightedPalettes: initHl,
+      customParams: initCp,
+      isAccessory: !!d.is_accessory,
+      clothDetail: d,
+    }) : null;
+
+    renderClothDetailSheet(d);
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  function renderEmptySlotDetailModal() {
+    const c = state.detailCtx;
+    if (!c) return;
+    const { excluded, reasons } = computeExcludedCatsForSlot(c.slotKey);
+    const catOpts = PICKER_CATEGORIES.map((cat) => {
+      const dis = cat !== '全部' && reasons[cat];
+      return `<option value="${escapeHtml(cat)}"${dis ? ' disabled' : ''}>${escapeHtml(cat)}${dis ? `（${escapeHtml(reasons[cat])}）` : ''}</option>`;
+    }).join('');
+    $('detail-body').innerHTML = `
+      <div class="detail-hero">
+        <div class="detail-meta">
+          <div class="detail-kicker"><span>仓库搭配码</span><span>·</span><span>空部件位置</span></div>
+          <div class="detail-title-row">
+            <h2 class="detail-title">选择要填入的部件</h2>
+          </div>
+          <div class="detail-suit">已自动应用游戏部位互斥规则（连衣裙与上衣/下装互斥，同部位仅保留一件）</div>
+        </div>
+      </div>
+      <div class="detail-edit-panel">
+        <div class="picker-controls">
+          <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
+          <select id="detail-picker-cat">${catOpts}</select>
+          <label class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+        </div>
+        <div id="detail-picker-grid" class="picker-grid"></div>
+        <div class="detail-edit-actions">
+          <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">关闭</button>
+        </div>
+      </div>
+    `;
+    bindDetailPickerEvents(excluded);
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  function bindDetailPickerEvents(excludedCats) {
+    const c = state.detailCtx;
+    const gridEl = $('detail-picker-grid');
+    const searchEl = $('detail-picker-search');
+    const catEl = $('detail-picker-cat');
+    const ownedEl = $('detail-picker-owned');
+    const cancelBtn = $('btn-detail-edit-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => $('detail-overlay').classList.add('hidden'));
+    if (!gridEl) return;
+
+    let timer = null;
+    const runSearch = async () => {
+      const res = await api()?.search_clothes_for_picker({
+        search: searchEl ? searchEl.value.trim() : '',
+        cat: catEl ? catEl.value : '全部',
+        owned_only: !!(ownedEl && ownedEl.checked),
+        excluded_cats: excludedCats || [],
+        limit: 80,
+      });
+      const items = (res && res.ok && res.items) ? res.items : [];
+      if (!items.length) {
+        gridEl.innerHTML = '<div class="source-empty" style="grid-column:1/-1;">未找到符合条件且不互斥的部件</div>';
+        return;
+      }
+      gridEl.innerHTML = items.map((it) => `
+        <div class="picker-item${String(it.id) === String(c.selectedClothId) ? ' is-selected' : ''}" data-pick-cloth-id="${escapeHtml(it.id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
+          <img src="${it.thumb_url}" loading="lazy" alt="">
+          <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
+          <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
+        </div>
+      `).join('');
+    };
+
+    if (searchEl) searchEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 180); });
+    if (catEl) catEl.addEventListener('change', runSearch);
+    if (ownedEl) ownedEl.addEventListener('change', runSearch);
+    gridEl.addEventListener('click', async (e) => {
+      const card = e.target.closest('[data-pick-cloth-id]');
+      if (!card || !c) return;
+      const newId = card.dataset.pickClothId;
+      const newCat = card.dataset.pickClothCat || '';
+      const nd = await api()?.get_cloth_detail(newId);
+      if (!nd) return;
+      c.selectedClothId = String(newId);
+      c.selectedClothCat = newCat;
+      c.isAccessory = !!nd.is_accessory;
+      c.clothDetail = nd;
+      if (!nd.is_accessory) c.customParams = null;
+      if (c.isEmptySlot) {
+        // 空槽位选中后直接保存并刷新详情
+        const slotObj = (state.warehouse.viewAddedSlots || []).find((s) => `slot_${s.slot_id}` === c.slotKey);
+        if (slotObj) {
+          slotObj.cloth_id = String(newId);
+          slotObj._cat = newCat;
+        }
+        state.warehouse.viewEdits[c.slotKey] = Object.assign({}, state.warehouse.viewEdits[c.slotKey] || {}, {
+          replaced_cloth_id: String(newId),
+          _replaced_cat: newCat,
+          _replaced_name: nd.name,
+          _replaced_thumb: nd.img_url,
+        });
+        c.isEmptySlot = false;
+        c.editing = true;
+        await persistWarehouseOutfitEdits();
+      }
+      renderClothDetailSheet(nd);
+    });
+    runSearch();
+  }
+
+  function renderClothDetailSheet(d) {
+    const c = state.detailCtx;
+    const isEditable = !!c;
+    const isEditing = !!(c && c.editing);
+    const hlSet = new Set((c && c.highlightedPalettes) || []);
+    const isWhCode = !!(c && c.mode === 'wh_code');
+    const isPartState = !!(c && c.mode === 'part_state');
 
     const previewBoxClass = d.evolution_stage > 0 ? 'owned-evo' : (d.glowed_up ? 'owned-glow' : '');
     const badgesHtml = d.badges.map((b, idx) =>
@@ -1172,32 +1467,97 @@
       </div>
     `).join('');
 
-    const unlockedHtml = (d.unlocked_palettes || []).map((p) => `
-      <div class="palette-row">
-        <span class="palette-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-        <span class="palette-tier unlocked">${escapeHtml(p.tier_label)}</span>
-        <div class="swatch-strip">
-          ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
+    const buildPalRow = (p, locked) => {
+      const pid = Number(p.id);
+      const isHl = isEditable && hlSet.has(pid);
+      const cls = ['palette-row'];
+      if (locked) cls.push('locked');
+      if (isEditing) cls.push('is-pickable');
+      if (isHl) cls.push('is-highlighted');
+      return `
+        <div class="${cls.join(' ')}" data-pal-id="${escapeHtml(p.id)}">
+          <span class="palette-name" title="${escapeHtml(p.name)}">${locked ? '🔒 ' : ''}${escapeHtml(p.name)}${isHl ? '<span class="palette-hl-tag">已选</span>' : ''}</span>
+          <span class="palette-tier ${locked ? 'locked' : 'unlocked'}">${escapeHtml(p.tier_label)}</span>
+          <div class="swatch-strip">
+            ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
+          </div>
         </div>
-      </div>
-    `).join('');
-
-    const lockedHtml = (d.locked_palettes || []).map((p) => `
-      <div class="palette-row locked">
-        <span class="palette-name" title="${escapeHtml(p.name)}">🔒 ${escapeHtml(p.name)}</span>
-        <span class="palette-tier locked">${escapeHtml(p.tier_label)}</span>
-        <div class="swatch-strip">
-          ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
-        </div>
-      </div>
-    `).join('');
-
+      `;
+    };
+    const unlockedHtml = (d.unlocked_palettes || []).map((p) => buildPalRow(p, false)).join('');
+    const lockedHtml = (d.locked_palettes || []).map((p) => buildPalRow(p, true)).join('');
     const hasPalettes = (d.unlocked_palettes && d.unlocked_palettes.length) || (d.locked_palettes && d.locked_palettes.length);
+
+    const pencilBtnHtml = isEditable
+      ? `<button id="btn-detail-pencil" class="icon-pencil-btn sm${isEditing ? ' active' : ''}" type="button" title="${isEditing ? '完成/收起编辑' : (isWhCode ? '编辑部件（更换/色盘高亮/配饰参数）' : '编辑并保存为新状态副本')}">${PENCIL_SVG}</button>`
+      : '';
+    const subBtnHtml = (isWhCode && c.canSub && c.subItem)
+      ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">查看平替推荐</button>`
+      : '';
+
+    let editPanelHtml = '';
+    let excludedCats = [];
+    if (isEditing) {
+      let pickerBlock = '';
+      if (isWhCode) {
+        const exInfo = computeExcludedCatsForSlot(c.slotKey);
+        excludedCats = exInfo.excluded;
+        const catOpts = PICKER_CATEGORIES.map((cat) => {
+          const dis = cat !== '全部' && exInfo.reasons[cat];
+          return `<option value="${escapeHtml(cat)}"${dis ? ' disabled' : ''}>${escapeHtml(cat)}${dis ? `（${escapeHtml(exInfo.reasons[cat])}）` : ''}</option>`;
+        }).join('');
+        pickerBlock = `
+          <div class="detail-edit-title">更换部件（已启用游戏部位互斥校验）</div>
+          <div class="picker-controls">
+            <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
+            <select id="detail-picker-cat">${catOpts}</select>
+            <label class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+          </div>
+          <div id="detail-picker-grid" class="picker-grid"></div>
+        `;
+      }
+      const accBlock = d.is_accessory
+        ? buildCustomParamsEditorHtml(c.customParams)
+        : '<div class="source-empty">当前部件非饰品，无需记录位移/旋转/缩放参数</div>';
+      const saveLabel = isWhCode ? '保存修改' : '保存为新状态副本（自动追加序号）';
+      editPanelHtml = `
+        <div id="detail-edit-panel" class="detail-edit-panel">
+          ${pickerBlock}
+          ${accBlock}
+          <div class="detail-edit-actions">
+            <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">取消</button>
+            <button id="btn-detail-edit-save" class="btn btn-primary btn-sm" type="button">${saveLabel}</button>
+          </div>
+        </div>
+      `;
+    } else if (isEditable && c.customParams && d.is_accessory) {
+      const sum = formatCustomParamsSummary(c.customParams);
+      const rg = sum && sum.regions && sum.regions[0];
+      if (rg) {
+        editPanelHtml = `
+          <div class="detail-section">
+            <div class="detail-sec-head"><h3 class="detail-sec-title">已记录的配饰参数</h3></div>
+            <div class="hover-param-card">
+              <div class="hover-param-title"><span>${escapeHtml(rg.label)}</span><span>${rg.hidden ? '已隐藏' : '显示'}</span></div>
+              <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
+              <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
+              <div class="hover-param-kv"><span>旋转</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
+              ${rg.cloth_match === null ? '' : `<div class="hover-param-kv"><span>自动贴合</span><span>${rg.cloth_match ? '开启' : '关闭'}</span></div>`}
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    const titleDisplay = isPartState ? (d.display_name || d.name) : (d.display_name || d.name);
+    const renAttr = isPartState
+      ? `data-pstate-ren-id="${escapeHtml(c.stateId)}" data-pstate-ren-val="${escapeHtml(titleDisplay)}"`
+      : `data-detail-ren-kind="cloth" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}"`;
 
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div id="detail-preview-box" class="detail-preview-box ${previewBoxClass}">
-          ${buildFavCornerBtn('cloth', d.id, d.favorited)}
+          ${isPartState ? '' : buildFavCornerBtn('cloth', d.id, d.favorited)}
           <img id="detail-preview-img" src="${d.img_url}" alt="">
         </div>
         <div class="detail-meta">
@@ -1208,11 +1568,17 @@
             <span>·</span>
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
-          <h2 class="detail-title is-renamable" data-detail-ren-kind="cloth" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(d.display_name || d.name)}</h2>
+          <div class="detail-title-row">
+            <h2 class="detail-title is-renamable" ${renAttr} title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(titleDisplay)}</h2>
+            ${pencilBtnHtml}
+            ${subBtnHtml}
+          </div>
           <div class="detail-suit">所属套装：${escapeHtml(d.suit_display)}</div>
           <div class="detail-tags">${badgesHtml}${tagsHtml}</div>
         </div>
       </div>
+
+      ${editPanelHtml}
 
       ${d.variants && d.variants.length ? `
         <div class="detail-section">
@@ -1228,7 +1594,7 @@
         <div class="detail-section">
           <div class="detail-sec-head">
             <h3 class="detail-sec-title">染色色盘</h3>
-            <span class="detail-sec-sub mono">已解锁 ${d.unlocked_palettes.length} 组 · 未解锁 ${d.locked_palettes.length} 组</span>
+            <span class="detail-sec-sub mono">${isEditing ? '点击色盘行可多选高亮 · ' : ''}已解锁 ${d.unlocked_palettes.length} 组 · 未解锁 ${d.locked_palettes.length} 组</span>
           </div>
           <div class="palette-list">
             ${unlockedHtml}
@@ -1240,17 +1606,122 @@
       ${renderDetailSourcesSection(d.sources)}
     `;
 
-    // 绑定形态切换点击 + 收藏与改名
     bindDetailMetaActions();
+    $('detail-body').querySelectorAll('[data-pstate-ren-id]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = el.dataset.pstateRenId;
+        const oldVal = el.dataset.pstateRenVal || el.textContent || '';
+        startInlineRename(el, oldVal, {
+          placeholder: '输入副本名称',
+          onSave: async (val) => {
+            if (!val || val === oldVal) return;
+            const res = await api()?.rename_warehouse_part_state(sid, val);
+            if (res && res.ok) {
+              showToast('已更新副本名称');
+              openClothDetail(d.id, Object.assign({}, c, { startEditing: false }));
+              loadWarehouse();
+            }
+          },
+        });
+      });
+    });
+
     $('detail-body').querySelectorAll('.variant-card').forEach((card) => {
       card.addEventListener('click', () => {
-        $('detail-body').querySelectorAll('.variant-card').forEach((c) => c.classList.remove('selected'));
+        $('detail-body').querySelectorAll('.variant-card').forEach((x) => x.classList.remove('selected'));
         card.classList.add('selected');
         $('detail-preview-img').src = card.dataset.variantImg;
       });
     });
 
-    $('detail-overlay').classList.remove('hidden');
+    const pencilBtn = $('btn-detail-pencil');
+    if (pencilBtn && c) {
+      pencilBtn.addEventListener('click', () => {
+        c.editing = !c.editing;
+        renderClothDetailSheet(c.clothDetail || d);
+      });
+    }
+    const subBtn = $('btn-detail-open-sub');
+    if (subBtn && c && c.subItem) {
+      subBtn.addEventListener('click', () => {
+        $('detail-overlay').classList.add('hidden');
+        openSubstituteModal(c.subItem, 'wh');
+      });
+    }
+
+    if (isEditing && c) {
+      if (isWhCode) bindDetailPickerEvents(excludedCats);
+      $('detail-body').querySelectorAll('.palette-row[data-pal-id]').forEach((row) => {
+        row.addEventListener('click', () => {
+          const pid = Number(row.dataset.palId);
+          if (!Number.isFinite(pid)) return;
+          const idx = c.highlightedPalettes.indexOf(pid);
+          if (idx >= 0) c.highlightedPalettes.splice(idx, 1);
+          else c.highlightedPalettes.push(pid);
+          const selected = c.highlightedPalettes.includes(pid);
+          row.classList.toggle('is-highlighted', selected);
+          const nameEl = row.querySelector('.palette-name');
+          const oldTag = nameEl && nameEl.querySelector('.palette-hl-tag');
+          if (selected && nameEl && !oldTag) {
+            nameEl.insertAdjacentHTML('beforeend', '<span class="palette-hl-tag">已选</span>');
+          } else if (!selected && oldTag) {
+            oldTag.remove();
+          }
+        });
+      });
+      const cancelBtn = $('btn-detail-edit-cancel');
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', () => {
+          c.editing = false;
+          renderClothDetailSheet(c.clothDetail || d);
+        });
+      }
+      const saveBtn = $('btn-detail-edit-save');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', async () => {
+          const panel = $('detail-edit-panel');
+          const cp = d.is_accessory ? readCustomParamsFromContainer(panel) : null;
+          c.customParams = cp;
+          if (isWhCode) {
+            const ed = {
+              highlighted_palettes: c.highlightedPalettes.slice(),
+            };
+            if (cp) ed.custom_params = cp;
+            if (c.selectedClothId && (String(c.selectedClothId) !== String(c.origClothId || ''))) {
+              ed.replaced_cloth_id = String(c.selectedClothId);
+              ed._replaced_cat = c.selectedClothCat || d.category_name || '';
+              ed._replaced_name = d.name || '';
+              ed._replaced_thumb = d.img_url || '';
+            }
+            if (Object.keys(ed).length || (c.highlightedPalettes && c.highlightedPalettes.length)) {
+              state.warehouse.viewEdits[c.slotKey] = ed;
+            }
+            const ok = await persistWarehouseOutfitEdits();
+            if (ok) {
+              showToast('已保存搭配码部件修改');
+              c.editing = false;
+              refreshOutfitGridByScope('wh');
+              renderClothDetailSheet(c.clothDetail || d);
+            }
+          } else {
+            const res = await api()?.create_warehouse_part_state({
+              cloth_id: String(d.id),
+              base_display_name: c.baseDisplayName || d.display_name || d.name,
+              highlighted_palettes: c.highlightedPalettes.slice(),
+              custom_params: cp,
+            });
+            if (res && res.ok && res.item) {
+              showToast(`已生成状态副本「${res.item.display_name}」`);
+              $('detail-overlay').classList.add('hidden');
+              loadWarehouse();
+            } else {
+              showToast((res && res.error) || '保存失败');
+            }
+          }
+        });
+      }
+    }
   }
 
   async function openUnmatchedDetail(uid) {
@@ -1409,20 +1880,68 @@
     }
   }
 
+  async function persistWarehouseOutfitEdits() {
+    const a = api();
+    if (!a || !state.warehouse.viewRecId) return false;
+    const cleanEdits = {};
+    Object.entries(state.warehouse.viewEdits || {}).forEach(([k, v]) => {
+      if (!v || typeof v !== 'object') return;
+      const entry = {};
+      if (v.replaced_cloth_id) {
+        entry.replaced_cloth_id = String(v.replaced_cloth_id);
+        if (v._replaced_name) entry._replaced_name = String(v._replaced_name);
+        if (v._replaced_cat) entry._replaced_cat = String(v._replaced_cat);
+        if (v._replaced_thumb) entry._replaced_thumb = String(v._replaced_thumb);
+      }
+      if (Array.isArray(v.highlighted_palettes) && v.highlighted_palettes.length) {
+        entry.highlighted_palettes = v.highlighted_palettes;
+      }
+      if (v.custom_params && typeof v.custom_params === 'object') {
+        entry.custom_params = v.custom_params;
+      }
+      if (Object.keys(entry).length) cleanEdits[k] = entry;
+    });
+    const cleanSlots = (state.warehouse.viewAddedSlots || []).map((s) => {
+      const o = { slot_id: String(s.slot_id) };
+      if (s.cloth_id) o.cloth_id = String(s.cloth_id);
+      return o;
+    });
+    const res = await a.save_warehouse_outfit_code_edits({
+      kind: state.warehouse.viewKind || 'codes',
+      rec_id: state.warehouse.viewRecId,
+      edits: cleanEdits,
+      added_slots: cleanSlots,
+      removed_keys: state.warehouse.viewRemovedKeys || [],
+    });
+    if (res && res.ok) {
+      loadWarehouse();
+      return true;
+    }
+    showToast((res && res.error) || '保存失败');
+    return false;
+  }
+
   function buildOutfitTileHtml(it, scope) {
-    const key = `${it.is_makeup ? 'm' : 'c'}_${it.id_str}`;
-    const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
+    const key = it._slot_key || `${it.is_makeup ? 'm' : 'c'}_${it.id_str}`;
+    const isEmpty = !!it._is_empty_slot;
+    const isWhEdit = scope === 'wh' && state.warehouse.viewEditMode && !it.is_makeup;
     const adoptions = scope === 'wh' ? (state.warehouse.viewAdoptions || {}) : (state.codeHelper.adoptions || {});
-    const adopted = adoptions[key];
-    const cls = ['outfit-tile', `status-${it.match_status || 'ok'}`];
+    const adopted = !isEmpty ? adoptions[key] : null;
+    const canSub = !isEmpty && !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
+    const cls = ['outfit-tile'];
+    if (isEmpty) {
+      cls.push('is-empty-slot', 'status-ok');
+    } else {
+      cls.push(`status-${it.match_status || 'ok'}`);
+      if (adopted) cls.push('is-adopted');
+    }
     if (canSub) cls.push('can-sub');
-    if (adopted) cls.push('is-adopted');
     const stampCls = it.variant_type === 'glow_up' ? 'glow' : 'evo';
     const stampHtml = it.variant_stamp
       ? `<span class="tile-variant-stamp ${stampCls}">${escapeHtml(it.variant_stamp)}</span>`
       : '';
     const cornerDye = it.is_dyed
-      ? '<span class="tile-badge-dye" title="已染色">染</span>'
+      ? '<span class="tile-badge-dye" title="已染色/已高亮色盘">染</span>'
       : '';
     const cornerCustom = it.is_customized
       ? '<span class="tile-badge-custom" title="含自定义调整">自</span>'
@@ -1430,39 +1949,137 @@
     const cornerAdopted = adopted
       ? `<span class="tile-badge-adopted" title="已采纳平替：${escapeHtml(adopted.sub_name || '')}">替</span>`
       : '';
-    const imgInfo = resolveDisplayImg(it.is_makeup ? it.id_str : it.base_id, it.thumb_url, !!it.is_makeup);
-    const thumbHtml = imgInfo.src
-      ? `<img ${buildImgAttrs(imgInfo, 'tile-thumb')} loading="lazy" alt="">`
-      : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+    const delBtnHtml = isWhEdit
+      ? `<button class="tile-del-btn" type="button" data-wh-del-slot="${escapeHtml(key)}" title="移除此部件位置">×</button>`
+      : '';
+    const imgInfo = isEmpty
+      ? { src: '' }
+      : resolveDisplayImg(it.is_makeup ? it.id_str : it.base_id, it.thumb_url, !!it.is_makeup);
+    const thumbHtml = isEmpty
+      ? '<div class="tile-thumb-fallback">+</div>'
+      : (imgInfo.src
+        ? `<img ${buildImgAttrs(imgInfo, 'tile-thumb')} loading="lazy" alt="">`
+        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`);
 
     return `
       <div class="${cls.join(' ')}"
            data-item-key="${escapeHtml(key)}"
-           data-item-id="${escapeHtml(it.id_str)}"
-           data-base-id="${escapeHtml(it.base_id)}"
+           data-item-id="${escapeHtml(it.id_str || '')}"
+           data-base-id="${escapeHtml(it.base_id || '')}"
            data-is-makeup="${it.is_makeup ? '1' : '0'}"
            data-found="${it.found ? '1' : '0'}"
+           data-empty-slot="${isEmpty ? '1' : '0'}"
            data-can-sub="${canSub ? '1' : '0'}"
            data-hover-scope="${escapeHtml(scope || 'helper')}">
         ${cornerDye}
         ${cornerCustom}
         ${cornerAdopted}
+        ${delBtnHtml}
         <div class="tile-thumb-wrap">
           ${thumbHtml}
           ${stampHtml}
         </div>
-        <div class="tile-name">${escapeHtml(it.name)}</div>
-        <div class="tile-cat">${escapeHtml(it.category_short)}</div>
+        <div class="tile-name">${escapeHtml(it.name || '空部件位置')}</div>
+        <div class="tile-cat">${escapeHtml(it.category_short || '点击选择')}</div>
       </div>
     `;
   }
 
   function buildOutfitSectionsHtml(res, scope) {
-    const clothes = res.clothes_items || [];
-    const makeups = res.makeup_items || [];
+    const rawClothes = (res && res.clothes_items) || [];
+    const makeups = (res && res.makeup_items) || [];
     const itemMap = {};
-    clothes.concat(makeups).forEach((it) => {
-      itemMap[`${it.is_makeup ? 'm' : 'c'}_${it.id_str}`] = it;
+    const clothes = [];
+
+    if (scope === 'wh') {
+      const edits = state.warehouse.viewEdits || {};
+      const removed = new Set(state.warehouse.viewRemovedKeys || []);
+      rawClothes.forEach((orig) => {
+        const key = `c_${orig.id_str}`;
+        if (removed.has(key)) return;
+        const ed = edits[key];
+        let it = Object.assign({ _slot_key: key, _orig_cloth_id: String(orig.base_id || orig.id_str) }, orig);
+        if (ed) {
+          if (ed.replaced_cloth_id) {
+            it.base_id = String(ed.replaced_cloth_id);
+            it.id_str = String(ed.replaced_cloth_id);
+            it.found = true;
+            if (ed._replaced_name) it.name = ed._replaced_name;
+            if (ed._replaced_cat) {
+              it.category_name = ed._replaced_cat;
+              it.category_short = ed._replaced_cat.split('/').pop();
+            }
+            it.thumb_url = ed._replaced_thumb || `/images/clothes/${ed.replaced_cloth_id}.webp`;
+            it.match_status = 'ok';
+            it.match_label = '已手动更换';
+          }
+          if (Array.isArray(ed.highlighted_palettes) && ed.highlighted_palettes.length) {
+            it.is_dyed = true;
+            it._highlighted_palettes = ed.highlighted_palettes;
+          }
+          if (ed.custom_params) {
+            it.is_customized = true;
+            it.custom_summary = formatCustomParamsSummary(ed.custom_params);
+            it._custom_params = ed.custom_params;
+          }
+        }
+        clothes.push(it);
+        itemMap[key] = it;
+      });
+      (state.warehouse.viewAddedSlots || []).forEach((s) => {
+        const key = `slot_${s.slot_id}`;
+        const ed = edits[key] || {};
+        const cid = String(ed.replaced_cloth_id || s.cloth_id || '');
+        if (!cid) {
+          const emptyIt = {
+            _slot_key: key,
+            _is_empty_slot: true,
+            _orig_cloth_id: '',
+            id_str: '',
+            base_id: '',
+            name: '空部件位置',
+            category_name: '',
+            category_short: '点击选择',
+            is_makeup: false,
+            found: false,
+            match_status: 'ok',
+          };
+          clothes.push(emptyIt);
+          itemMap[key] = emptyIt;
+        } else {
+          const cat = ed._replaced_cat || s._cat || '';
+          const addedIt = {
+            _slot_key: key,
+            _is_empty_slot: false,
+            _orig_cloth_id: cid,
+            id_str: cid,
+            base_id: cid,
+            name: ed._replaced_name || cid,
+            category_name: cat,
+            category_short: cat ? cat.split('/').pop() : '服装',
+            thumb_url: ed._replaced_thumb || `/images/clothes/${cid}.webp`,
+            is_makeup: false,
+            found: true,
+            match_status: 'ok',
+            match_label: '已手动添加',
+            is_dyed: Array.isArray(ed.highlighted_palettes) && ed.highlighted_palettes.length > 0,
+            _highlighted_palettes: ed.highlighted_palettes || [],
+            is_customized: !!ed.custom_params,
+            custom_summary: ed.custom_params ? formatCustomParamsSummary(ed.custom_params) : null,
+            _custom_params: ed.custom_params || null,
+          };
+          clothes.push(addedIt);
+          itemMap[key] = addedIt;
+        }
+      });
+    } else {
+      rawClothes.forEach((it) => {
+        clothes.push(it);
+        itemMap[`c_${it.id_str}`] = it;
+      });
+    }
+    makeups.forEach((it) => {
+      itemMap[`m_${it.id_str}`] = it;
     });
 
     if (!clothes.length && !makeups.length) {
@@ -1917,7 +2534,10 @@
           <article class="atelier-card wh-container-card" data-container-id="${escapeHtml(con.id)}">
             <div class="wh-container-head">
               <div class="wh-container-name is-renamable" data-box-ren-id="${escapeHtml(con.id)}" data-box-ren-name="${escapeHtml(con.name)}" title="点击重命名集装箱">${escapeHtml(con.name)}</div>
-              <span class="wh-pill adopted mono">${con.item_count || 0} 项</span>
+              <div class="wh-container-head-right">
+                <button class="icon-pencil-btn sm${con.note ? ' has-note' : ''}" type="button" data-box-note-id="${escapeHtml(con.id)}" data-box-note-name="${escapeHtml(con.name)}" title="${con.note ? '查看/编辑集装箱记事本（已有备注）' : '打开集装箱记事本'}">${PENCIL_SVG}</button>
+                <span class="wh-pill adopted mono">${con.item_count || 0} 项</span>
+              </div>
             </div>
             <div class="wh-preview-strip">${prevs}${extra > 0 ? `<span class="wh-preview-more mono">+${extra}</span>` : ''}</div>
             <div class="wh-card-actions">
@@ -1954,19 +2574,31 @@
       emptyEl.classList.add('hidden');
       listEl.className = 'wardrobe-grid';
       listEl.innerHTML = items.map((it) => {
+        const isPs = it.kind === 'part_state';
         const isMk = it.kind === 'makeup';
-        const imgInfo = resolveDisplayImg(it.id, it.thumb_url, isMk);
+        const imgId = isPs ? (it.cloth_id || it.id) : it.id;
+        const imgInfo = resolveDisplayImg(imgId, it.thumb_url, isMk);
         const cls = ['cloth-card'];
         if (!it.owned) cls.push('unowned');
         if (it.is_evolved || it.evolution_stage > 0) cls.push('tier-evo');
         else if (it.glowed_up) cls.push('tier-glow');
         const dispName = it.display_name || it.name;
+        const stateBadges = isPs && (it.has_dye_highlight || it.has_custom_params)
+          ? `<div class="card-state-badges">${it.has_dye_highlight ? '<span class="mini-corner-dot dye" title="含高亮色盘">染</span>' : ''}${it.has_custom_params ? '<span class="mini-corner-dot custom" title="含配饰参数">自</span>' : ''}</div>`
+          : '';
+        const cornerBtn = isPs
+          ? `<button class="pstate-del-btn" type="button" data-pstate-del-id="${escapeHtml(it.state_id || it.id)}" data-pstate-del-name="${escapeHtml(dispName)}" title="删除此状态副本">×</button>`
+          : buildFavCornerBtn(it.kind, it.id, it.favorited);
+        const nameAttr = isPs
+          ? `data-pstate-ren-id="${escapeHtml(it.state_id || it.id)}" data-pstate-ren-val="${escapeHtml(dispName)}" title="点击单独重命名此副本（原名：${escapeHtml(it.name)}）"`
+          : `data-rename-kind="${escapeHtml(it.kind)}" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）"`;
         return `
-          <div class="${cls.join(' ')}" data-wh-item-kind="${escapeHtml(it.kind)}" data-wh-item-id="${escapeHtml(it.id)}">
-            ${buildFavCornerBtn(it.kind, it.id, it.favorited)}
+          <div class="${cls.join(' ')}" data-wh-item-kind="${escapeHtml(it.kind)}" data-wh-item-id="${escapeHtml(it.id)}" data-wh-cloth-id="${escapeHtml(it.cloth_id || it.id)}">
+            ${stateBadges}
+            ${cornerBtn}
             <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
-            <div class="cloth-name is-renamable" data-rename-kind="${escapeHtml(it.kind)}" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
-            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
+            <div class="cloth-name is-renamable" ${nameAttr}>${escapeHtml(dispName)}</div>
+            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${isPs ? ' · 副本' : ''}</div>
             <div class="wh-item-card-foot">${buildContainerSelect(it.kind, it.id)}</div>
           </div>
         `;
@@ -2038,7 +2670,7 @@
 
       const timeStr = String(rec.updated_at || rec.created_at || '').replace('T', ' ').slice(0, 16);
       const noteHtml = rec.note ? `<div class="wh-card-note">${escapeHtml(rec.note)}</div>` : '';
-      const recKey = isCustom ? rec.id : rec.code;
+      const recKey = isCustom ? rec.id : (rec.id || rec.code);
       const boxKind = isCustom ? 'custom_code' : 'code';
 
       return `
@@ -2048,7 +2680,10 @@
               <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="点击修改搭配码名称">${escapeHtml(rec.title || rec.code)}</div>
               ${noteHtml}
             </div>
-            <button class="code-chip-copy" type="button" data-wh-action="copy" title="点击复制原搭配码">${escapeHtml(rec.code)}</button>
+            <div class="wh-card-top-actions">
+              <button class="icon-pencil-btn sm" type="button" data-wh-action="editview" title="编辑搭配码（增删槽位/复制/更换部件/记录参数）">${PENCIL_SVG}</button>
+              <button class="code-chip-copy" type="button" data-wh-action="copy" title="点击复制原搭配码">${escapeHtml(rec.code)}</button>
+            </div>
           </div>
           <div class="wh-preview-strip">${previewHtml}</div>
           <div class="wh-card-meta">
@@ -2084,7 +2719,15 @@
     $('wh-edit-overlay').classList.add('hidden');
   }
 
-  async function openWarehouseViewModal(rec, isCustom) {
+  function syncWarehouseEditBar() {
+    const on = !!state.warehouse.viewEditMode;
+    const bar = $('wh-view-edit-bar');
+    const btn = $('btn-wh-view-edit-toggle');
+    if (bar) bar.classList.toggle('hidden', !on);
+    if (btn) btn.classList.toggle('active', on);
+  }
+
+  async function openWarehouseViewModal(rec, isCustom, startEdit) {
     const overlay = $('wh-view-overlay');
     const bodyEl = $('wh-view-body');
     const loadingBar = $('wh-view-loading-bar');
@@ -2093,11 +2736,18 @@
     const seq = ++state.warehouse.viewSeq;
     state.warehouse.viewCode = rec.code;
     state.warehouse.viewCustomId = isCustom ? rec.id : '';
+    state.warehouse.viewRecId = isCustom ? rec.id : (rec.id || rec.code);
+    state.warehouse.viewKind = isCustom ? 'custom' : 'codes';
+    state.warehouse.viewEditMode = !!startEdit;
+    state.warehouse.viewEdits = rec.edits ? JSON.parse(JSON.stringify(rec.edits)) : {};
+    state.warehouse.viewAddedSlots = Array.isArray(rec.added_slots) ? JSON.parse(JSON.stringify(rec.added_slots)) : [];
+    state.warehouse.viewRemovedKeys = Array.isArray(rec.removed_keys) ? rec.removed_keys.slice() : [];
     state.warehouse.viewAnalysis = null;
     state.warehouse.viewItemMap = {};
     state.warehouse.viewAdoptions = isCustom && rec.replacements ? Object.assign({}, rec.replacements) : {};
     hideOutfitHoverCard();
     syncCustomSaveButtons();
+    syncWarehouseEditBar();
 
     $('wh-view-title').textContent = rec.title || rec.code;
     const codeBtn = $('wh-view-code-btn');
@@ -2147,9 +2797,15 @@
     state.warehouse.viewSeq++;
     state.warehouse.viewCode = '';
     state.warehouse.viewCustomId = '';
+    state.warehouse.viewRecId = '';
+    state.warehouse.viewEditMode = false;
+    state.warehouse.viewEdits = {};
+    state.warehouse.viewAddedSlots = [];
+    state.warehouse.viewRemovedKeys = [];
     state.warehouse.viewAnalysis = null;
     state.warehouse.viewItemMap = {};
     state.warehouse.viewAdoptions = {};
+    syncWarehouseEditBar();
     hideOutfitHoverCard();
     syncCustomSaveButtons();
     const overlay = $('wh-view-overlay');
@@ -3207,12 +3863,57 @@
       bodyEl.addEventListener('scroll', () => {
         hideOutfitHoverCard();
       });
-      bodyEl.addEventListener('click', (e) => {
+      bodyEl.addEventListener('click', async (e) => {
+        const delBtn = e.target.closest('[data-wh-del-slot]');
+        if (delBtn && bodyId === 'wh-view-body') {
+          e.stopPropagation();
+          const sk = delBtn.dataset.whDelSlot;
+          if (sk.startsWith('slot_')) {
+            const sid = sk.slice(5);
+            state.warehouse.viewAddedSlots = (state.warehouse.viewAddedSlots || []).filter((s) => String(s.slot_id) !== sid);
+          } else {
+            if (!state.warehouse.viewRemovedKeys.includes(sk)) state.warehouse.viewRemovedKeys.push(sk);
+          }
+          delete state.warehouse.viewEdits[sk];
+          refreshOutfitGridByScope('wh');
+          await persistWarehouseOutfitEdits();
+          showToast('已移除该部件位置');
+          return;
+        }
         const tile = e.target.closest('.outfit-tile');
-        if (!tile || tile.dataset.found !== '1') return;
+        if (!tile) return;
+        const scope = tile.dataset.hoverScope || 'helper';
+        if (scope === 'wh' && tile.dataset.isMakeup !== '1') {
+          hideOutfitHoverCard();
+          const sk = tile.dataset.itemKey;
+          const it = state.warehouse.viewItemMap[sk];
+          if (!it) return;
+          const ed = (state.warehouse.viewEdits && state.warehouse.viewEdits[sk]) || {};
+          if (tile.dataset.emptySlot === '1') {
+            openClothDetail('', {
+              mode: 'wh_code',
+              slotKey: sk,
+              origClothId: '',
+              isEmptySlot: true,
+              startEditing: true,
+            });
+            return;
+          }
+          openClothDetail(it.base_id || tile.dataset.baseId, {
+            mode: 'wh_code',
+            slotKey: sk,
+            origClothId: it._orig_cloth_id || tile.dataset.baseId,
+            highlightedPalettes: Array.isArray(ed.highlighted_palettes) ? ed.highlighted_palettes : (it._highlighted_palettes || []),
+            customParams: ed.custom_params || it._custom_params || null,
+            canSub: tile.dataset.canSub === '1',
+            subItem: it,
+            startEditing: false,
+          });
+          return;
+        }
+        if (tile.dataset.found !== '1') return;
         hideOutfitHoverCard();
         if (tile.dataset.canSub === '1') {
-          const scope = tile.dataset.hoverScope || 'helper';
           const itemMap = scope === 'wh' ? state.warehouse.viewItemMap : state.codeHelper.itemMap;
           const it = itemMap[tile.dataset.itemKey];
           if (it) {
@@ -3459,14 +4160,59 @@
         }
         return;
       }
+      const boxNoteBtn = e.target.closest('[data-box-note-id]');
+      if (boxNoteBtn) {
+        e.stopPropagation();
+        const cid = boxNoteBtn.dataset.boxNoteId;
+        const con = (state.warehouse.containers || []).find((c) => c.id === cid);
+        state.warehouse.noteBoxId = cid;
+        $('wh-box-note-title').textContent = `${(con && con.name) || boxNoteBtn.dataset.boxNoteName || '集装箱'} · 记事本`;
+        $('wh-box-note-text').value = (con && con.note) || '';
+        $('wh-box-note-overlay').classList.remove('hidden');
+        $('wh-box-note-text').focus();
+        return;
+      }
+      const pstateDel = e.target.closest('[data-pstate-del-id]');
+      if (pstateDel) {
+        e.stopPropagation();
+        const sid = pstateDel.dataset.pstateDelId;
+        const nm = pstateDel.dataset.pstateDelName || sid;
+        const ok = await openConfirmModal('删除部件状态副本', `确定删除 <span class="confirm-highlight">${escapeHtml(nm)}</span> 吗？`, '确认删除');
+        if (!ok) return;
+        const res = await api()?.delete_warehouse_part_state(sid);
+        if (res && res.ok) {
+          showToast('已删除状态副本');
+          loadWarehouse();
+        }
+        return;
+      }
+      const pstateRen = e.target.closest('[data-pstate-ren-id]');
+      if (pstateRen) {
+        e.stopPropagation();
+        const sid = pstateRen.dataset.pstateRenId;
+        const oldVal = pstateRen.dataset.pstateRenVal || pstateRen.textContent || '';
+        startInlineRename(pstateRen, oldVal, {
+          placeholder: '输入副本名称',
+          onSave: async (val) => {
+            if (!val || val === oldVal) return;
+            const res = await api()?.rename_warehouse_part_state(sid, val);
+            if (res && res.ok) {
+              showToast('已更新副本名称');
+              loadWarehouse();
+            }
+          },
+        });
+        return;
+      }
       const boxOpen = e.target.closest('[data-box-open-kind]');
       if (boxOpen) {
         const k = boxOpen.dataset.boxOpenKind;
         const id = boxOpen.dataset.boxOpenId;
-        if (k === 'cloth') openClothDetail(id);
+        if (k === 'cloth') openClothDetail(id, { mode: 'wh_item' });
+        else if (k === 'part_state') openClothDetail('', { mode: 'part_state', stateId: id });
         else if (k === 'makeup') openMakeupDetail(id);
         else if (k === 'code') {
-          const rec = (state.warehouse.items || []).find((x) => x.code === id);
+          const rec = (state.warehouse.items || []).find((x) => (x.id || x.code) === id || x.code === id);
           if (rec) openWarehouseViewModal(rec, false);
         } else if (k === 'custom_code') {
           const rec = (state.warehouse.customItems || []).find((x) => x.id === id);
@@ -3478,8 +4224,11 @@
       // 仓库「部件自定义&收藏」卡片点击查看详情
       const whItemCard = e.target.closest('[data-wh-item-kind]');
       if (whItemCard) {
-        if (whItemCard.dataset.whItemKind === 'makeup') openMakeupDetail(whItemCard.dataset.whItemId);
-        else openClothDetail(whItemCard.dataset.whItemId);
+        const k = whItemCard.dataset.whItemKind;
+        const id = whItemCard.dataset.whItemId;
+        if (k === 'makeup') openMakeupDetail(id);
+        else if (k === 'part_state') openClothDetail('', { mode: 'part_state', stateId: id });
+        else openClothDetail(id, { mode: 'wh_item' });
         return;
       }
 
@@ -3498,9 +4247,13 @@
         return;
       }
       const list = isCustom ? state.warehouse.customItems : state.warehouse.items;
-      const rec = list.find((x) => (isCustom ? x.id === recId : x.code === code));
+      const rec = list.find((x) => (isCustom ? x.id === recId : ((x.id || x.code) === recId || x.code === code)));
       if (action === 'view') {
-        if (rec) openWarehouseViewModal(rec, isCustom);
+        if (rec) openWarehouseViewModal(rec, isCustom, false);
+        return;
+      }
+      if (action === 'editview') {
+        if (rec) openWarehouseViewModal(rec, isCustom, true);
         return;
       }
       if (action === 'edit') {
@@ -3508,7 +4261,7 @@
         return;
       }
       if (action === 'delete') {
-        const label = isCustom ? (rec ? rec.title : recId) : code;
+        const label = isCustom ? (rec ? rec.title : recId) : (rec ? (rec.title || code) : code);
         const ok = await openConfirmModal(
           isCustom ? '移除自定义搭配码' : '移除外部搭配码',
           `确定从仓库移除 <span class="confirm-highlight">${escapeHtml(label)}</span> 吗？`,
@@ -3517,7 +4270,7 @@
         if (!ok) return;
         const res = isCustom
           ? await api()?.delete_custom_warehouse_outfit_code(recId)
-          : await api()?.delete_warehouse_outfit_code(code);
+          : await api()?.delete_warehouse_outfit_code(recId);
         if (res && res.ok) {
           showToast(isCustom ? '已移除自定义搭配码' : `已移除搭配码 ${code}`);
           if (!isCustom && state.codeHelper.currentCode === code && state.codeHelper.analysis) {
@@ -3533,6 +4286,60 @@
     $('wh-view-overlay').addEventListener('click', (e) => {
       if (e.target === $('wh-view-overlay')) closeWarehouseViewModal();
     });
+    if ($('btn-wh-view-edit-toggle')) {
+      $('btn-wh-view-edit-toggle').addEventListener('click', () => {
+        state.warehouse.viewEditMode = !state.warehouse.viewEditMode;
+        syncWarehouseEditBar();
+        refreshOutfitGridByScope('wh');
+      });
+    }
+    if ($('btn-wh-add-slot')) {
+      $('btn-wh-add-slot').addEventListener('click', async () => {
+        const sid = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        state.warehouse.viewAddedSlots.push({ slot_id: sid });
+        refreshOutfitGridByScope('wh');
+        await persistWarehouseOutfitEdits();
+        showToast('已增加空部件位置，点击即可选择部件');
+      });
+    }
+    if ($('btn-wh-dup-code')) {
+      $('btn-wh-dup-code').addEventListener('click', async () => {
+        if (!state.warehouse.viewRecId) return;
+        const res = await api()?.duplicate_warehouse_outfit_code(state.warehouse.viewKind || 'codes', state.warehouse.viewRecId);
+        if (res && res.ok && res.item) {
+          showToast(`已复制到同栏目：「${res.item.title}」`);
+          loadWarehouse();
+        } else {
+          showToast((res && res.error) || '复制失败');
+        }
+      });
+    }
+    const closeBoxNote = () => {
+      state.warehouse.noteBoxId = '';
+      if ($('wh-box-note-overlay')) $('wh-box-note-overlay').classList.add('hidden');
+    };
+    if ($('btn-wh-box-note-close')) $('btn-wh-box-note-close').addEventListener('click', closeBoxNote);
+    if ($('btn-wh-box-note-cancel')) $('btn-wh-box-note-cancel').addEventListener('click', closeBoxNote);
+    if ($('wh-box-note-overlay')) {
+      $('wh-box-note-overlay').addEventListener('click', (e) => {
+        if (e.target === $('wh-box-note-overlay')) closeBoxNote();
+      });
+    }
+    if ($('btn-wh-box-note-save')) {
+      $('btn-wh-box-note-save').addEventListener('click', async () => {
+        const cid = state.warehouse.noteBoxId;
+        if (!cid) return;
+        const note = $('wh-box-note-text') ? $('wh-box-note-text').value : '';
+        const res = await api()?.update_warehouse_container_note(cid, note);
+        if (res && res.ok) {
+          showToast('已保存集装箱备注');
+          closeBoxNote();
+          loadWarehouse();
+        } else {
+          showToast((res && res.error) || '保存失败');
+        }
+      });
+    }
     $('wh-view-code-btn').addEventListener('click', () => {
       const code = $('wh-view-code-btn').dataset.copyCode;
       if (code) copyText(code, `已复制搭配码：${code}`);
@@ -4125,7 +4932,7 @@
           state.service.privacy = String(res.privacy || '');
           state.service.notice = String(res.notice || '');
           state.service.changelog = String(res.changelog || '');
-          state.service.appVersion = String(res.app_version || '1.0.0');
+          state.service.appVersion = String(res.app_version || '1.1.0');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -4148,7 +4955,7 @@
       state.service.privacy = String(priv || '').trim();
       state.service.notice = String(notc || '').trim();
       state.service.changelog = String(chg || '').trim();
-      state.service.appVersion = state.service.appVersion || '1.0.0';
+      state.service.appVersion = state.service.appVersion || '1.1.0';
       state.service.contacts = cTexts.map((raw, i) => {
         const lines = String(raw || '').split(/\r?\n/);
         const title = (lines[0] || '').trim() || `联系方式 ${i + 1}`;
@@ -4558,7 +5365,7 @@
       applyAppearance(appearance);
       applyAppSettings(appSettings);
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.0.0';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.0';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');
