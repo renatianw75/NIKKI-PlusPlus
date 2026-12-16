@@ -556,14 +556,48 @@ class SidebarIconFinder:
         kept.sort(key=lambda x: x[2])
         return kept
 
+    def _scan_pool_multi(
+        self,
+        im: Image.Image,
+        bar_cx: int,
+        y_start: int,
+        y_end: int,
+        base_ratio: float,
+        vecs: np.ndarray,
+        names: list[str],
+        min_score: float = 0.58,
+        min_dist_ratio: float = 0.055,
+        dxs: tuple[int, ...] = (-6, 0, 6),
+        scales: tuple[float, ...] = (0.86, 1.0, 1.14),
+    ) -> list[tuple[int, str, int, float]]:
+        h = im.size[1]
+        best_by_k: dict[int, tuple[int, str, int, float]] = {}
+        for sc_mul in scales:
+            side = max(22, int(round(h * base_ratio * sc_mul)))
+            for dx in dxs:
+                hits = self._scan_pool(
+                    im, bar_cx + dx, y_start, y_end, side,
+                    vecs, names, min_score=min_score, min_dist_ratio=min_dist_ratio,
+                )
+                for k, name, by, sc in hits:
+                    if k not in best_by_k or sc > best_by_k[k][3]:
+                        best_by_k[k] = (k, name, by, sc)
+        cand = sorted(best_by_k.values(), key=lambda x: x[3], reverse=True)
+        kept: list[tuple[int, str, int, float]] = []
+        min_dist = max(20, int(h * min_dist_ratio))
+        for item in cand:
+            if all(abs(item[2] - k[2]) >= min_dist for k in kept):
+                kept.append(item)
+        kept.sort(key=lambda x: x[2])
+        return kept
+
     def scan_main_icons(self, im: Image.Image, bar_cx: int) -> dict[str, tuple[int, float]]:
         if self.main_vecs is None:
             return {}
         h = im.size[1]
-        side = max(28, int(round(h * 0.082)))
-        hits = self._scan_pool(
-            im, bar_cx, int(h * 0.16), int(h * 0.93), side,
-            self.main_vecs, self.main_names, min_score=0.60, min_dist_ratio=0.075,
+        hits = self._scan_pool_multi(
+            im, bar_cx, int(h * 0.16), int(h * 0.93), 0.082,
+            self.main_vecs, self.main_names, min_score=0.58, min_dist_ratio=0.075,
         )
         return {name: (by, sc) for _, name, by, sc in hits}
 
@@ -572,39 +606,21 @@ class SidebarIconFinder:
     ) -> list[tuple[int, str, int, float]]:
         if self.acc_vecs is None:
             return []
-        h = im.size[1]
-        side = max(24, int(round(h * 0.068)))
-        return self._scan_pool(
-            im, bar_cx, y_start, y_end, side,
-            self.acc_vecs, self.acc_names, min_score=0.60, min_dist_ratio=0.055,
+        return self._scan_pool_multi(
+            im, bar_cx, y_start, y_end, 0.068,
+            self.acc_vecs, self.acc_names, min_score=0.58, min_dist_ratio=0.055,
         )
 
     def scan_makeup_sub_icons(
         self, im: Image.Image, bar_cx: int, y_start: int, y_end: int
     ) -> list[tuple[int, str, int, float]]:
-        """用 7 枚真实提取的妆容子区模板（全妆/底妆/眉妆/睫毛/美瞳/唇妆/肤色）精准识别子栏可见图标（含 ±6px 水平微调）。"""
+        """用 7 枚真实提取的妆容子区模板精准识别子栏可见图标（多尺度 + ±6px 水平微调）。"""
         if self.makeup_sub_vecs is None:
             return []
-        h = im.size[1]
-        side = max(24, int(round(h * 0.068)))
-        best_by_k: dict[int, tuple[int, str, int, float]] = {}
-        for dx in (-6, 0, 6):
-            hits = self._scan_pool(
-                im, bar_cx + dx, y_start, y_end, side,
-                self.makeup_sub_vecs, self.makeup_sub_names, min_score=0.58, min_dist_ratio=0.055,
-            )
-            for k, name, by, sc in hits:
-                if k not in best_by_k or sc > best_by_k[k][3]:
-                    best_by_k[k] = (k, name, by, sc)
-        # 按分数做非极大抑制去重
-        cand = sorted(best_by_k.values(), key=lambda x: x[3], reverse=True)
-        kept: list[tuple[int, str, int, float]] = []
-        min_dist = max(20, int(h * 0.055))
-        for item in cand:
-            if all(abs(item[2] - k[2]) >= min_dist for k in kept):
-                kept.append(item)
-        kept.sort(key=lambda x: x[2])
-        return kept
+        return self._scan_pool_multi(
+            im, bar_cx, y_start, y_end, 0.068,
+            self.makeup_sub_vecs, self.makeup_sub_names, min_score=0.56, min_dist_ratio=0.055,
+        )
 
     def is_makeup_skin_title(self, panel_img: Image.Image) -> bool:
         """检测当前页是否为「妆容 · 肤色」（仅 3 个肤色，非 5 大单品妆容），用于自动跳过。"""
@@ -616,25 +632,27 @@ class SidebarIconFinder:
         return _mask_slice_iou(self.makeup_skin_title, tmask, 32, 58) >= 0.56
 
     def find_makeup_main_icon(self, im: Image.Image, bar_cx: int) -> tuple[int, int, float]:
-        """用真实提取的「妆容（粉饼+口红）」模板精准定位妆容主图标中心 (x, y, score)。"""
+        """用真实提取的「妆容（粉饼+口红）」模板精准定位妆容主图标中心 (x, y, score)（多尺度 + ±6px）。"""
         if self.makeup_main_vec is None:
             return bar_cx, int(im.size[1] * 0.77), 0.0
         im_rgb = im.convert("RGB")
         h = im_rgb.size[1]
-        side = max(28, int(round(h * 0.082)))
         best_sc = -1.0
         best_x = bar_cx
         best_y = int(h * 0.77)
-        for dx in (-6, 0, 6):
-            cx = bar_cx + dx
-            for yy in range(int(h * 0.14), int(h * 0.90), 6):
-                sc = float(self._extract_icon_vec(im_rgb, cx, yy, side) @ self.makeup_main_vec)
-                if sc > best_sc:
-                    best_sc, best_x, best_y = sc, cx, yy
+        best_side = max(28, int(round(h * 0.082)))
+        for sc_mul in (0.88, 1.0, 1.12):
+            side = max(26, int(round(h * 0.082 * sc_mul)))
+            for dx in (-6, 0, 6):
+                cx = bar_cx + dx
+                for yy in range(int(h * 0.14), int(h * 0.90), 6):
+                    sc = float(self._extract_icon_vec(im_rgb, cx, yy, side) @ self.makeup_main_vec)
+                    if sc > best_sc:
+                        best_sc, best_x, best_y, best_side = sc, cx, yy, side
         for dy in (-4, -2, 2, 4):
             yy = best_y + dy
             if int(h * 0.12) <= yy <= int(h * 0.92):
-                sc = float(self._extract_icon_vec(im_rgb, best_x, yy, side) @ self.makeup_main_vec)
+                sc = float(self._extract_icon_vec(im_rgb, best_x, yy, best_side) @ self.makeup_main_vec)
                 if sc > best_sc:
                     best_sc, best_y = sc, yy
         return best_x, best_y, best_sc
@@ -728,12 +746,14 @@ def show_toast(master: tk.Tk, title: str, message: str, duration_ms: int = 5000)
     toast.after(duration_ms, lambda: toast.destroy() if toast.winfo_exists() else None)
 
 
-class IncrementalSortConfirmDialog(tk.Toplevel):
-    """切换至「更新录入」时弹出的排序确认弹窗，含「不再显示」勾选框与确认按钮。"""
+class _ModeConfirmDialog(tk.Toplevel):
+    """模式切换确认弹窗：无复选框，直接提供「取消」与「我已知晓，不再提示」按钮。"""
 
     def __init__(
         self,
         master: tk.Tk,
+        title_text: str,
+        body_text: str,
         on_confirm: Callable[[bool], None],
         on_cancel: Callable[[], None] | None = None,
     ) -> None:
@@ -741,7 +761,6 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
         pal = _ACTIVE_OVERLAY_THEME
         self.on_confirm = on_confirm
         self.on_cancel = on_cancel
-        self._dont_show = tk.BooleanVar(value=False)
         self.overrideredirect(True)
         self.attributes("-topmost", True)
         self.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=2)
@@ -750,7 +769,7 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
         hdr.pack(fill="x")
         tk.Label(
             hdr,
-            text="✦  更新录入模式 · 排序确认",
+            text=title_text,
             font=("Microsoft YaHei UI", 10, "bold"),
             fg=pal["accent"],
             bg=pal["header_bg"],
@@ -774,12 +793,7 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
 
         tk.Label(
             self,
-            text=(
-                "请确认游戏内衣柜 / 妆容排序已设为：\n"
-                "【按获取时间】且【最新获取在前】\n\n"
-                "更新录入将逐屏后台匹配，遇到已有部件即自动停下换区，\n"
-                "并在原录入数据中增量插入新服饰（不会覆盖旧数据）。"
-            ),
+            text=body_text,
             font=("Microsoft YaHei UI", 9),
             fg=pal["text"],
             bg=pal["bg"],
@@ -788,26 +802,25 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
             pady=14,
         ).pack(fill="x")
 
-        chk_row = tk.Frame(self, bg=pal["bg"])
-        chk_row.pack(fill="x", padx=24, pady=(0, 12))
-        tk.Checkbutton(
-            chk_row,
-            text="不再提示",
-            variable=self._dont_show,
-            font=("Microsoft YaHei UI", 9),
-            fg=pal["muted"],
-            bg=pal["bg"],
-            activebackground=pal["bg"],
-            activeforeground=pal["text"],
-            selectcolor=pal["header_bg"],
-            cursor="hand2",
-        ).pack(anchor="center")
-
         btn_row = tk.Frame(self, bg=pal["bg"])
-        btn_row.pack(fill="x", padx=36, pady=(0, 16))
+        btn_row.pack(fill="x", padx=24, pady=(2, 16))
         tk.Button(
             btn_row,
-            text="我已知晓",
+            text="取消",
+            font=("Microsoft YaHei UI", 9),
+            bg=pal["btn_sec_bg"],
+            fg=pal["btn_sec_fg"],
+            activebackground=pal["btn_sec_hover"],
+            activeforeground=pal["btn_sec_fg"],
+            relief="flat",
+            cursor="hand2",
+            padx=16,
+            pady=7,
+            command=self._do_cancel,
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            btn_row,
+            text="我已知晓，不再提示",
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["accent"],
             fg="#FFFFFF",
@@ -815,13 +828,13 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
             activeforeground="#FFFFFF",
             relief="flat",
             cursor="hand2",
-            padx=28,
+            padx=18,
             pady=7,
             command=self._do_confirm,
-        ).pack(fill="x")
+        ).pack(side="right", expand=True, fill="x")
 
         self.update_idletasks()
-        req_w = max(self.winfo_reqwidth(), 380)
+        req_w = max(self.winfo_reqwidth(), 390)
         req_h = self.winfo_reqheight()
         sw = master.winfo_screenwidth()
         sh = master.winfo_screenheight()
@@ -833,16 +846,60 @@ class IncrementalSortConfirmDialog(tk.Toplevel):
         self.focus_force()
 
     def _do_confirm(self) -> None:
-        skip = bool(self._dont_show.get())
         self.destroy()
         self.update_idletasks()
-        self.on_confirm(skip)
+        self.on_confirm(True)
 
     def _do_cancel(self) -> None:
         self.destroy()
         self.update_idletasks()
         if self.on_cancel:
             self.on_cancel()
+
+
+class IncrementalSortConfirmDialog(_ModeConfirmDialog):
+    """切换至「更新录入」时弹出的排序确认弹窗。"""
+
+    def __init__(
+        self,
+        master: tk.Tk,
+        on_confirm: Callable[[bool], None],
+        on_cancel: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(
+            master,
+            title_text="✦  更新录入模式 · 排序确认",
+            body_text=(
+                "请确认游戏内衣柜 / 妆容排序已设为：\n"
+                "【按获取时间】且【最新获取在前】\n\n"
+                "更新录入将逐屏后台匹配，遇到已有部件即自动停下换区，\n"
+                "并在原录入数据中增量插入新服饰（不会覆盖旧数据）。"
+            ),
+            on_confirm=on_confirm,
+            on_cancel=on_cancel,
+        )
+
+
+class SingleRegionConfirmDialog(_ModeConfirmDialog):
+    """切换至「单独区域」时弹出的确认弹窗（跟随程序）。"""
+
+    def __init__(
+        self,
+        master: tk.Tk,
+        on_confirm: Callable[[bool], None],
+        on_cancel: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(
+            master,
+            title_text="✦  单独区域模式 · 确认提示",
+            body_text=(
+                "请确认已经选好单独区域，本模式只录取当前区域。\n\n"
+                "本模式不会自动切换左侧分区，\n"
+                "匹配完成后自动合并到现有数据中（不会覆盖其他区域）。"
+            ),
+            on_confirm=on_confirm,
+            on_cancel=on_cancel,
+        )
 
 
 class CaptureConfirmDialog(tk.Toplevel):
@@ -1066,6 +1123,9 @@ class FloatingBallWindow:
         initial_record_mode: str = "full",
         get_skip_inc_tip: Callable[[], bool] | None = None,
         on_record_mode_change: Callable[[str, bool | None], None] | None = None,
+        initial_record_scope: str = "all",
+        get_skip_single_tip: Callable[[], bool] | None = None,
+        on_record_scope_change: Callable[[str, bool | None], None] | None = None,
     ) -> None:
         self.master = master
         self.on_start_record = on_start_record
@@ -1074,6 +1134,9 @@ class FloatingBallWindow:
         self.get_skip_inc_tip = get_skip_inc_tip or (lambda: False)
         self.on_record_mode_change = on_record_mode_change
         self.record_mode = "incremental" if initial_record_mode == "incremental" else "full"
+        self.get_skip_single_tip = get_skip_single_tip or (lambda: False)
+        self.on_record_scope_change = on_record_scope_change
+        self.record_scope = "single" if initial_record_scope == "single" else "all"
         self.panel_open = False
         self.visible = True
 
@@ -1220,13 +1283,13 @@ class FloatingBallWindow:
         )
         self._panel_btn_main.pack(fill="x", padx=12, pady=(2, 8))
 
-        # 悬浮球菜单底部滑块板块：全新录入 <-> 更新录入
+        # 悬浮球菜单底部圆球滑块板块：全新录入<->更新录入 + 全区域<->单独区域
         self._panel_mode_sep = tk.Frame(self.panel, height=1, bg=pal["border"])
         self._panel_mode_sep.pack(fill="x", padx=12, pady=(0, 7))
 
         self._panel_mode_lbl = tk.Label(
             self.panel,
-            text="录入模式切换",
+            text="录入模式与范围",
             fg=pal["muted"],
             bg=pal["bg"],
             font=("Microsoft YaHei UI", 8),
@@ -1234,8 +1297,8 @@ class FloatingBallWindow:
         )
         self._panel_mode_lbl.pack(fill="x", padx=12, pady=(0, 4))
 
-        self._mode_w = 188
-        self._mode_h = 28
+        self._mode_w = 196
+        self._mode_h = 26
         self._mode_canvas = tk.Canvas(
             self.panel,
             width=self._mode_w,
@@ -1244,9 +1307,22 @@ class FloatingBallWindow:
             highlightthickness=0,
             cursor="hand2",
         )
-        self._mode_canvas.pack(padx=12, pady=(0, 11))
+        self._mode_canvas.pack(padx=12, pady=(0, 4))
         self._mode_canvas.bind("<Button-1>", self._on_mode_slider_click)
+
+        self._scope_canvas = tk.Canvas(
+            self.panel,
+            width=self._mode_w,
+            height=self._mode_h,
+            bg=pal["bg"],
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._scope_canvas.pack(padx=12, pady=(0, 10))
+        self._scope_canvas.bind("<Button-1>", self._on_scope_slider_click)
         self._draw_mode_slider()
+        self._draw_scope_slider()
+        self._sync_mode_button_labels()
 
         # 跟随悬浮星的边录边匹配进度条窗（基础尺寸放大至原 120%，实时同步主界面明暗主题并绑定悬浮星缩放）
         self.prog_visible = False
@@ -1355,10 +1431,12 @@ class FloatingBallWindow:
         self._panel_mode_lbl.configure(
             fg=pal["muted"], bg=pal["bg"], font=("Microsoft YaHei UI", max(7, int(round(8 * sc))))
         )
-        self._mode_w = max(176, int(round(216 * sc)))
-        self._mode_h = max(22, int(round(28 * sc)))
+        self._mode_w = max(180, int(round(216 * sc)))
+        self._mode_h = max(22, int(round(26 * sc)))
         self._mode_canvas.configure(width=self._mode_w, height=self._mode_h, bg=pal["bg"])
+        self._scope_canvas.configure(width=self._mode_w, height=self._mode_h, bg=pal["bg"])
         self._draw_mode_slider()
+        self._draw_scope_slider()
 
         # 进度条（基础尺寸即为旧版 120%，随悬浮星 scale 同步缩放）
         self.prog_win.configure(bg=pal["bg"], highlightbackground=pal["border"])
@@ -1455,43 +1533,80 @@ class FloatingBallWindow:
         if not self._moved:
             self.toggle_panel()
 
-    def _draw_mode_slider(self) -> None:
-        """绘制「全新录入 / 更新录入」双段滑块轨道与滑钮。"""
-        c = self._mode_canvas
+    def _draw_pill_switch(
+        self, canvas: tk.Canvas, left_txt: str, right_txt: str, is_right: bool
+    ) -> None:
+        """绘制与设置页一致的「左标签 [●──] 右标签」圆球拨动开关。"""
         pal = _ACTIVE_OVERLAY_THEME
         w = self._mode_w
         h = self._mode_h
-        c.delete("all")
-        # 圆角外框轨道
-        c.create_rectangle(1, 1, w - 1, h - 1, fill=pal["btn_sec_bg"], outline=pal["border"], width=1)
-        half = w // 2
-        pad = 3
-        is_inc = self.record_mode == "incremental"
-        if is_inc:
-            c.create_rectangle(half + 1, pad, w - pad, h - pad, fill=pal["accent"], outline="")
-        else:
-            c.create_rectangle(pad, pad, half - 1, h - pad, fill=pal["accent"], outline="")
-        f_sz = max(7, int(round(9 * getattr(self, "_scale", 1.0))))
-        c.create_text(
-            half // 2, h // 2, text="全新录入",
-            fill=pal["btn_sec_fg"] if is_inc else "#FFFFFF",
-            font=("Microsoft YaHei UI", f_sz, "bold"),
+        sc = getattr(self, "_scale", 1.0)
+        canvas.delete("all")
+
+        f_sz = max(7, int(round(8.5 * sc)))
+        cy = h // 2
+        cx = w // 2
+        track_w = max(30, int(round(36 * sc)))
+        track_h = max(14, int(round(16 * sc)))
+        r = track_h // 2
+        tx0 = cx - track_w // 2
+        tx1 = cx + track_w // 2
+        ty0 = cy - r
+        ty1 = cy + r
+
+        track_fill = pal["accent"] if is_right else pal["btn_sec_bg"]
+        track_outline = pal["accent"] if is_right else pal["border"]
+        # 圆角胶囊轨道
+        canvas.create_oval(tx0, ty0, tx0 + track_h, ty1, fill=track_fill, outline=track_outline, width=1)
+        canvas.create_oval(tx1 - track_h, ty0, tx1, ty1, fill=track_fill, outline=track_outline, width=1)
+        canvas.create_rectangle(tx0 + r, ty0, tx1 - r, ty1, fill=track_fill, outline="")
+        canvas.create_line(tx0 + r, ty0, tx1 - r, ty0, fill=track_outline)
+        canvas.create_line(tx0 + r, ty1, tx1 - r, ty1, fill=track_outline)
+
+        # 白色圆球滑钮
+        pad = 2
+        kr = max(4, r - pad)
+        kx = (tx1 - r) if is_right else (tx0 + r)
+        canvas.create_oval(kx - kr, cy - kr, kx + kr, cy + kr, fill="#FFFFFF", outline="")
+
+        left_x = max(4, tx0 - 7)
+        right_x = min(w - 4, tx1 + 7)
+        canvas.create_text(
+            left_x, cy, text=left_txt, anchor="e",
+            fill=pal["muted"] if is_right else pal["accent"],
+            font=("Microsoft YaHei UI", f_sz, "normal" if is_right else "bold"),
         )
-        c.create_text(
-            half + (w - half) // 2, h // 2, text="更新录入",
-            fill="#FFFFFF" if is_inc else pal["btn_sec_fg"],
-            font=("Microsoft YaHei UI", f_sz, "bold"),
+        canvas.create_text(
+            right_x, cy, text=right_txt, anchor="w",
+            fill=pal["accent"] if is_right else pal["muted"],
+            font=("Microsoft YaHei UI", f_sz, "bold" if is_right else "normal"),
         )
+
+    def _draw_mode_slider(self) -> None:
+        self._draw_pill_switch(self._mode_canvas, "全新录入", "更新录入", self.record_mode == "incremental")
+
+    def _draw_scope_slider(self) -> None:
+        self._draw_pill_switch(self._scope_canvas, "全区域", "单独区域", self.record_scope == "single")
 
     def _sync_mode_button_labels(self) -> None:
         is_inc = self.record_mode == "incremental"
-        self._panel_btn_start.configure(text="更新服装录入" if is_inc else "全新服装录入")
-        self._panel_btn_makeup.configure(text="更新妆容录入" if is_inc else "全新妆容录入")
+        is_single = self.record_scope == "single"
+        if is_single:
+            self._panel_btn_start.configure(text="单区服装更新" if is_inc else "单区服装录入")
+            self._panel_btn_makeup.configure(text="单区妆容更新" if is_inc else "单区妆容录入")
+        else:
+            self._panel_btn_start.configure(text="更新服装录入" if is_inc else "全新服装录入")
+            self._panel_btn_makeup.configure(text="更新妆容录入" if is_inc else "全新妆容录入")
 
     def set_record_mode(self, mode: str) -> None:
         self.record_mode = "incremental" if mode == "incremental" else "full"
         self._sync_mode_button_labels()
         self._draw_mode_slider()
+
+    def set_record_scope(self, scope: str) -> None:
+        self.record_scope = "single" if scope == "single" else "all"
+        self._sync_mode_button_labels()
+        self._draw_scope_slider()
 
     def _on_mode_slider_click(self, e) -> None:
         target = "incremental" if e.x >= (self._mode_w // 2) else "full"
@@ -1523,6 +1638,37 @@ class FloatingBallWindow:
             if self.on_record_mode_change:
                 self.on_record_mode_change("full", None)
             self.set_status("全新录入模式 · 就绪 · 动鼠标可随时中断")
+
+    def _on_scope_slider_click(self, e) -> None:
+        target = "single" if e.x >= (self._mode_w // 2) else "all"
+        if target == self.record_scope:
+            target = "single" if self.record_scope == "all" else "all"
+        if target == "single":
+            if not self.get_skip_single_tip():
+                self.close_panel()
+
+                def _confirmed(dont_show: bool) -> None:
+                    self.set_record_scope("single")
+                    if self.on_record_scope_change:
+                        self.on_record_scope_change("single", True if dont_show else None)
+                    self.set_status("单独区域模式 · 只录取当前所在分区")
+
+                def _cancelled() -> None:
+                    self.set_record_scope("all")
+                    if self.on_record_scope_change:
+                        self.on_record_scope_change("all", None)
+
+                SingleRegionConfirmDialog(self.master, on_confirm=_confirmed, on_cancel=_cancelled)
+                return
+            self.set_record_scope("single")
+            if self.on_record_scope_change:
+                self.on_record_scope_change("single", None)
+            self.set_status("单独区域模式 · 只录取当前所在分区")
+        else:
+            self.set_record_scope("all")
+            if self.on_record_scope_change:
+                self.on_record_scope_change("all", None)
+            self.set_status("全区域模式 · 自动遍历全部游戏分区")
 
     def toggle_panel(self) -> None:
         if self.panel_open:
@@ -2024,11 +2170,59 @@ class CaptureController:
                 shutil.rmtree(old_d, ignore_errors=True)
         return session_dir, "page"
 
+    @staticmethod
+    def _estimate_missing_sub_y(
+        vis: list[tuple[int, str, int, float]],
+        target_idx: int,
+        min_y: int,
+        max_y: int,
+        h_box: int,
+        allow_extrap: bool = False,
+    ) -> int | None:
+        """
+        当某个细线子区图标因分辨率/遮挡漏检时，利用两侧已高分识别的邻居做等距插值（绝不来回横跳）；
+        仅当单向反复翻转时允许用中位数步长做一次保守外推。
+        """
+        strong = sorted([(k, y, sc) for k, _n, y, sc in vis if sc >= 0.60], key=lambda x: x[0])
+        if not strong:
+            return None
+        lo = [item for item in strong if item[0] < target_idx]
+        hi = [item for item in strong if item[0] > target_idx]
+        min_step = h_box * 0.045
+        max_step = h_box * 0.145
+        if lo and hi:
+            k_lo, y_lo, _ = lo[-1]
+            k_hi, y_hi, _ = hi[0]
+            if k_hi > k_lo and y_hi > y_lo:
+                step = (y_hi - y_lo) / float(k_hi - k_lo)
+                if min_step <= step <= max_step:
+                    est_y = int(round(y_lo + step * (target_idx - k_lo)))
+                    if min_y <= est_y <= max_y:
+                        return est_y
+        if allow_extrap and len(strong) >= 2:
+            slopes: list[float] = []
+            for i in range(len(strong)):
+                for j in range(i + 1, len(strong)):
+                    dk = strong[j][0] - strong[i][0]
+                    dy = strong[j][1] - strong[i][1]
+                    if dk > 0 and dy > 0:
+                        st = dy / float(dk)
+                        if min_step <= st <= max_step:
+                            slopes.append(st)
+            if slopes:
+                step_med = float(np.median(slopes))
+                k_near, y_near, _ = min(strong, key=lambda x: abs(x[0] - target_idx))
+                est_y = int(round(y_near + (target_idx - k_near) * step_med))
+                if min_y <= est_y <= max_y:
+                    return est_y
+        return None
+
     def start_capture(
         self,
         area: list[int] | None = None,
         incremental: bool = False,
         page_check_cb: Callable[[Image.Image, str, int, Path], bool] | None = None,
+        single_region: bool = False,
     ) -> None:
         if self.is_running():
             return
@@ -2077,14 +2271,28 @@ class CaptureController:
                     if self.notify_cb:
                         self.notify_cb("缺少管理员权限", warn)
 
-                session_dir, file_prefix = self._resolve_session_dir(get_account_paths().captures_dir, incremental)
+                merge_mode = bool(incremental or single_region)
+                session_dir, file_prefix = self._resolve_session_dir(get_account_paths().captures_dir, merge_mode)
                 session_name = session_dir.name
                 if self.session_start_cb:
                     try:
-                        self.session_start_cb(session_dir, incremental)
+                        self.session_start_cb(session_dir, merge_mode)
                     except TypeError:
                         self.session_start_cb(session_dir)
-                self.progress_cb(1.0, "正在激活游戏窗口并识别左侧分区图标...")
+
+                debug_lines: list[str] = []
+
+                def _dbg(msg: str) -> None:
+                    debug_lines.append(f"[{time.time() - t_start:5.2f}s] {msg}")
+
+                def _flush_dbg() -> None:
+                    try:
+                        (session_dir / "capture_debug.log").write_text("\n".join(debug_lines) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
+
+                _dbg(f"bbox={bbox} size={w_box}x{h_box} inc={incremental} single={single_region}")
+                self.progress_cb(1.0, "正在激活游戏窗口并准备录入..." if single_region else "正在激活游戏窗口并识别左侧分区图标...")
 
                 time.sleep(0.18)
                 focus_window_at(sx, sy)
@@ -2096,477 +2304,545 @@ class CaptureController:
                 watcher = threading.Thread(target=self._mouse_takeover_watcher, daemon=True)
                 watcher.start()
 
-                # 先将左侧主分区栏滚回最顶部，并动态定位图标中心 X
-                approx_bar_x = x1 + int(w_box * 0.095)
-                self._scroll_smooth(approx_bar_x, y1 + int(h_box * 0.50), steps=12, delta_per_step=120, interval=0.006)
-                self._sleep_interruptible(0.28)
-
                 finder = self.icon_finder
-                if not self.stop_event.is_set():
-                    init_panel = ImageGrab.grab(bbox=bbox, all_screens=True)
-                    bar_cx = finder.find_bar_cx(init_panel) if finder.available() else int(w_box * 0.095)
-                    bar_x = x1 + bar_cx
-                    # 根据实际定位到的侧栏位置动态计算右侧卡片区滚轮 X（不写死框选左边距，跨设备完全通用）
+
+                if single_region:
+                    expected_total_cats = 1
+                    first_panel = ImageGrab.grab(bbox=bbox, all_screens=True)
+                    bar_cx = finder.find_bar_cx(first_panel) if finder.available() else int(w_box * 0.095)
                     sx = x1 + min(w_box - 24, int(bar_cx + (w_box - bar_cx) * 0.65))
-                    detected_main = finder.scan_main_icons(init_panel, bar_cx) if finder.available() else {}
-                else:
-                    bar_cx = int(w_box * 0.095)
-                    bar_x = x1 + bar_cx
-                    detected_main = {}
-
-                # 默认比例坐标兜底（仅当所有模板均未命中时启用）
-                fallback_y_start = int(h_box * 0.210)
-                fallback_step = h_box * 0.095
-
-                def _fit_main_layout(
-                    main_hits: dict[str, tuple[int, float]],
-                ) -> tuple[dict[str, tuple[int, float]], float, float]:
-                    """
-                    根据单调顺序与等距步长校验主分区命中，自动剔除误匹配到「妆容」等的离群点，
-                    并精确推算任意未命中/半遮挡大类的真实像素 Y 坐标。
-                    """
-                    indexed = [
-                        (MAIN_CATEGORY_ORDER.index(name), name, y, sc)
-                        for name, (y, sc) in main_hits.items()
-                        if name in MAIN_CATEGORY_ORDER
-                    ]
-                    indexed.sort(key=lambda x: x[0])
-
-                    # 用所有合理配对的中位数斜率估计相邻主图标的精确像素间距 step_y
-                    slopes: list[float] = []
-                    min_step = h_box * 0.055
-                    max_step = h_box * 0.135
-                    for a in range(len(indexed)):
-                        ia, _, ya, sca = indexed[a]
-                        for b in range(a + 1, len(indexed)):
-                            ib, _, yb, scb = indexed[b]
-                            if ib > ia and yb > ya:
-                                st = (yb - ya) / float(ib - ia)
-                                if min_step <= st <= max_step:
-                                    w_rep = 2 if (sca >= 0.72 and scb >= 0.72) else 1
-                                    slopes.extend([st] * w_rep)
-                    step_y = float(np.median(slopes)) if slopes else fallback_step
-
-                    # 用中位数截距估计第 0 项「发型」的基准 Y0，彻底免疫单个错配图标
-                    y0_cands = [
-                        y - idx * step_y
-                        for idx, _, y, sc in indexed
-                        if sc >= 0.64 or len(indexed) <= 2
-                    ]
-                    y0 = float(np.median(y0_cands)) if y0_cands else float(fallback_y_start)
-
-                    # 仅保留与等距网格吻合度在 ±0.46*step_y 内的合法命中，剔除误判到妆容/其他图标的假阳性
-                    clean: dict[str, tuple[int, float]] = {}
-                    for idx, name, y, sc in indexed:
-                        pred = y0 + idx * step_y
-                        if abs(y - pred) <= step_y * 0.46:
-                            clean[name] = (y, sc)
-                    return clean, y0, step_y
-
-                def _predict_main_y(
-                    clean_hits: dict[str, tuple[int, float]],
-                    y0: float,
-                    step_y: float,
-                    cname: str,
-                ) -> int:
-                    if cname in clean_hits:
-                        return clean_hits[cname][0]
-                    idx = MAIN_CATEGORY_ORDER.index(cname)
-                    # 优先从最近已验证的邻居推算（例如「饰品」优先由「鞋子」+ step_y 推算，绝不盲点 0.91*h 踩进妆容）
-                    nearest = None
-                    best_d = 999
-                    for oname, (oy, _osc) in clean_hits.items():
-                        oidx = MAIN_CATEGORY_ORDER.index(oname)
-                        d = abs(idx - oidx)
-                        if d < best_d:
-                            best_d = d
-                            nearest = (oidx, oy)
-                    if nearest is not None:
-                        return int(round(nearest[1] + (idx - nearest[0]) * step_y))
-                    return int(round(y0 + idx * step_y))
-
-                clean_main, main_y0, main_step = _fit_main_layout(detected_main)
-
-                def _flush_and_notify(cat_futs: list[concurrent.futures.Future], cdir: Path, canonical_cat: str) -> None:
-                    for f in cat_futs:
+                    cat_dir = session_dir / f"单区_{time.strftime('%H%M%S')}"
+                    cat_futs_single: list[concurrent.futures.Future] = []
+                    self.progress_cb(12.0, "单独区域录入中（仅当前分区）...")
+                    self.status_cb("单区录入：当前区域")
+                    pages_single = self._capture_one_category(
+                        io_pool, cat_futs_single, cat_dir, "当前区域",
+                        bbox, sx, sy, scroll_steps, scroll_delta, step_interval,
+                        scroll_delay, max_scrolls, same_stop, diff_thr,
+                        first_img=first_panel, page_check_cb=page_check_cb,
+                        file_prefix=file_prefix, canonical_cat="",
+                    )
+                    futures.extend(cat_futs_single)
+                    total_saved += pages_single
+                    cat_count = 1
+                    _dbg(f"SINGLE_REGION pages={pages_single} dir={cat_dir.name}")
+                    for f in cat_futs_single:
                         f.result()
-                    if page_check_cb is None and self.category_done_cb and any(cdir.glob("*.png")):
-                        self.category_done_cb(cdir, canonical_cat, cat_count, expected_total_cats)
+                    if page_check_cb is None and self.category_done_cb and any(cat_dir.glob("*.png")):
+                        self.category_done_cb(cat_dir, "", 1, 1)
+                    _flush_dbg()
+                else:
+                    # 先将左侧主分区栏滚回最顶部，并动态定位图标中心 X
+                    approx_bar_x = x1 + int(w_box * 0.095)
+                    self._scroll_smooth(approx_bar_x, y1 + int(h_box * 0.50), steps=12, delta_per_step=120, interval=0.006)
+                    self._sleep_interruptible(0.28)
 
-                no_move_cats = 0
-                prev_cat_first = None
-                prev_main_title: np.ndarray | None = None
-
-                # ===== 第一阶段：按固定顺序 1→7 精准录入七大主分区（发型 → 鞋子），支持偏位自动重扫校验 =====
-                for cname in MAIN_CATEGORY_ORDER[:7]:
-                    if self.stop_event.is_set():
-                        break
-                    rel_y = _predict_main_y(clean_main, main_y0, main_step, cname)
-                    # 若目标过于贴近底边（极少数超矮屏），先轻滚左侧栏并重扫确认坐标
-                    if rel_y > int(h_box * 0.89):
-                        self._scroll_smooth(bar_x, y1 + int(h_box * 0.50), steps=2, delta_per_step=-120, interval=0.012)
-                        if not self._sleep_interruptible(0.24):
-                            p_re = ImageGrab.grab(bbox=bbox, all_screens=True)
-                            raw_re = finder.scan_main_icons(p_re, bar_cx) if finder.available() else {}
-                            clean_main, main_y0, main_step = _fit_main_layout(raw_re)
-                            rel_y = _predict_main_y(clean_main, main_y0, main_step, cname)
-                    rel_y = max(int(h_box * 0.12), min(int(h_box * 0.90), rel_y))
-
-                    pct = min(92.0, (cat_count / expected_total_cats) * 92.0)
-                    self.progress_cb(pct, f"录入 [{cname}] ({cat_count + 1}/{expected_total_cats})")
-                    self.status_cb(f"切换分区：{cname}")
-                    self._click_at(bar_x, y1 + rel_y)
-                    first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
-                    if self.stop_event.is_set():
-                        break
-
-                    # 点击后标题未切换（非首区）：自动重扫侧栏图标精校坐标后重试 1 次
-                    cur_tmask = extract_title_mask(first_panel)
-                    if (
-                        prev_main_title is not None
-                        and title_iou(prev_main_title, cur_tmask) >= 0.86
-                        and prev_cat_first is not None
-                        and frame_diff(prev_cat_first, first_panel) < 2.2
-                    ):
-                        raw_retry = finder.scan_main_icons(first_panel, bar_cx) if finder.available() else {}
-                        if raw_retry:
-                            clean_main, main_y0, main_step = _fit_main_layout(raw_retry)
-                            rel_y2 = max(int(h_box * 0.12), min(int(h_box * 0.90), _predict_main_y(clean_main, main_y0, main_step, cname)))
-                            self._click_at(bar_x, y1 + rel_y2)
-                            first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
-                            cur_tmask = extract_title_mask(first_panel)
-
-                    if self.stop_event.is_set():
-                        break
-
-                    cat_dir = session_dir / cname
-                    cat_futs: list[concurrent.futures.Future] = []
-                    pages = self._capture_one_category(
-                        io_pool, cat_futs, cat_dir, cname, bbox, sx, sy,
-                        scroll_steps, scroll_delta, step_interval, scroll_delay,
-                        max_scrolls, same_stop, diff_thr, first_img=first_panel,
-                        page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat=cname,
-                    )
-                    futures.extend(cat_futs)
-                    total_saved += pages
-                    cat_count += 1
-                    _flush_and_notify(cat_futs, cat_dir, cname)
-
-                    if prev_cat_first is not None and pages <= 1 and frame_diff(prev_cat_first, first_panel) < 1.5:
-                        no_move_cats += 1
-                        if no_move_cats >= 2:
-                            if self.notify_cb:
-                                self.notify_cb("游戏未响应模拟操作", "请确认游戏为无边框窗口模式且未被弹窗遮挡。")
-                            self.stop_event.set()
-                            break
+                    if not self.stop_event.is_set():
+                        init_panel = ImageGrab.grab(bbox=bbox, all_screens=True)
+                        bar_cx = finder.find_bar_cx(init_panel) if finder.available() else int(w_box * 0.095)
+                        bar_x = x1 + bar_cx
+                        # 根据实际定位到的侧栏位置动态计算右侧卡片区滚轮 X（不写死框选左边距，跨设备完全通用）
+                        sx = x1 + min(w_box - 24, int(bar_cx + (w_box - bar_cx) * 0.65))
+                        detected_main = finder.scan_main_icons(init_panel, bar_cx) if finder.available() else {}
                     else:
-                        no_move_cats = 0
-                    prev_cat_first = first_panel
-                    prev_main_title = cur_tmask
+                        bar_cx = int(w_box * 0.095)
+                        bar_x = x1 + bar_cx
+                        detected_main = {}
+                    _dbg(f"init bar_cx={bar_cx} main={[(k, v[0], round(v[1], 2)) for k, v in detected_main.items()]}")
 
-                # ===== 第二阶段：智能校验进入「饰品」大类（点偏到妆容可自动回拉自愈）并按 1→16 录入全部饰品子区 =====
-                def _is_in_accessories(panel_img: Image.Image) -> tuple[bool, int, int, list[tuple[int, str, int, float]]]:
-                    """通过饰品子图标群组单调性实时验证是否真正展开了「饰品」，彻底杜绝把「妆容」误当「发饰」。"""
-                    bcx = finder.find_bar_cx(panel_img) if finder.available() else bar_cx
-                    d_y = detect_makeup_divider_y(panel_img, bar_cx=bcx)
-                    s_top = int(h_box * 0.245)
-                    vis = finder.scan_acc_icons(panel_img, bcx, s_top, d_y + 14) if finder.available() else []
-                    strong = [(k, n, y, sc) for k, n, y, sc in vis if sc >= 0.63]
-                    # 校验：至少命中 2 个严格按上下单调递增排列的饰品子图标，或高置信度命中顶部前 3 个饰品图标
-                    monotonic_pairs = sum(
-                        1 for i in range(len(strong) - 1) if strong[i][0] < strong[i + 1][0]
-                    )
-                    has_top_acc = any(k <= 3 and sc >= 0.72 for k, _, _, sc in strong)
-                    ok = (len(strong) >= 2 and monotonic_pairs >= 1) or (len(strong) >= 1 and has_top_acc)
-                    return ok, d_y, bcx, vis
+                    # 默认比例坐标兜底（仅当所有模板均未命中时启用）
+                    fallback_y_start = int(h_box * 0.210)
+                    fallback_step = h_box * 0.095
 
-                def _enter_accessories_verified() -> tuple[Image.Image | None, int, int]:
-                    """
-                    精准定位并展开「饰品」大类，带点偏自愈：
-                    1. 根据「鞋子」等主图标等距推算「饰品」精确位置，若贴近底边则先微滚再点击，绝不盲戳「妆容」；
-                    2. 点击后校验左侧栏是否真正展开了饰品子图标（发饰/帽子/耳饰...）；
-                    3. 若误点到「妆容」或未展开，自动向上滑回主侧栏重扫坐标并微调重试，直到成功进入饰品。
-                    """
-                    nonlocal clean_main, main_y0, main_step
-                    offsets = (0.0, -0.24, 0.20, -0.42)
-                    for rec_try in range(4):
+                    def _fit_main_layout(
+                        main_hits: dict[str, tuple[int, float]],
+                    ) -> tuple[dict[str, tuple[int, float]], float, float]:
+                        """
+                        根据单调顺序与等距步长校验主分区命中，自动剔除误匹配到「妆容」等的离群点，
+                        并精确推算任意未命中/半遮挡大类的真实像素 Y 坐标。
+                        """
+                        indexed = [
+                            (MAIN_CATEGORY_ORDER.index(name), name, y, sc)
+                            for name, (y, sc) in main_hits.items()
+                            if name in MAIN_CATEGORY_ORDER
+                        ]
+                        indexed.sort(key=lambda x: x[0])
+
+                        # 用所有合理配对的中位数斜率估计相邻主图标的精确像素间距 step_y
+                        slopes: list[float] = []
+                        min_step = h_box * 0.055
+                        max_step = h_box * 0.135
+                        for a in range(len(indexed)):
+                            ia, _, ya, sca = indexed[a]
+                            for b in range(a + 1, len(indexed)):
+                                ib, _, yb, scb = indexed[b]
+                                if ib > ia and yb > ya:
+                                    st = (yb - ya) / float(ib - ia)
+                                    if min_step <= st <= max_step:
+                                        w_rep = 2 if (sca >= 0.72 and scb >= 0.72) else 1
+                                        slopes.extend([st] * w_rep)
+                        step_y = float(np.median(slopes)) if slopes else fallback_step
+
+                        # 用中位数截距估计第 0 项「发型」的基准 Y0，彻底免疫单个错配图标
+                        y0_cands = [
+                            y - idx * step_y
+                            for idx, _, y, sc in indexed
+                            if sc >= 0.64 or len(indexed) <= 2
+                        ]
+                        y0 = float(np.median(y0_cands)) if y0_cands else float(fallback_y_start)
+
+                        # 仅保留与等距网格吻合度在 ±0.46*step_y 内的合法命中，剔除误判到妆容/其他图标的假阳性
+                        clean: dict[str, tuple[int, float]] = {}
+                        for idx, name, y, sc in indexed:
+                            pred = y0 + idx * step_y
+                            if abs(y - pred) <= step_y * 0.46:
+                                clean[name] = (y, sc)
+                        return clean, y0, step_y
+
+                    def _predict_main_y(
+                        clean_hits: dict[str, tuple[int, float]],
+                        y0: float,
+                        step_y: float,
+                        cname: str,
+                    ) -> int:
+                        if cname in clean_hits:
+                            return clean_hits[cname][0]
+                        idx = MAIN_CATEGORY_ORDER.index(cname)
+                        # 优先从最近已验证的邻居推算（例如「饰品」优先由「鞋子」+ step_y 推算，绝不盲点 0.91*h 踩进妆容）
+                        nearest = None
+                        best_d = 999
+                        for oname, (oy, _osc) in clean_hits.items():
+                            oidx = MAIN_CATEGORY_ORDER.index(oname)
+                            d = abs(idx - oidx)
+                            if d < best_d:
+                                best_d = d
+                                nearest = (oidx, oy)
+                        if nearest is not None:
+                            return int(round(nearest[1] + (idx - nearest[0]) * step_y))
+                        return int(round(y0 + idx * step_y))
+
+                    clean_main, main_y0, main_step = _fit_main_layout(detected_main)
+
+                    def _flush_and_notify(cat_futs: list[concurrent.futures.Future], cdir: Path, canonical_cat: str) -> None:
+                        for f in cat_futs:
+                            f.result()
+                        if page_check_cb is None and self.category_done_cb and any(cdir.glob("*.png")):
+                            self.category_done_cb(cdir, canonical_cat, cat_count, expected_total_cats)
+
+                    no_move_cats = 0
+                    prev_cat_first = None
+                    prev_main_title: np.ndarray | None = None
+
+                    # ===== 第一阶段：按固定顺序 1→7 精准录入七大主分区（发型 → 鞋子），支持偏位自动重扫校验 =====
+                    for cname in MAIN_CATEGORY_ORDER[:7]:
                         if self.stop_event.is_set():
-                            return None, int(h_box * 0.724), bar_cx
+                            break
+                        rel_y = _predict_main_y(clean_main, main_y0, main_step, cname)
+                        # 若目标过于贴近底边（极少数超矮屏），先轻滚左侧栏并重扫确认坐标
+                        if rel_y > int(h_box * 0.89):
+                            self._scroll_smooth(bar_x, y1 + int(h_box * 0.50), steps=2, delta_per_step=-120, interval=0.012)
+                            if not self._sleep_interruptible(0.24):
+                                p_re = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                raw_re = finder.scan_main_icons(p_re, bar_cx) if finder.available() else {}
+                                clean_main, main_y0, main_step = _fit_main_layout(raw_re)
+                                rel_y = _predict_main_y(clean_main, main_y0, main_step, cname)
+                        rel_y = max(int(h_box * 0.12), min(int(h_box * 0.90), rel_y))
 
-                        if rec_try > 0:
-                            # 点歪进入妆容或未展开时：先将左侧栏向上滑回顶部，彻底退出妆容子栏并重新识别主图标
-                            self.status_cb(f"检测到饰品未展开，正在自动校准重试 ({rec_try}/3)...")
-                            self._scroll_smooth(bar_x, y1 + int(h_box * 0.45), steps=6, delta_per_step=120, interval=0.010)
-                            if self._sleep_interruptible(0.28):
+                        pct = min(92.0, (cat_count / expected_total_cats) * 92.0)
+                        self.progress_cb(pct, f"录入 [{cname}] ({cat_count + 1}/{expected_total_cats})")
+                        self.status_cb(f"切换分区：{cname}")
+                        self._click_at(bar_x, y1 + rel_y)
+                        first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
+                        if self.stop_event.is_set():
+                            break
+
+                        # 点击后标题未切换（非首区）：自动重扫侧栏图标精校坐标后重试 1 次
+                        cur_tmask = extract_title_mask(first_panel)
+                        if (
+                            prev_main_title is not None
+                            and title_iou(prev_main_title, cur_tmask) >= 0.86
+                            and prev_cat_first is not None
+                            and frame_diff(prev_cat_first, first_panel) < 2.2
+                        ):
+                            raw_retry = finder.scan_main_icons(first_panel, bar_cx) if finder.available() else {}
+                            if raw_retry:
+                                clean_main, main_y0, main_step = _fit_main_layout(raw_retry)
+                                rel_y2 = max(int(h_box * 0.12), min(int(h_box * 0.90), _predict_main_y(clean_main, main_y0, main_step, cname)))
+                                self._click_at(bar_x, y1 + rel_y2)
+                                first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
+                                cur_tmask = extract_title_mask(first_panel)
+
+                        if self.stop_event.is_set():
+                            break
+
+                        cat_dir = session_dir / cname
+                        cat_futs: list[concurrent.futures.Future] = []
+                        pages = self._capture_one_category(
+                            io_pool, cat_futs, cat_dir, cname, bbox, sx, sy,
+                            scroll_steps, scroll_delta, step_interval, scroll_delay,
+                            max_scrolls, same_stop, diff_thr, first_img=first_panel,
+                            page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat=cname,
+                        )
+                        futures.extend(cat_futs)
+                        total_saved += pages
+                        cat_count += 1
+                        _flush_and_notify(cat_futs, cat_dir, cname)
+
+                        if prev_cat_first is not None and pages <= 1 and frame_diff(prev_cat_first, first_panel) < 1.5:
+                            no_move_cats += 1
+                            if no_move_cats >= 2:
+                                if self.notify_cb:
+                                    self.notify_cb("游戏未响应模拟操作", "请确认游戏为无边框窗口模式且未被弹窗遮挡。")
+                                self.stop_event.set()
+                                break
+                        else:
+                            no_move_cats = 0
+                        prev_cat_first = first_panel
+                        prev_main_title = cur_tmask
+
+                    # ===== 第二阶段：智能校验进入「饰品」大类（点偏到妆容可自动回拉自愈）并按 1→16 录入全部饰品子区 =====
+                    def _is_in_accessories(panel_img: Image.Image) -> tuple[bool, int, int, list[tuple[int, str, int, float]]]:
+                        """通过饰品子图标群组单调性实时验证是否真正展开了「饰品」，彻底杜绝把「妆容」误当「发饰」。"""
+                        bcx = finder.find_bar_cx(panel_img) if finder.available() else bar_cx
+                        d_y = detect_makeup_divider_y(panel_img, bar_cx=bcx)
+                        s_top = int(h_box * 0.19)
+                        vis = finder.scan_acc_icons(panel_img, bcx, s_top, d_y + 14) if finder.available() else []
+                        strong = [(k, n, y, sc) for k, n, y, sc in vis if sc >= 0.60]
+                        monotonic_pairs = sum(
+                            1 for i in range(len(strong) - 1) if strong[i][0] < strong[i + 1][0]
+                        )
+                        has_top_acc = any(k <= 3 and sc >= 0.68 for k, _, _, sc in strong)
+                        ok = (len(strong) >= 2 and monotonic_pairs >= 1) or (len(strong) >= 1 and has_top_acc)
+                        _dbg(f"is_in_acc={ok} d_y={d_y} vis={[(n, y, round(sc, 2)) for _, n, y, sc in vis]}")
+                        return ok, d_y, bcx, vis
+
+                    def _enter_accessories_verified() -> tuple[Image.Image | None, int, int]:
+                        """
+                        精准定位并展开「饰品」大类，带点偏与误入妆容自愈：
+                        1. 若当前误点进了「妆容」，先折叠/退出妆容并上滑回主栏，绝不拿着过期坐标盲点；
+                        2. 根据「鞋子」等主图标等距推算「饰品」精确位置，贴底时渐进微滚居中，再点击展开；
+                        3. 点击后校验左侧栏是否真正展开了饰品子图标。
+                        """
+                        nonlocal clean_main, main_y0, main_step
+                        offsets = (0.0, 0.14, -0.14, 0.26)
+                        for rec_try in range(4):
+                            if self.stop_event.is_set():
                                 return None, int(h_box * 0.724), bar_cx
 
-                        cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
-                        # 如果当前画面本身就已经展开了饰品，直接验证返回
-                        already_ok, d_y0, bcx0, _ = _is_in_accessories(cur_p)
-                        if already_ok:
-                            return cur_p, d_y0, bcx0
+                            cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+                            already_ok, d_y0, bcx0, _ = _is_in_accessories(cur_p)
+                            if already_ok:
+                                return cur_p, d_y0, bcx0
 
-                        cur_bcx = finder.find_bar_cx(cur_p) if finder.available() else bar_cx
-                        cur_bx = x1 + cur_bcx
-                        raw_m = finder.scan_main_icons(cur_p, cur_bcx) if finder.available() else {}
-                        cm, m_y0, m_step = _fit_main_layout(raw_m)
-                        if cm:
-                            clean_main, main_y0, main_step = cm, m_y0, m_step
+                            cur_bcx = finder.find_bar_cx(cur_p) if finder.available() else bar_cx
+                            cur_bx = x1 + cur_bcx
 
-                        # 若「饰品」未清晰命中或太贴近底部妆容线，先向下轻滚 1~2 格让「饰品」居中上移，再复测精确坐标
-                        pred_acc_y = _predict_main_y(clean_main, main_y0, main_step, "饰品")
-                        need_scroll = ("饰品" not in clean_main) or (pred_acc_y > int(h_box * 0.865)) or (rec_try >= 2)
-                        if need_scroll:
-                            s_cnt = 2 if rec_try < 2 else 3
-                            self._scroll_smooth(cur_bx, y1 + int(h_box * 0.50), steps=s_cnt, delta_per_step=-120, interval=0.014)
-                            if self._sleep_interruptible(0.28):
-                                return None, int(h_box * 0.724), cur_bcx
-                            cur_p2 = ImageGrab.grab(bbox=bbox, all_screens=True)
-                            raw_m2 = finder.scan_main_icons(cur_p2, cur_bcx) if finder.available() else {}
-                            cm2, m_y0_2, m_step_2 = _fit_main_layout(raw_m2)
-                            if cm2:
-                                clean_main, main_y0, main_step = cm2, m_y0_2, m_step_2
+                            # 若误入「妆容」分区：先折叠妆容，再上滑主栏回到服装大类区域
+                            if finder.available() and finder.is_makeup_title(cur_p):
+                                mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, cur_bcx)
+                                _dbg(f"drifted_to_makeup mk=({mk_x},{mk_y},sc={mk_sc:.2f})")
+                                if mk_sc >= 0.64 and mk_y < int(h_box * 0.56):
+                                    self._click_at(x1 + mk_x, y1 + mk_y)
+                                    self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.75)
+                                self._scroll_smooth(cur_bx, y1 + int(h_box * 0.45), steps=4, delta_per_step=120, interval=0.010)
+                                if self._sleep_interruptible(0.24):
+                                    return None, int(h_box * 0.724), cur_bcx
+                                cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+                            elif rec_try > 0:
+                                raw_chk = finder.scan_main_icons(cur_p, cur_bcx) if finder.available() else {}
+                                if not raw_chk:
+                                    self.status_cb(f"检测到饰品未展开，正在自动校准重试 ({rec_try}/3)...")
+                                    self._scroll_smooth(cur_bx, y1 + int(h_box * 0.45), steps=4, delta_per_step=120, interval=0.010)
+                                    if self._sleep_interruptible(0.24):
+                                        return None, int(h_box * 0.724), cur_bcx
+                                    cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+
+                            raw_m = finder.scan_main_icons(cur_p, cur_bcx) if finder.available() else {}
+                            cm, m_y0, m_step = _fit_main_layout(raw_m)
+                            if cm:
+                                clean_main, main_y0, main_step = cm, m_y0, m_step
+
                             pred_acc_y = _predict_main_y(clean_main, main_y0, main_step, "饰品")
+                            need_scroll = ("饰品" not in clean_main) or (pred_acc_y > int(h_box * 0.870))
+                            if need_scroll:
+                                s_cnt = 3 if rec_try == 0 else 4
+                                self._scroll_smooth(cur_bx, y1 + int(h_box * 0.50), steps=s_cnt, delta_per_step=-120, interval=0.014)
+                                if self._sleep_interruptible(0.26):
+                                    return None, int(h_box * 0.724), cur_bcx
+                                cur_p2 = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                ok2, d_y2, bcx2, _ = _is_in_accessories(cur_p2)
+                                if ok2:
+                                    return cur_p2, d_y2, bcx2
+                                raw_m2 = finder.scan_main_icons(cur_p2, cur_bcx) if finder.available() else {}
+                                cm2, m_y0_2, m_step_2 = _fit_main_layout(raw_m2)
+                                if cm2:
+                                    clean_main, main_y0, main_step = cm2, m_y0_2, m_step_2
+                                pred_acc_y = _predict_main_y(clean_main, main_y0, main_step, "饰品")
 
-                        # 严格约束在「鞋子」正下方 1 格处（上限绝不超过 0.895*h，防止点进下方妆容）
-                        if "鞋子" in clean_main:
-                            shoes_y = clean_main["鞋子"][0]
-                            lo_y = int(round(shoes_y + main_step * 0.58))
-                            hi_y = int(round(shoes_y + main_step * 1.38))
-                            pred_acc_y = max(lo_y, min(hi_y, pred_acc_y))
-                        acc_click_y = int(round(pred_acc_y + offsets[rec_try] * main_step))
-                        acc_click_y = max(int(h_box * 0.18), min(int(h_box * 0.895), acc_click_y))
+                            if "鞋子" in clean_main:
+                                shoes_y = clean_main["鞋子"][0]
+                                lo_y = int(round(shoes_y + main_step * 0.58))
+                                hi_y = int(round(shoes_y + main_step * 1.38))
+                                pred_acc_y = max(lo_y, min(hi_y, pred_acc_y))
+                            acc_click_y = int(round(pred_acc_y + offsets[rec_try] * main_step))
+                            acc_click_y = max(int(h_box * 0.18), min(int(h_box * 0.895), acc_click_y))
+                            _dbg(f"enter_acc try={rec_try + 1} click_y={acc_click_y} main={[(k, v[0]) for k, v in clean_main.items()]}")
 
-                        self._click_at(cur_bx, y1 + acc_click_y)
-                        cand_panel = self._wait_page_settled(bbox, min_wait=click_delay + 0.08, max_wait=0.95)
-                        if self.stop_event.is_set():
-                            return None, int(h_box * 0.724), cur_bcx
+                            self._click_at(cur_bx, y1 + acc_click_y)
+                            cand_panel = self._wait_page_settled(bbox, min_wait=click_delay + 0.08, max_wait=0.95)
+                            if self.stop_event.is_set():
+                                return None, int(h_box * 0.724), cur_bcx
 
-                        ok_acc, d_y, bcx_acc, _ = _is_in_accessories(cand_panel)
-                        if ok_acc:
-                            return cand_panel, d_y, bcx_acc
+                            ok_acc, d_y, bcx_acc, _ = _is_in_accessories(cand_panel)
+                            if ok_acc:
+                                return cand_panel, d_y, bcx_acc
 
-                    return None, int(h_box * 0.724), bar_cx
+                        return None, int(h_box * 0.724), bar_cx
 
-                if not self.stop_event.is_set():
-                    self.progress_cb(
-                        min(92.0, (cat_count / expected_total_cats) * 92.0),
-                        f"展开饰品并录入 [饰品/发饰] ({cat_count + 1}/{expected_total_cats})",
-                    )
-                    self.status_cb("切换分区：饰品/发饰")
-                    first_acc_panel, div_y, bar_cx_acc = _enter_accessories_verified()
-
-                    if first_acc_panel is not None and not self.stop_event.is_set():
-                        bar_x_acc = x1 + bar_cx_acc
-                        sub_top = int(h_box * 0.255)
-                        sub_mid_y = y1 + (sub_top + div_y) // 2
-                        sub_half_w = max(28, int(w_box * 0.075))
-                        sub_bar_rel = (
-                            max(0, bar_cx_acc - sub_half_w), sub_top,
-                            min(w_box, bar_cx_acc + sub_half_w), max(sub_top + 20, div_y - 6),
+                    if not self.stop_event.is_set():
+                        self.progress_cb(
+                            min(92.0, (cat_count / expected_total_cats) * 92.0),
+                            f"展开饰品并录入 [饰品/发饰] ({cat_count + 1}/{expected_total_cats})",
                         )
-                        safe_bot_y = div_y - int(h_box * 0.030)
-                        hard_bot_y = div_y - int(h_box * 0.015)
+                        self.status_cb("切换分区：饰品/发饰")
+                        first_acc_panel, div_y, bar_cx_acc = _enter_accessories_verified()
 
-                        # 确认「发饰」(index 0) 在顶部并处于选中状态（防止上次停在别的饰品子区导致首区错位）
-                        vis_init = finder.scan_acc_icons(first_acc_panel, bar_cx_acc, sub_top, div_y + 10)
-                        hit0 = next(((y, sc) for k, _n, y, sc in vis_init if k == 0 and sc >= 0.65), None)
-                        if hit0 is None:
-                            self._scroll_smooth(bar_x_acc, sub_mid_y, steps=8, delta_per_step=120, interval=0.010)
-                            if not self._sleep_interruptible(0.28):
-                                p_top = ImageGrab.grab(bbox=bbox, all_screens=True)
-                                vis_top = finder.scan_acc_icons(p_top, bar_cx_acc, sub_top, div_y + 10)
-                                hit0 = next(((y, sc) for k, _n, y, sc in vis_top if k == 0), None)
-                                if hit0 is not None:
-                                    self._click_at(bar_x_acc, y1 + min(hit0[0], safe_bot_y))
-                                    first_acc_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
-
-                        if not self.stop_event.is_set():
-                            # 录入第 1 个饰品子区：发饰
-                            dir_hairpin = session_dir / "饰品_发饰"
-                            futs_0: list[concurrent.futures.Future] = []
-                            pages_0 = self._capture_one_category(
-                                io_pool, futs_0, dir_hairpin, "饰品/发饰", bbox, sx, sy,
-                                scroll_steps, scroll_delta, step_interval, scroll_delay,
-                                max_scrolls, same_stop, diff_thr, first_img=first_acc_panel,
-                                page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat="饰品/发饰",
+                        if first_acc_panel is not None and not self.stop_event.is_set():
+                            bar_x_acc = x1 + bar_cx_acc
+                            sub_top = int(h_box * 0.255)
+                            sub_mid_y = y1 + (sub_top + div_y) // 2
+                            sub_half_w = max(28, int(w_box * 0.075))
+                            sub_bar_rel = (
+                                max(0, bar_cx_acc - sub_half_w), sub_top,
+                                min(w_box, bar_cx_acc + sub_half_w), max(sub_top + 20, div_y - 6),
                             )
-                            futures.extend(futs_0)
-                            total_saved += pages_0
-                            cat_count += 1
-                            _flush_and_notify(futs_0, dir_hairpin, "饰品/发饰")
+                            safe_bot_y = div_y - int(h_box * 0.030)
+                            hard_bot_y = div_y - int(h_box * 0.015)
 
-                            prev_title_mask = extract_title_mask(first_acc_panel)
-                            acc_prefix_mask = prev_title_mask
-                            at_bottom = False
-                            acc_recoveries = 0
+                            # 确认「发饰」(index 0) 在顶部并处于选中状态（防止上次停在别的饰品子区导致首区错位）
+                            vis_init = finder.scan_acc_icons(first_acc_panel, bar_cx_acc, sub_top, div_y + 10)
+                            hit0 = next(((y, sc) for k, _n, y, sc in vis_init if k == 0 and sc >= 0.65), None)
+                            if hit0 is None:
+                                self._scroll_smooth(bar_x_acc, sub_mid_y, steps=8, delta_per_step=120, interval=0.010)
+                                if not self._sleep_interruptible(0.28):
+                                    p_top = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                    vis_top = finder.scan_acc_icons(p_top, bar_cx_acc, sub_top, div_y + 10)
+                                    hit0 = next(((y, sc) for k, _n, y, sc in vis_top if k == 0), None)
+                                    if hit0 is not None:
+                                        self._click_at(bar_x_acc, y1 + min(hit0[0], safe_bot_y))
+                                        first_acc_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
 
-                            def _refresh_acc_geometry(panel_img: Image.Image) -> None:
-                                nonlocal div_y, bar_cx_acc, bar_x_acc, sub_mid_y, sub_bar_rel, safe_bot_y, hard_bot_y
-                                bar_cx_acc = finder.find_bar_cx(panel_img) if finder.available() else bar_cx_acc
-                                div_y = detect_makeup_divider_y(panel_img, bar_cx=bar_cx_acc)
-                                bar_x_acc = x1 + bar_cx_acc
-                                sub_mid_y = y1 + (sub_top + div_y) // 2
-                                shw = max(28, int(w_box * 0.075))
-                                sub_bar_rel = (
-                                    max(0, bar_cx_acc - shw), sub_top,
-                                    min(w_box, bar_cx_acc + shw), max(sub_top + 20, div_y - 6),
+                            if not self.stop_event.is_set():
+                                # 录入第 1 个饰品子区：发饰
+                                dir_hairpin = session_dir / "饰品_发饰"
+                                futs_0: list[concurrent.futures.Future] = []
+                                pages_0 = self._capture_one_category(
+                                    io_pool, futs_0, dir_hairpin, "饰品/发饰", bbox, sx, sy,
+                                    scroll_steps, scroll_delta, step_interval, scroll_delay,
+                                    max_scrolls, same_stop, diff_thr, first_img=first_acc_panel,
+                                    page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat="饰品/发饰",
                                 )
-                                safe_bot_y = div_y - int(h_box * 0.030)
-                                hard_bot_y = div_y - int(h_box * 0.015)
+                                futures.extend(futs_0)
+                                total_saved += pages_0
+                                cat_count += 1
+                                _flush_and_notify(futs_0, dir_hairpin, "饰品/发饰")
 
-                            def _find_and_click_acc(
-                                target_idx: int, target_name: str, allow_heal: bool = True
-                            ) -> Image.Image | None:
-                                """
-                                智能饰品子区导航（明快单格步进 + 局部停稳即点 + 脱轨自愈）：
-                                - 每次滑动直接露出 1~2 整格图标，通过 _wait_region_settled 停稳即点，节奏干脆不拖沓；
-                                - 若发现左侧栏已意外脱出「饰品」（误点妆容等）-> 立刻自愈重进「饰品」再继续。
-                                """
-                                nonlocal at_bottom, acc_recoveries
-                                target_y: int | None = None
-                                empty_vis_streak = 0
-                                cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                prev_title_mask = extract_title_mask(first_acc_panel)
+                                acc_prefix_mask = prev_title_mask
+                                at_bottom = False
+                                acc_recoveries = 0
 
-                                for _attempt in range(14):
-                                    if self.stop_event.is_set():
-                                        return None
-                                    vis = finder.scan_acc_icons(cur_img, bar_cx_acc, sub_top, div_y + 10)
-                                    hit = next(((y, sc) for k, _n, y, sc in vis if k == target_idx), None)
+                                def _refresh_acc_geometry(panel_img: Image.Image) -> None:
+                                    nonlocal div_y, bar_cx_acc, bar_x_acc, sub_mid_y, sub_bar_rel, safe_bot_y, hard_bot_y
+                                    bar_cx_acc = finder.find_bar_cx(panel_img) if finder.available() else bar_cx_acc
+                                    div_y = detect_makeup_divider_y(panel_img, bar_cx=bar_cx_acc)
+                                    bar_x_acc = x1 + bar_cx_acc
+                                    sub_mid_y = y1 + (sub_top + div_y) // 2
+                                    shw = max(28, int(w_box * 0.075))
+                                    sub_bar_rel = (
+                                        max(0, bar_cx_acc - shw), sub_top,
+                                        min(w_box, bar_cx_acc + shw), max(sub_top + 20, div_y - 6),
+                                    )
+                                    safe_bot_y = div_y - int(h_box * 0.030)
+                                    hard_bot_y = div_y - int(h_box * 0.015)
 
-                                    if not vis:
-                                        empty_vis_streak += 1
-                                        if empty_vis_streak >= 2:
-                                            if allow_heal and acc_recoveries < 3:
-                                                acc_recoveries += 1
-                                                healed, _, _ = _enter_accessories_verified()
-                                                if healed is not None:
-                                                    _refresh_acc_geometry(healed)
-                                                    at_bottom = False
-                                                    return _find_and_click_acc(target_idx, target_name, allow_heal=False)
+                                def _find_and_click_acc(
+                                    target_idx: int, target_name: str, allow_heal: bool = True
+                                ) -> Image.Image | None:
+                                    """
+                                    智能饰品子区导航（防震荡 + 邻近插值兜底 + 脱轨自愈）：
+                                    - 若目标细线图标未直接命中但上下邻居已识别，直接等距插值定位，绝不来回横跳；
+                                    - 若发生方向反转震荡，触发保守外推兜底并跳出循环；
+                                    - 若发现左侧栏已意外脱出「饰品」（误点妆容等）-> 立刻自愈重进「饰品」再继续。
+                                    """
+                                    nonlocal at_bottom, acc_recoveries
+                                    target_y: int | None = None
+                                    empty_vis_streak = 0
+                                    last_dir = 0
+                                    reversals = 0
+                                    cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+
+                                    for _attempt in range(14):
+                                        if self.stop_event.is_set():
                                             return None
-                                        if self._sleep_interruptible(0.12):
-                                            return None
-                                        cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
-                                        continue
-                                    else:
-                                        empty_vis_streak = 0
+                                        vis = finder.scan_acc_icons(cur_img, bar_cx_acc, sub_top, div_y + 10)
+                                        hit = next(((y, sc) for k, _n, y, sc in vis if k == target_idx), None)
 
-                                    if hit is not None:
-                                        ty, _sc = hit
-                                        if ty <= safe_bot_y or (at_bottom and ty <= hard_bot_y):
-                                            target_y = ty
+                                        if not vis:
+                                            empty_vis_streak += 1
+                                            if empty_vis_streak >= 2:
+                                                if allow_heal and acc_recoveries < 3:
+                                                    acc_recoveries += 1
+                                                    healed, _, _ = _enter_accessories_verified()
+                                                    if healed is not None:
+                                                        _refresh_acc_geometry(healed)
+                                                        at_bottom = False
+                                                        return _find_and_click_acc(target_idx, target_name, allow_heal=False)
+                                                return None
+                                            if self._sleep_interruptible(0.12):
+                                                return None
+                                            cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                            continue
+                                        else:
+                                            empty_vis_streak = 0
+
+                                        if hit is not None:
+                                            ty, _sc = hit
+                                            if ty <= safe_bot_y or (at_bottom and ty <= hard_bot_y):
+                                                target_y = ty
+                                                break
+                                            if not at_bottom:
+                                                before_b = cur_img.crop(sub_bar_rel)
+                                                self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=-120, interval=0.006)
+                                                cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.11, max_wait=0.34)
+                                                if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.8:
+                                                    at_bottom = True
+                                                continue
+                                            target_y = min(ty, hard_bot_y)
                                             break
-                                        if not at_bottom:
+
+                                        est_y = self._estimate_missing_sub_y(vis, target_idx, sub_top + 4, hard_bot_y, h_box, allow_extrap=False)
+                                        if est_y is not None:
+                                            _dbg(f"acc_interp[{target_name}] target_y={est_y}")
+                                            target_y = est_y
+                                            break
+
+                                        strong_idxs = [k for k, _n, _y, sc in vis if sc >= 0.62]
+                                        if strong_idxs and min(strong_idxs) > target_idx:
+                                            want_dir = 1
+                                        elif strong_idxs and max(strong_idxs) < target_idx:
+                                            want_dir = -1
+                                        else:
+                                            want_dir = -1 if not at_bottom else 1
+
+                                        if last_dir != 0 and want_dir != last_dir:
+                                            reversals += 1
+                                            if reversals >= 2:
+                                                est_ex = self._estimate_missing_sub_y(vis, target_idx, sub_top + 4, hard_bot_y, h_box, allow_extrap=True)
+                                                _dbg(f"acc_osc_stop[{target_name}] est_y={est_ex}")
+                                                if est_ex is not None:
+                                                    target_y = est_ex
+                                                break
+                                        last_dir = want_dir
+
+                                        if want_dir > 0:
+                                            at_bottom = False
+                                            self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=120, interval=0.006)
+                                            cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.11, max_wait=0.34)
+                                        else:
+                                            if at_bottom:
+                                                break
+                                            gap = (target_idx - max(strong_idxs)) if strong_idxs else 1
+                                            s_steps = 5 if gap >= 2 else 3
                                             before_b = cur_img.crop(sub_bar_rel)
-                                            # 一次利落滑 3 格直接把贴底图标推入安全视野
-                                            self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=-120, interval=0.006)
+                                            self._scroll_smooth(bar_x_acc, sub_mid_y, steps=s_steps, delta_per_step=-120, interval=0.006)
                                             cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.11, max_wait=0.34)
                                             if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.8:
-                                                at_bottom = True
-                                            continue
-                                        target_y = min(ty, hard_bot_y)
-                                        break
+                                                self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=-120, interval=0.006)
+                                                cur_img2 = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.10, max_wait=0.30)
+                                                if frame_diff(cur_img.crop(sub_bar_rel), cur_img2.crop(sub_bar_rel)) < 0.8:
+                                                    at_bottom = True
+                                                cur_img = cur_img2
 
-                                    strong_idxs = [k for k, _n, _y, sc in vis if sc >= 0.66]
-                                    if strong_idxs and min(strong_idxs) > target_idx:
-                                        at_bottom = False
-                                        self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=120, interval=0.006)
-                                        cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.11, max_wait=0.34)
-                                    else:
-                                        if at_bottom:
-                                            break
-                                        gap = (target_idx - max(strong_idxs)) if strong_idxs else 1
-                                        # 一次直接滑出 1 整格（gap>=2 时滑 5 格，gap==1 时滑 3 格），步进明快流畅
-                                        s_steps = 5 if gap >= 2 else 3
-                                        before_b = cur_img.crop(sub_bar_rel)
-                                        self._scroll_smooth(bar_x_acc, sub_mid_y, steps=s_steps, delta_per_step=-120, interval=0.006)
-                                        cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.11, max_wait=0.34)
-                                        if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.8:
-                                            self._scroll_smooth(bar_x_acc, sub_mid_y, steps=3, delta_per_step=-120, interval=0.006)
-                                            cur_img2 = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.10, max_wait=0.30)
-                                            if frame_diff(cur_img.crop(sub_bar_rel), cur_img2.crop(sub_bar_rel)) < 0.8:
-                                                at_bottom = True
-                                            cur_img = cur_img2
-
-                                if target_y is None or self.stop_event.is_set():
-                                    return None
-
-                                self._click_at(bar_x_acc, y1 + target_y)
-                                if self._sleep_interruptible(probe_delay):
-                                    return None
-                                probe_img = ImageGrab.grab(bbox=bbox, all_screens=True)
-                                tmask = extract_title_mask(probe_img)
-
-                                # 误点出饰品区（如擦边点进妆容）-> 立即自愈重进饰品并重找当前子区！
-                                if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
-                                    if allow_heal and acc_recoveries < 3:
-                                        acc_recoveries += 1
-                                        self.status_cb(f"检测到偏离饰品区，正在自动返回定位 [{target_name}]...")
-                                        healed, _, _ = _enter_accessories_verified()
-                                        if healed is not None:
-                                            _refresh_acc_geometry(healed)
-                                            at_bottom = False
-                                            return _find_and_click_acc(target_idx, target_name, allow_heal=False)
-                                    return None
-
-                                # 若点击被惯性吞掉导致标题停在上一分区，原地复测坐标再稳稳重试 1 次
-                                if title_iou(prev_title_mask, tmask) >= 0.82:
-                                    if self._sleep_interruptible(0.18):
+                                    if target_y is None or self.stop_event.is_set():
                                         return None
-                                    re_bar = ImageGrab.grab(bbox=bbox, all_screens=True)
-                                    vis_r = finder.scan_acc_icons(re_bar, bar_cx_acc, sub_top, div_y + 10)
-                                    hit_r = next(((y, sc) for k, _n, y, sc in vis_r if k == target_idx), None)
-                                    ry = min(hit_r[0], hard_bot_y) if hit_r is not None else target_y
-                                    self._click_at(bar_x_acc, y1 + ry)
-                                    if self._sleep_interruptible(probe_delay + 0.08):
+
+                                    self._click_at(bar_x_acc, y1 + target_y)
+                                    if self._sleep_interruptible(probe_delay):
                                         return None
                                     probe_img = ImageGrab.grab(bbox=bbox, all_screens=True)
                                     tmask = extract_title_mask(probe_img)
 
-                                if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
-                                    return None
-                                if title_iou(prev_title_mask, tmask) >= 0.85:
-                                    return None
+                                    # 误点出饰品区（如擦边点进妆容）-> 立即自愈重进饰品并重找当前子区！
+                                    if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
+                                        if allow_heal and acc_recoveries < 3:
+                                            acc_recoveries += 1
+                                            self.status_cb(f"检测到偏离饰品区，正在自动返回定位 [{target_name}]...")
+                                            healed, _, _ = _enter_accessories_verified()
+                                            if healed is not None:
+                                                _refresh_acc_geometry(healed)
+                                                at_bottom = False
+                                                return _find_and_click_acc(target_idx, target_name, allow_heal=False)
+                                        return None
 
-                                return self._wait_page_settled(
-                                    bbox, min_wait=max(0.16, click_delay - probe_delay), max_wait=0.75
-                                )
+                                    # 若点击被惯性吞掉导致标题停在上一分区，原地复测坐标再稳稳重试 1 次
+                                    if title_iou(prev_title_mask, tmask) >= 0.82:
+                                        if self._sleep_interruptible(0.18):
+                                            return None
+                                        re_bar = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                        vis_r = finder.scan_acc_icons(re_bar, bar_cx_acc, sub_top, div_y + 10)
+                                        hit_r = next(((y, sc) for k, _n, y, sc in vis_r if k == target_idx), None)
+                                        ry = min(hit_r[0], hard_bot_y) if hit_r is not None else target_y
+                                        self._click_at(bar_x_acc, y1 + ry)
+                                        if self._sleep_interruptible(probe_delay + 0.08):
+                                            return None
+                                        probe_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                        tmask = extract_title_mask(probe_img)
 
-                            # 严格按 2→16 顺序逐个匹配图标并录入
-                            for target_idx in range(1, len(ACCESSORY_ORDER)):
-                                if self.stop_event.is_set():
-                                    break
-                                tname = ACCESSORY_ORDER[target_idx]
-                                pct_s = min(96.0, (cat_count / expected_total_cats) * 95.0)
-                                self.progress_cb(
-                                    pct_s,
-                                    f"录入 [饰品/{tname}] ({cat_count + 1}/{expected_total_cats})",
-                                )
-                                self.status_cb(f"定位图标：饰品/{tname}")
+                                    if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
+                                        return None
+                                    if title_iou(prev_title_mask, tmask) >= 0.85:
+                                        return None
 
-                                settled_img = _find_and_click_acc(target_idx, tname)
-                                if settled_img is None or self.stop_event.is_set():
-                                    continue
+                                    return self._wait_page_settled(
+                                        bbox, min_wait=max(0.16, click_delay - probe_delay), max_wait=0.75
+                                    )
 
-                                prev_title_mask = extract_title_mask(settled_img)
-                                folder_name = f"饰品_{tname}"
-                                cdir = session_dir / folder_name
-                                cat_futs_s: list[concurrent.futures.Future] = []
-                                p_sub = self._capture_one_category(
-                                    io_pool, cat_futs_s, cdir, f"饰品/{tname}",
-                                    bbox, sx, sy, scroll_steps, scroll_delta, step_interval,
-                                    scroll_delay, max_scrolls, same_stop, diff_thr,
-                                    first_img=settled_img,
-                                    page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat=f"饰品/{tname}",
-                                )
-                                futures.extend(cat_futs_s)
-                                total_saved += p_sub
-                                cat_count += 1
-                                _flush_and_notify(cat_futs_s, cdir, f"饰品/{tname}")
-                    elif not self.stop_event.is_set():
-                        if self.notify_cb:
-                            self.notify_cb("饰品分区定位失败", "未能检测到饰品子分区图标，已保留前 7 大区数据并收尾匹配。")
+                                # 严格按 2→16 顺序逐个匹配图标并录入
+                                for target_idx in range(1, len(ACCESSORY_ORDER)):
+                                    if self.stop_event.is_set():
+                                        break
+                                    tname = ACCESSORY_ORDER[target_idx]
+                                    pct_s = min(96.0, (cat_count / expected_total_cats) * 95.0)
+                                    self.progress_cb(
+                                        pct_s,
+                                        f"录入 [饰品/{tname}] ({cat_count + 1}/{expected_total_cats})",
+                                    )
+                                    self.status_cb(f"定位图标：饰品/{tname}")
+
+                                    settled_img = _find_and_click_acc(target_idx, tname)
+                                    if settled_img is None or self.stop_event.is_set():
+                                        continue
+
+                                    prev_title_mask = extract_title_mask(settled_img)
+                                    folder_name = f"饰品_{tname}"
+                                    cdir = session_dir / folder_name
+                                    cat_futs_s: list[concurrent.futures.Future] = []
+                                    p_sub = self._capture_one_category(
+                                        io_pool, cat_futs_s, cdir, f"饰品/{tname}",
+                                        bbox, sx, sy, scroll_steps, scroll_delta, step_interval,
+                                        scroll_delay, max_scrolls, same_stop, diff_thr,
+                                        first_img=settled_img,
+                                        page_check_cb=page_check_cb, file_prefix=file_prefix, canonical_cat=f"饰品/{tname}",
+                                    )
+                                    futures.extend(cat_futs_s)
+                                    total_saved += p_sub
+                                    cat_count += 1
+                                    _flush_and_notify(cat_futs_s, cdir, f"饰品/{tname}")
+                        elif not self.stop_event.is_set():
+                            if self.notify_cb:
+                                self.notify_cb("饰品分区定位失败", "未能检测到饰品子分区图标，已保留前 7 大区数据并收尾匹配。")
+                    _flush_dbg()
 
                 self._monitor_active = False
                 self.status_cb("正在保存截图...")
@@ -2655,6 +2931,7 @@ class CaptureController:
         area: list[int] | None = None,
         incremental: bool = False,
         page_check_cb: Callable[[Image.Image, str, int, Path], bool] | None = None,
+        single_region: bool = False,
     ) -> None:
         """
         独立妆容自动录入（底妆 / 眉妆 / 睫毛 / 美瞳 / 唇妆）—— 模板校验 + 防误点服装 + 防重复折叠：
@@ -2702,14 +2979,15 @@ class CaptureController:
                 if not is_admin() and self.notify_cb:
                     self.notify_cb("缺少管理员权限", "当前未以管理员身份运行！请关闭后双击 exe 并在弹窗点「是」。")
 
-                session_dir, mk_file_prefix = self._resolve_session_dir(get_account_paths().captures_makeup_dir, incremental)
+                merge_mode = bool(incremental or single_region)
+                session_dir, mk_file_prefix = self._resolve_session_dir(get_account_paths().captures_makeup_dir, merge_mode)
                 session_name = session_dir.name
                 if self.session_start_cb:
                     try:
-                        self.session_start_cb(session_dir, incremental)
+                        self.session_start_cb(session_dir, merge_mode)
                     except TypeError:
                         self.session_start_cb(session_dir)
-                self.progress_cb(2.0, "正在识别左侧「妆容」分区状态...")
+                self.progress_cb(2.0, "正在准备单独区域妆容录入..." if single_region else "正在识别左侧「妆容」分区状态...")
 
                 time.sleep(0.18)
                 focus_window_at(sx, sy)
@@ -2732,159 +3010,270 @@ class CaptureController:
                     except Exception:
                         pass
 
-                _dbg(f"bbox={bbox} size={w_box}x{h_box}")
+                _dbg(f"bbox={bbox} size={w_box}x{h_box} inc={incremental} single={single_region}")
 
-                def _detect_bottom_divider_for_makeup(panel_img: Image.Image, bar_cx: int, parent_y: int) -> int:
-                    """在妆容父图标下方定位妆容子栏与底部肤色/能力图标之间的水平金色分隔线。"""
-                    w_i, h_i = panel_img.size
-                    arr = np.asarray(panel_img.convert("RGB"), dtype=np.float32)
-                    half_w = max(24, int(w_i * 0.065))
-                    xa = max(0, bar_cx - half_w)
-                    xb = min(w_i, bar_cx + half_w)
-                    ya = max(parent_y + int(h_i * 0.16), int(h_i * 0.580))
-                    yb = int(h_i * 0.870)
-                    if yb > ya + 10 and xb > xa + 6:
-                        strip = arr[ya:yb, xa:xb, :]
-                        p30 = np.percentile(strip.mean(axis=2), 30, axis=1)
-                        if float(p30.max()) > 130.0:
-                            return ya + int(np.argmax(p30))
-                    return int(h_i * 0.815)
-
-                def _check_makeup_expanded(panel_img: Image.Image) -> tuple[bool, int, int]:
-                    """
-                    严格校验当前左侧栏是否真正处于「妆容已展开」状态（杜绝把衣服主栏误认为妆容子栏）：
-                    返回 (is_expanded, bar_cx, parent_y)
-                    """
-                    bcx = finder.find_bar_cx(panel_img) if finder.available() else int(w_box * 0.105)
-                    main_hits = finder.scan_main_icons(panel_img, bcx) if finder.available() else {}
-                    cloth_mid = sum(
-                        1 for nm in ("上衣", "下装", "袜子", "鞋子")
-                        if nm in main_hits and main_hits[nm][1] >= 0.72 and int(h_box * 0.14) <= main_hits[nm][0] <= int(h_box * 0.72)
+                if single_region:
+                    first_panel = ImageGrab.grab(bbox=bbox, all_screens=True)
+                    bcx_s = finder.find_bar_cx(first_panel) if finder.available() else int(w_box * 0.105)
+                    sx = x1 + min(w_box - 24, int(bcx_s + (w_box - bcx_s) * 0.65))
+                    sub_dir = session_dir / f"单区妆容_{time.strftime('%H%M%S')}"
+                    futs_single: list[concurrent.futures.Future] = []
+                    self.progress_cb(15.0, "单独区域妆容录入中（仅当前分区）...")
+                    self.status_cb("单区妆容录入：当前区域")
+                    pages_s = self._capture_one_category(
+                        io_pool, futs_single, sub_dir, "当前妆容区域", bbox, sx, sy,
+                        scroll_steps, scroll_delta, step_interval, scroll_delay,
+                        max_scrolls, same_stop, diff_thr, first_img=first_panel,
+                        page_check_cb=page_check_cb, file_prefix=mk_file_prefix, canonical_cat="",
                     )
-                    acc_vis = finder.scan_acc_icons(panel_img, bcx, int(h_box * 0.24), int(h_box * 0.76)) if finder.available() else []
-                    acc_strong = sum(1 for _, _, _, sc in acc_vis if sc >= 0.68)
-                    mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(panel_img, bcx)
-                    pref_iou, full_iou, _ = finder.makeup_title_scores(panel_img)
-                    _dbg(
-                        f"check_exp: bcx={bcx} cloth_mid={cloth_mid} acc_strong={acc_strong} "
-                        f"mk=({mk_x},{mk_y},sc={mk_sc:.3f}) title=(pref={pref_iou:.3f},full={full_iou:.3f})"
-                    )
+                    futures.extend(futs_single)
+                    total_saved += pages_s
+                    cat_count = 1
+                    _dbg(f"SINGLE_MK pages={pages_s} dir={sub_dir.name}")
+                    for f in futs_single:
+                        f.result()
+                    if page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
+                        self.category_done_cb(sub_dir, "", 1, 1)
+                else:
 
-                    if cloth_mid >= 2 or acc_strong >= 2:
-                        return False, bcx, mk_y
-                    if mk_sc >= 0.68 and mk_y < int(h_box * 0.56):
-                        return True, mk_x, mk_y
-                    if pref_iou >= 0.50:
-                        parent_y_est = mk_y if (mk_sc >= 0.65 and mk_y < int(h_box * 0.56)) else int(h_box * 0.22)
-                        return True, mk_x if mk_sc >= 0.65 else bcx, parent_y_est
-                    return False, bcx, mk_y
+                    def _detect_bottom_divider_for_makeup(panel_img: Image.Image, bar_cx: int, parent_y: int) -> int:
+                        """在妆容父图标下方定位妆容子栏与底部肤色/能力图标之间的水平金色分隔线。"""
+                        w_i, h_i = panel_img.size
+                        arr = np.asarray(panel_img.convert("RGB"), dtype=np.float32)
+                        half_w = max(24, int(w_i * 0.065))
+                        xa = max(0, bar_cx - half_w)
+                        xb = min(w_i, bar_cx + half_w)
+                        ya = max(parent_y + int(h_i * 0.16), int(h_i * 0.580))
+                        yb = int(h_i * 0.870)
+                        if yb > ya + 10 and xb > xa + 6:
+                            strip = arr[ya:yb, xa:xb, :]
+                            p30 = np.percentile(strip.mean(axis=2), 30, axis=1)
+                            if float(p30.max()) > 130.0:
+                                return ya + int(np.argmax(p30))
+                        return int(h_i * 0.815)
 
-                def _ensure_makeup_expanded() -> tuple[Image.Image | None, int, int]:
-                    """确保进入并展开「妆容」子栏（已展开则直接复用，未展开则精准定位粉饼+口红图标展开）。"""
-                    cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
-                    ok, bcx0, py0 = _check_makeup_expanded(cur_p)
-                    if ok:
-                        return cur_p, bcx0, py0
-
-                    for attempt in range(4):
-                        if self.stop_event.is_set():
-                            return None, bcx0, int(h_box * 0.22)
-                        cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
-                        ok, bcx_c, py_c = _check_makeup_expanded(cur_p)
-                        if ok:
-                            return cur_p, bcx_c, py_c
-
-                        mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, bcx_c)
-                        if mk_sc < 0.70:
-                            self.status_cb("下滑左侧栏寻找「妆容」图标...")
-                            self._scroll_smooth(x1 + bcx_c, y1 + int(h_box * 0.50), steps=8, delta_per_step=-120, interval=0.010)
-                            if self._sleep_interruptible(0.28):
-                                return None, bcx_c, int(h_box * 0.22)
-                            cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
-                            bcx_c = finder.find_bar_cx(cur_p) if finder.available() else bcx_c
-                            mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, bcx_c)
-
-                        click_x = x1 + (mk_x if mk_sc >= 0.66 else bcx_c)
-                        click_y = y1 + (mk_y if mk_sc >= 0.66 else int(h_box * 0.772))
-                        # 若已选中妆容但仍折叠在底部（出现 v 箭头），交替尝试点正下方 v 箭头展开
-                        if attempt in (1, 3) and mk_y > int(h_box * 0.56):
-                            click_y = y1 + min(int(h_box * 0.84), mk_y + int(h_box * 0.044))
-
-                        _dbg(f"expand_attempt={attempt + 1} click=({click_x - x1},{click_y - y1}) mk_sc={mk_sc:.3f}")
-                        self.status_cb(f"点击展开「妆容」分区 ({attempt + 1}/4)...")
-                        self._click_at(click_x, click_y)
-                        settled_p = self._wait_page_settled(bbox, min_wait=click_delay + 0.12, max_wait=0.95)
-                        if self.stop_event.is_set():
-                            return None, bcx_c, int(h_box * 0.22)
-                        ok2, bcx2, py2 = _check_makeup_expanded(settled_p)
-                        if ok2:
-                            return settled_p, bcx2, py2
-                    return None, bcx0, int(h_box * 0.22)
-
-                mk_panel, bar_cx_mk, parent_y = _ensure_makeup_expanded()
-                if mk_panel is None and not self.stop_event.is_set():
-                    _dbg("ensure_expanded FAILED")
-                    if self.notify_cb:
-                        self.notify_cb("未检测到妆容子栏", "未能展开游戏左侧「妆容」子菜单，请先在游戏内点开妆容后重试。")
-                elif mk_panel is not None and not self.stop_event.is_set():
-                    def _compute_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> tuple[int, int, int, int, tuple[int, int, int, int]]:
-                        nonlocal sx
-                        sx = x1 + min(w_box - 24, int(bcx_val + (w_box - bcx_val) * 0.65))
-                        dv = _detect_bottom_divider_for_makeup(p_img, bcx_val, py_val)
-                        st = max(int(h_box * 0.22), py_val + int(h_box * 0.060))
-                        sb = max(st + int(h_box * 0.22), dv - int(h_box * 0.016))
-                        sm = y1 + (st + sb) // 2
-                        shw = max(28, int(w_box * 0.075))
-                        srel = (
-                            max(0, bcx_val - shw), st,
-                            min(w_box, bcx_val + shw), max(st + 20, sb),
+                    def _check_makeup_expanded(panel_img: Image.Image) -> tuple[bool, int, int]:
+                        """
+                        严格校验当前左侧栏是否真正处于「妆容已展开」状态（杜绝把衣服主栏误认为妆容子栏）：
+                        返回 (is_expanded, bar_cx, parent_y)
+                        """
+                        bcx = finder.find_bar_cx(panel_img) if finder.available() else int(w_box * 0.105)
+                        main_hits = finder.scan_main_icons(panel_img, bcx) if finder.available() else {}
+                        cloth_mid = sum(
+                            1 for nm in ("上衣", "下装", "袜子", "鞋子")
+                            if nm in main_hits and main_hits[nm][1] >= 0.72 and int(h_box * 0.14) <= main_hits[nm][0] <= int(h_box * 0.72)
                         )
-                        _dbg(f"bounds: bcx={bcx_val} parent_y={py_val} div_y={dv} sub=[{st},{sb}] sx_rel={sx - x1}")
-                        return dv, st, sb, sm, srel
+                        acc_vis = finder.scan_acc_icons(panel_img, bcx, int(h_box * 0.24), int(h_box * 0.76)) if finder.available() else []
+                        acc_strong = sum(1 for _, _, _, sc in acc_vis if sc >= 0.68)
+                        mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(panel_img, bcx)
+                        pref_iou, full_iou, _ = finder.makeup_title_scores(panel_img)
+                        _dbg(
+                            f"check_exp: bcx={bcx} cloth_mid={cloth_mid} acc_strong={acc_strong} "
+                            f"mk=({mk_x},{mk_y},sc={mk_sc:.3f}) title=(pref={pref_iou:.3f},full={full_iou:.3f})"
+                        )
 
-                    bar_x_mk = x1 + bar_cx_mk
-                    div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel = _compute_bounds(mk_panel, bar_cx_mk, parent_y)
-                    safe_top_y = sub_top + int(h_box * 0.012)
-                    safe_bot_y = div_y - int(h_box * 0.028)
-                    hard_bot_y = div_y - int(h_box * 0.014)
+                        if cloth_mid >= 2 or acc_strong >= 2:
+                            return False, bcx, mk_y
+                        if mk_sc >= 0.68 and mk_y < int(h_box * 0.56):
+                            return True, mk_x, mk_y
+                        if pref_iou >= 0.50:
+                            parent_y_est = mk_y if (mk_sc >= 0.65 and mk_y < int(h_box * 0.56)) else int(h_box * 0.22)
+                            return True, mk_x if mk_sc >= 0.65 else bcx, parent_y_est
+                        return False, bcx, mk_y
 
-                    live_mk_prefix: np.ndarray | None = None
-                    init_pref, _, init_tm = finder.makeup_title_scores(mk_panel)
-                    if init_pref >= 0.48 and int(init_tm[:, :24].sum()) >= 20:
-                        live_mk_prefix = init_tm.copy()
+                    def _ensure_makeup_expanded() -> tuple[Image.Image | None, int, int]:
+                        """确保进入并展开「妆容」子栏（已展开则直接复用，未展开则精准定位粉饼+口红图标展开）。"""
+                        cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+                        ok, bcx0, py0 = _check_makeup_expanded(cur_p)
+                        if ok:
+                            return cur_p, bcx0, py0
 
-                    def _refresh_mk_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> None:
-                        nonlocal bar_cx_mk, bar_x_mk, parent_y, div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel, safe_top_y, safe_bot_y, hard_bot_y
-                        bar_cx_mk = bcx_val
-                        bar_x_mk = x1 + bcx_val
-                        parent_y = py_val
-                        div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel = _compute_bounds(p_img, bcx_val, py_val)
+                        for attempt in range(4):
+                            if self.stop_event.is_set():
+                                return None, bcx0, int(h_box * 0.22)
+                            cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+                            ok, bcx_c, py_c = _check_makeup_expanded(cur_p)
+                            if ok:
+                                return cur_p, bcx_c, py_c
+
+                            mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, bcx_c)
+                            if mk_sc < 0.70:
+                                self.status_cb("下滑左侧栏寻找「妆容」图标...")
+                                self._scroll_smooth(x1 + bcx_c, y1 + int(h_box * 0.50), steps=8, delta_per_step=-120, interval=0.010)
+                                if self._sleep_interruptible(0.28):
+                                    return None, bcx_c, int(h_box * 0.22)
+                                cur_p = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                bcx_c = finder.find_bar_cx(cur_p) if finder.available() else bcx_c
+                                mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, bcx_c)
+
+                            click_x = x1 + (mk_x if mk_sc >= 0.66 else bcx_c)
+                            click_y = y1 + (mk_y if mk_sc >= 0.66 else int(h_box * 0.772))
+                            # 若已选中妆容但仍折叠在底部（出现 v 箭头），交替尝试点正下方 v 箭头展开
+                            if attempt in (1, 3) and mk_y > int(h_box * 0.56):
+                                click_y = y1 + min(int(h_box * 0.84), mk_y + int(h_box * 0.044))
+
+                            _dbg(f"expand_attempt={attempt + 1} click=({click_x - x1},{click_y - y1}) mk_sc={mk_sc:.3f}")
+                            self.status_cb(f"点击展开「妆容」分区 ({attempt + 1}/4)...")
+                            self._click_at(click_x, click_y)
+                            settled_p = self._wait_page_settled(bbox, min_wait=click_delay + 0.12, max_wait=0.95)
+                            if self.stop_event.is_set():
+                                return None, bcx_c, int(h_box * 0.22)
+                            ok2, bcx2, py2 = _check_makeup_expanded(settled_p)
+                            if ok2:
+                                return settled_p, bcx2, py2
+                        return None, bcx0, int(h_box * 0.22)
+
+                    mk_panel, bar_cx_mk, parent_y = _ensure_makeup_expanded()
+                    if mk_panel is None and not self.stop_event.is_set():
+                        _dbg("ensure_expanded FAILED")
+                        if self.notify_cb:
+                            self.notify_cb("未检测到妆容子栏", "未能展开游戏左侧「妆容」子菜单，请先在游戏内点开妆容后重试。")
+                    elif mk_panel is not None and not self.stop_event.is_set():
+                        def _compute_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> tuple[int, int, int, int, tuple[int, int, int, int]]:
+                            nonlocal sx
+                            sx = x1 + min(w_box - 24, int(bcx_val + (w_box - bcx_val) * 0.65))
+                            dv = _detect_bottom_divider_for_makeup(p_img, bcx_val, py_val)
+                            st = max(int(h_box * 0.22), py_val + int(h_box * 0.060))
+                            sb = max(st + int(h_box * 0.22), dv - int(h_box * 0.016))
+                            sm = y1 + (st + sb) // 2
+                            shw = max(28, int(w_box * 0.075))
+                            srel = (
+                                max(0, bcx_val - shw), st,
+                                min(w_box, bcx_val + shw), max(st + 20, sb),
+                            )
+                            _dbg(f"bounds: bcx={bcx_val} parent_y={py_val} div_y={dv} sub=[{st},{sb}] sx_rel={sx - x1}")
+                            return dv, st, sb, sm, srel
+
+                        bar_x_mk = x1 + bar_cx_mk
+                        div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel = _compute_bounds(mk_panel, bar_cx_mk, parent_y)
                         safe_top_y = sub_top + int(h_box * 0.012)
                         safe_bot_y = div_y - int(h_box * 0.028)
                         hard_bot_y = div_y - int(h_box * 0.014)
 
-                    def _find_and_click_makeup_sub(
-                        target_idx: int, target_name: str, allow_heal: bool = True
-                    ) -> Image.Image | None:
-                        """
-                        与饰品 16 子区完全同源的模板精准导航：
-                        严格锁定并点击目标妆容子图标（底妆/眉妆/睫毛/美瞳/唇妆），自动跳过全妆与肤色，绝不漏录底妆！
-                        """
-                        nonlocal live_mk_prefix
-                        at_top = False
-                        at_bottom = False
-                        target_y: int | None = None
-                        cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                        live_mk_prefix: np.ndarray | None = None
+                        init_pref, _, init_tm = finder.makeup_title_scores(mk_panel)
+                        if init_pref >= 0.48 and int(init_tm[:, :24].sum()) >= 20:
+                            live_mk_prefix = init_tm.copy()
 
-                        for attempt in range(10):
+                        def _refresh_mk_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> None:
+                            nonlocal bar_cx_mk, bar_x_mk, parent_y, div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel, safe_top_y, safe_bot_y, hard_bot_y
+                            bar_cx_mk = bcx_val
+                            bar_x_mk = x1 + bcx_val
+                            parent_y = py_val
+                            div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel = _compute_bounds(p_img, bcx_val, py_val)
+                            safe_top_y = sub_top + int(h_box * 0.012)
+                            safe_bot_y = div_y - int(h_box * 0.028)
+                            hard_bot_y = div_y - int(h_box * 0.014)
+
+                        def _find_and_click_makeup_sub(
+                            target_idx: int, target_name: str, allow_heal: bool = True
+                        ) -> Image.Image | None:
+                            """
+                            与饰品 16 子区完全同源的模板精准导航（多尺度 + 防横跳 + 邻近插值兜底）：
+                            严格锁定并点击目标妆容子图标（底妆/眉妆/睫毛/美瞳/唇妆），自动跳过全妆与肤色，绝不漏录底妆！
+                            """
+                            nonlocal live_mk_prefix
+                            at_top = False
+                            at_bottom = False
+                            target_y: int | None = None
+                            last_dir = 0
+                            reversals = 0
+                            cur_img = ImageGrab.grab(bbox=bbox, all_screens=True)
+
+                            for attempt in range(10):
+                                if self.stop_event.is_set():
+                                    return None
+                                vis = finder.scan_makeup_sub_icons(cur_img, bar_cx_mk, sub_top - 8, div_y + 10)
+                                _dbg(
+                                    f"find[{target_name}] a={attempt} vis="
+                                    + str([(n, y, round(sc, 2)) for _, n, y, sc in vis])
+                                )
+                                if not vis:
+                                    if allow_heal:
+                                        healed_p, bcx_h, py_h = _ensure_makeup_expanded()
+                                        if healed_p is not None:
+                                            _refresh_mk_bounds(healed_p, bcx_h, py_h)
+                                            return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
+                                    return None
+
+                                hit = next(((y, sc) for k, _n, y, sc in vis if k == target_idx), None)
+                                if hit is not None:
+                                    ty, _sc = hit
+                                    if ty < safe_top_y and not at_top:
+                                        before_b = cur_img.crop(sub_bar_rel)
+                                        self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=120, interval=0.008)
+                                        cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
+                                        if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
+                                            at_top = True
+                                        continue
+                                    if ty > safe_bot_y and not at_bottom:
+                                        before_b = cur_img.crop(sub_bar_rel)
+                                        self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=-120, interval=0.008)
+                                        cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
+                                        if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
+                                            at_bottom = True
+                                        continue
+                                    target_y = max(sub_top + 6, min(ty, hard_bot_y))
+                                    break
+
+                                est_y = self._estimate_missing_sub_y(vis, target_idx, sub_top + 4, hard_bot_y, h_box, allow_extrap=False)
+                                if est_y is not None:
+                                    _dbg(f"mk_interp[{target_name}] target_y={est_y}")
+                                    target_y = est_y
+                                    break
+
+                                strong_idxs = [k for k, _n, _y, sc in vis if sc >= 0.62]
+                                if strong_idxs and min(strong_idxs) > target_idx:
+                                    want_dir = 1
+                                elif strong_idxs and max(strong_idxs) < target_idx:
+                                    want_dir = -1
+                                else:
+                                    want_dir = -1 if not at_bottom else 1
+
+                                if last_dir != 0 and want_dir != last_dir:
+                                    reversals += 1
+                                    if reversals >= 2:
+                                        est_ex = self._estimate_missing_sub_y(vis, target_idx, sub_top + 4, hard_bot_y, h_box, allow_extrap=True)
+                                        _dbg(f"mk_osc_stop[{target_name}] est_y={est_ex}")
+                                        if est_ex is not None:
+                                            target_y = est_ex
+                                        break
+                                last_dir = want_dir
+
+                                if want_dir > 0:
+                                    if at_top:
+                                        break
+                                    at_bottom = False
+                                    before_b = cur_img.crop(sub_bar_rel)
+                                    self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=120, interval=0.008)
+                                    cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
+                                    if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
+                                        at_top = True
+                                else:
+                                    if at_bottom:
+                                        break
+                                    at_top = False
+                                    before_b = cur_img.crop(sub_bar_rel)
+                                    self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=-120, interval=0.008)
+                                    cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
+                                    if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
+                                        at_bottom = True
+
+                            if target_y is None or self.stop_event.is_set():
+                                _dbg(f"find[{target_name}] FAILED target_y=None")
+                                return None
+
+                            _dbg(f"click[{target_name}] at ({bar_cx_mk}, {target_y})")
+                            self._click_at(bar_x_mk, y1 + target_y)
+                            settled = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
                             if self.stop_event.is_set():
                                 return None
-                            vis = finder.scan_makeup_sub_icons(cur_img, bar_cx_mk, sub_top - 8, div_y + 10)
-                            _dbg(
-                                f"find[{target_name}] a={attempt} vis="
-                                + str([(n, y, round(sc, 2)) for _, n, y, sc in vis])
-                            )
-                            if not vis:
+
+                            pref_iou, full_iou, tmask = finder.makeup_title_scores(settled)
+                            live_iou = _mask_slice_iou(live_mk_prefix, tmask, 0, 24) if live_mk_prefix is not None else 0.0
+                            in_makeup = (pref_iou >= 0.48) or (live_iou >= 0.55)
+                            if not in_makeup:
+                                _dbg(f"click[{target_name}] drifted pref={pref_iou:.3f} live={live_iou:.3f}")
                                 if allow_heal:
                                     healed_p, bcx_h, py_h = _ensure_makeup_expanded()
                                     if healed_p is not None:
@@ -2892,110 +3281,48 @@ class CaptureController:
                                         return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
                                 return None
 
-                            hit = next(((y, sc) for k, _n, y, sc in vis if k == target_idx), None)
-                            if hit is not None:
-                                ty, _sc = hit
-                                if ty < safe_top_y and not at_top:
-                                    before_b = cur_img.crop(sub_bar_rel)
-                                    self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=120, interval=0.008)
-                                    cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
-                                    if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
-                                        at_top = True
-                                    continue
-                                if ty > safe_bot_y and not at_bottom:
-                                    before_b = cur_img.crop(sub_bar_rel)
-                                    self._scroll_smooth(bar_x_mk, sub_mid_y, steps=3, delta_per_step=-120, interval=0.008)
-                                    cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
-                                    if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
-                                        at_bottom = True
-                                    continue
-                                target_y = max(sub_top + 6, min(ty, hard_bot_y))
-                                break
+                            if live_mk_prefix is None and int(tmask[:, :24].sum()) >= 20:
+                                live_mk_prefix = tmask.copy()
 
-                            strong_idxs = [k for k, _n, _y, sc in vis if sc >= 0.66]
-                            if strong_idxs and min(strong_idxs) > target_idx:
-                                if at_top:
-                                    break
-                                at_bottom = False
-                                before_b = cur_img.crop(sub_bar_rel)
-                                self._scroll_smooth(bar_x_mk, sub_mid_y, steps=4, delta_per_step=120, interval=0.008)
-                                cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
-                                if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
-                                    at_top = True
-                            else:
-                                if at_bottom:
-                                    break
-                                at_top = False
-                                before_b = cur_img.crop(sub_bar_rel)
-                                self._scroll_smooth(bar_x_mk, sub_mid_y, steps=4, delta_per_step=-120, interval=0.008)
-                                cur_img = self._wait_region_settled(bbox, sub_bar_rel, min_wait=0.12, max_wait=0.36)
-                                if frame_diff(before_b, cur_img.crop(sub_bar_rel)) < 0.7:
-                                    at_bottom = True
-
-                        if target_y is None or self.stop_event.is_set():
-                            _dbg(f"find[{target_name}] FAILED target_y=None")
-                            return None
-
-                        _dbg(f"click[{target_name}] at ({bar_cx_mk}, {target_y})")
-                        self._click_at(bar_x_mk, y1 + target_y)
-                        settled = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
-                        if self.stop_event.is_set():
-                            return None
-
-                        pref_iou, full_iou, tmask = finder.makeup_title_scores(settled)
-                        live_iou = _mask_slice_iou(live_mk_prefix, tmask, 0, 24) if live_mk_prefix is not None else 0.0
-                        in_makeup = (pref_iou >= 0.48) or (live_iou >= 0.55)
-                        if not in_makeup:
-                            _dbg(f"click[{target_name}] drifted pref={pref_iou:.3f} live={live_iou:.3f}")
-                            if allow_heal:
-                                healed_p, bcx_h, py_h = _ensure_makeup_expanded()
-                                if healed_p is not None:
-                                    _refresh_mk_bounds(healed_p, bcx_h, py_h)
+                            if full_iou >= 0.56 or finder.is_makeup_skin_title(settled):
+                                _dbg(f"click[{target_name}] landed on fullset/skin (full={full_iou:.3f}), retrying once")
+                                if allow_heal:
                                     return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
-                            return None
+                                return None
 
-                        if live_mk_prefix is None and int(tmask[:, :24].sum()) >= 20:
-                            live_mk_prefix = tmask.copy()
+                            return settled
 
-                        if full_iou >= 0.56 or finder.is_makeup_skin_title(settled):
-                            _dbg(f"click[{target_name}] landed on fullset/skin (full={full_iou:.3f}), retrying once")
-                            if allow_heal:
-                                return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
-                            return None
+                        # 严格按「底妆 → 眉妆 → 睫毛 → 美瞳 → 唇妆」5 大单品顺序精准模板定位并录入
+                        for target_name in MAKEUP_TARGET_ORDER:
+                            if self.stop_event.is_set():
+                                break
+                            if target_name not in finder.makeup_sub_names:
+                                continue
+                            target_idx = finder.makeup_sub_names.index(target_name)
+                            pct = min(92.0, 10.0 + (cat_count / 5.0) * 82.0)
+                            self.progress_cb(pct, f"录入 [妆容/{target_name}] ({cat_count + 1}/5)")
+                            self.status_cb(f"定位图标：妆容/{target_name}")
 
-                        return settled
+                            settled_img = _find_and_click_makeup_sub(target_idx, target_name)
+                            if settled_img is None or self.stop_event.is_set():
+                                continue
 
-                    # 严格按「底妆 → 眉妆 → 睫毛 → 美瞳 → 唇妆」5 大单品顺序精准模板定位并录入
-                    for target_name in MAKEUP_TARGET_ORDER:
-                        if self.stop_event.is_set():
-                            break
-                        if target_name not in finder.makeup_sub_names:
-                            continue
-                        target_idx = finder.makeup_sub_names.index(target_name)
-                        pct = min(92.0, 10.0 + (cat_count / 5.0) * 82.0)
-                        self.progress_cb(pct, f"录入 [妆容/{target_name}] ({cat_count + 1}/5)")
-                        self.status_cb(f"定位图标：妆容/{target_name}")
-
-                        settled_img = _find_and_click_makeup_sub(target_idx, target_name)
-                        if settled_img is None or self.stop_event.is_set():
-                            continue
-
-                        sub_dir = session_dir / target_name
-                        futs_s: list[concurrent.futures.Future] = []
-                        pages = self._capture_one_category(
-                            io_pool, futs_s, sub_dir, f"妆容/{target_name}", bbox, sx, sy,
-                            scroll_steps, scroll_delta, step_interval, scroll_delay,
-                            max_scrolls, same_stop, diff_thr, first_img=settled_img,
-                            page_check_cb=page_check_cb, file_prefix=mk_file_prefix, canonical_cat=target_name,
-                        )
-                        futures.extend(futs_s)
-                        total_saved += pages
-                        cat_count += 1
-                        _dbg(f"CAPTURED [{target_name}] pages={pages}")
-                        for f in futs_s:
-                            f.result()
-                        if page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
-                            self.category_done_cb(sub_dir, target_name, cat_count, 5)
+                            sub_dir = session_dir / target_name
+                            futs_s: list[concurrent.futures.Future] = []
+                            pages = self._capture_one_category(
+                                io_pool, futs_s, sub_dir, f"妆容/{target_name}", bbox, sx, sy,
+                                scroll_steps, scroll_delta, step_interval, scroll_delay,
+                                max_scrolls, same_stop, diff_thr, first_img=settled_img,
+                                page_check_cb=page_check_cb, file_prefix=mk_file_prefix, canonical_cat=target_name,
+                            )
+                            futures.extend(futs_s)
+                            total_saved += pages
+                            cat_count += 1
+                            _dbg(f"CAPTURED [{target_name}] pages={pages}")
+                            for f in futs_s:
+                                f.result()
+                            if page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
+                                self.category_done_cb(sub_dir, target_name, cat_count, 5)
 
                 _flush_dbg()
 

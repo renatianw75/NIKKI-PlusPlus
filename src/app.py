@@ -195,6 +195,8 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "auto_update_enabled": True,
     "record_mode": "full",
     "skip_incremental_sort_tip": False,
+    "record_scope": "all",
+    "skip_single_region_tip": False,
     "ack_privacy_notice_forever": False,
     "ack_tutorial_forever": False,
     "startup_notice_ack_version": "",
@@ -1227,6 +1229,9 @@ class _OverlayHost:
         initial_record_mode: str = "full",
         get_skip_inc_tip=None,
         on_record_mode_change=None,
+        initial_record_scope: str = "all",
+        get_skip_single_tip=None,
+        on_record_scope_change=None,
     ) -> None:
         self._on_start_record = on_start_record
         self._on_start_makeup_record = on_start_makeup_record
@@ -1236,6 +1241,9 @@ class _OverlayHost:
         self._initial_record_mode = initial_record_mode
         self._get_skip_inc_tip = get_skip_inc_tip
         self._on_record_mode_change = on_record_mode_change
+        self._initial_record_scope = initial_record_scope
+        self._get_skip_single_tip = get_skip_single_tip
+        self._on_record_scope_change = on_record_scope_change
         self.root: tk.Tk | None = None
         self.ball: FloatingBallWindow | None = None
         self.animator: _WhimstarPetAnimator | None = None
@@ -1257,6 +1265,9 @@ class _OverlayHost:
             initial_record_mode=self._initial_record_mode,
             get_skip_inc_tip=self._get_skip_inc_tip,
             on_record_mode_change=self._on_record_mode_change,
+            initial_record_scope=self._initial_record_scope,
+            get_skip_single_tip=self._get_skip_single_tip,
+            on_record_scope_change=self._on_record_scope_change,
         )
         pet_sprite = ASSETS_DIR / "whimstar_pet.png"
         if pet_sprite.exists():
@@ -1540,6 +1551,9 @@ class _WebApi:
     def search_clothes_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
         return self._app.search_clothes_for_picker(params or {})
 
+    def search_part_states_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.search_part_states_for_picker(params or {})
+
     # 平替推荐与程序设置 API
     def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
         return self._app.recommend_substitutes(target_item=target_item, top_k=top_k)
@@ -1703,6 +1717,9 @@ class Nikki5App:
             initial_record_mode=str(self.app_settings.get("record_mode", "full")),
             get_skip_inc_tip=lambda: bool(self.app_settings.get("skip_incremental_sort_tip", False)),
             on_record_mode_change=self._on_overlay_record_mode_change,
+            initial_record_scope=str(self.app_settings.get("record_scope", "all")),
+            get_skip_single_tip=lambda: bool(self.app_settings.get("skip_single_region_tip", False)),
+            on_record_scope_change=self._on_overlay_record_scope_change,
         )
 
         self.capture = CaptureController(
@@ -1759,6 +1776,8 @@ class Nikki5App:
             "auto_update_enabled": DEFAULT_APP_SETTINGS["auto_update_enabled"],
             "record_mode": DEFAULT_APP_SETTINGS["record_mode"],
             "skip_incremental_sort_tip": DEFAULT_APP_SETTINGS["skip_incremental_sort_tip"],
+            "record_scope": DEFAULT_APP_SETTINGS["record_scope"],
+            "skip_single_region_tip": DEFAULT_APP_SETTINGS["skip_single_region_tip"],
             "ack_privacy_notice_forever": DEFAULT_APP_SETTINGS["ack_privacy_notice_forever"],
             "ack_tutorial_forever": DEFAULT_APP_SETTINGS["ack_tutorial_forever"],
             "startup_notice_ack_version": DEFAULT_APP_SETTINGS["startup_notice_ack_version"],
@@ -1785,6 +1804,10 @@ class Nikki5App:
                         cfg["record_mode"] = loaded["record_mode"]
                     if "skip_incremental_sort_tip" in loaded:
                         cfg["skip_incremental_sort_tip"] = bool(loaded["skip_incremental_sort_tip"])
+                    if loaded.get("record_scope") in ("all", "single"):
+                        cfg["record_scope"] = loaded["record_scope"]
+                    if "skip_single_region_tip" in loaded:
+                        cfg["skip_single_region_tip"] = bool(loaded["skip_single_region_tip"])
                     if "ack_privacy_notice_forever" in loaded:
                         cfg["ack_privacy_notice_forever"] = bool(loaded["ack_privacy_notice_forever"])
                     if "ack_tutorial_forever" in loaded:
@@ -1815,6 +1838,8 @@ class Nikki5App:
             "auto_update_enabled": bool(self.app_settings.get("auto_update_enabled", True)),
             "record_mode": str(self.app_settings.get("record_mode", "full")),
             "skip_incremental_sort_tip": bool(self.app_settings.get("skip_incremental_sort_tip", False)),
+            "record_scope": str(self.app_settings.get("record_scope", "all")),
+            "skip_single_region_tip": bool(self.app_settings.get("skip_single_region_tip", False)),
             "ack_privacy_notice_forever": bool(self.app_settings.get("ack_privacy_notice_forever", False)),
             "ack_tutorial_forever": bool(self.app_settings.get("ack_tutorial_forever", False)),
             "startup_notice_ack_version": str(self.app_settings.get("startup_notice_ack_version", "")),
@@ -1859,6 +1884,15 @@ class Nikki5App:
             if "skip_incremental_sort_tip" in cfg:
                 self.app_settings["skip_incremental_sort_tip"] = bool(cfg["skip_incremental_sort_tip"])
                 changed = True
+            if cfg.get("record_scope") in ("all", "single"):
+                self.app_settings["record_scope"] = cfg["record_scope"]
+                if self.overlay.ball:
+                    sc_val = cfg["record_scope"]
+                    self.overlay.post(lambda: self.overlay.ball.set_record_scope(sc_val))
+                changed = True
+            if "skip_single_region_tip" in cfg:
+                self.app_settings["skip_single_region_tip"] = bool(cfg["skip_single_region_tip"])
+                changed = True
             if "ack_privacy_notice_forever" in cfg:
                 self.app_settings["ack_privacy_notice_forever"] = bool(cfg["ack_privacy_notice_forever"])
                 changed = True
@@ -1876,6 +1910,12 @@ class Nikki5App:
         patch: dict[str, Any] = {"record_mode": mode}
         if skip_tip is True:
             patch["skip_incremental_sort_tip"] = True
+        self.save_app_settings(patch)
+
+    def _on_overlay_record_scope_change(self, scope: str, skip_tip: bool | None) -> None:
+        patch: dict[str, Any] = {"record_scope": scope}
+        if skip_tip is True:
+            patch["skip_single_region_tip"] = True
         self.save_app_settings(patch)
 
     # ==================== 个人数据导出/导入与自动更新 ====================
@@ -3138,6 +3178,61 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "items": [], "count": 0}
 
+    def search_part_states_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
+        """检索仓库「部件自定义&收藏」中保存的状态快照，供搭配码编辑弹窗直接挑选并带入色盘/配饰参数。"""
+        try:
+            self.store.reload(force=False)
+            kw = str(params.get("search") or "").strip().lower()
+            cat = str(params.get("cat") or "全部").strip()
+            excluded = {str(x).strip() for x in (params.get("excluded_cats") or []) if str(x).strip()}
+            limit = max(1, min(120, int(params.get("limit", 80) or 80)))
+            by_id = {str(it.get("id") or ""): it for it in self.store.all_clothes}
+
+            out: list[dict[str, Any]] = []
+            for ps in self.warehouse_store.list_part_states():
+                cid = str(ps.get("cloth_id") or "")
+                item = by_id.get(cid)
+                if not item:
+                    continue
+                cname = str(item.get("category_name") or "")
+                if cname in excluded:
+                    continue
+                if cat != "全部":
+                    if cat == "饰品(全部)":
+                        if not cname.startswith("饰品/"):
+                            continue
+                    elif cname != cat:
+                        continue
+                disp_name = str(ps.get("display_name") or item.get("name") or cid)
+                orig_name = str(item.get("name") or "")
+                suit_obj = item.get("suit")
+                suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+                if kw:
+                    hay = f"{disp_name} {orig_name} {suit_nm} {cname} {cid}".lower()
+                    if kw not in hay:
+                        continue
+                cshort = cname.split("/")[-1] if "/" in cname else cname
+                hl_pals = ps.get("highlighted_palettes") or []
+                c_params = ps.get("custom_params")
+                out.append({
+                    "state_id": str(ps.get("id") or ""),
+                    "id": cid,
+                    "cloth_id": cid,
+                    "name": orig_name,
+                    "display_name": disp_name,
+                    "category_name": cname,
+                    "category_short": cshort,
+                    "is_accessory": bool(cname.startswith("饰品/")),
+                    "thumb_url": f"/images/clothes/{cid}.webp",
+                    "highlighted_palettes": [int(x) for x in hl_pals if x is not None] if isinstance(hl_pals, list) else [],
+                    "custom_params": c_params if isinstance(c_params, dict) else None,
+                })
+                if len(out) >= limit:
+                    break
+            return {"ok": True, "items": out, "count": len(out)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "count": 0}
+
     # ---------- 账户级弹窗已读偏好 ----------
     _ALLOWED_PREF_KEYS = ("unmatched_remove_ack", "manual_entry_save_ack")
 
@@ -3952,7 +4047,7 @@ class Nikki5App:
         sm = self._stream_matcher
         if sm is not None:
             self._stream_submitted += 1
-            sm.submit_folder(cat_dir, known_category=canonical_cat)
+            sm.submit_folder(cat_dir, known_category=canonical_cat or None)
             sub_txt = self._format_stream_sub()
             if self.overlay.ball:
                 short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
@@ -4070,10 +4165,12 @@ class Nikki5App:
                     except Exception:
                         pass
                 is_inc = self.app_settings.get("record_mode") == "incremental"
+                is_single = self.app_settings.get("record_scope") == "single"
                 self.capture.start_capture(
                     area=area,
                     incremental=is_inc,
                     page_check_cb=self._on_incremental_wardrobe_page if is_inc else None,
+                    single_region=is_single,
                 )
 
             def _cancel() -> None:
@@ -4257,10 +4354,12 @@ class Nikki5App:
                     except Exception:
                         pass
                 is_inc = self.app_settings.get("record_mode") == "incremental"
+                is_single = self.app_settings.get("record_scope") == "single"
                 self.makeup_capture.start_makeup_capture(
                     area=area,
                     incremental=is_inc,
                     page_check_cb=self._on_incremental_makeup_page if is_inc else None,
+                    single_region=is_single,
                 )
 
             def _cancel() -> None:

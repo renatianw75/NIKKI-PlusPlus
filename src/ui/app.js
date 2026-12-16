@@ -1594,10 +1594,14 @@
         </div>
       </div>
       <div class="detail-edit-panel">
+        <div class="picker-source-tabs">
+          <button class="picker-source-tab active" type="button" data-picker-tab="catalog">总库挑选</button>
+          <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
+        </div>
         <div class="picker-controls">
           <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
           <select id="detail-picker-cat">${catOpts}</select>
-          <label class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+          <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
         </div>
         <div id="detail-picker-grid" class="picker-grid"></div>
         <div class="detail-edit-actions">
@@ -1615,15 +1619,62 @@
     const searchEl = $('detail-picker-search');
     const catEl = $('detail-picker-cat');
     const ownedEl = $('detail-picker-owned');
+    const ownedWrap = $('detail-picker-owned-wrap');
+    const tabBtns = Array.from($('detail-body').querySelectorAll('[data-picker-tab]'));
     const cancelBtn = $('btn-detail-edit-cancel');
     if (cancelBtn) cancelBtn.addEventListener('click', () => $('detail-overlay').classList.add('hidden'));
     if (!gridEl) return;
 
+    if (c && !c.pickerTab) c.pickerTab = 'catalog';
+    let snapshotCache = {};
     let timer = null;
+
+    const syncTabUI = () => {
+      const curTab = (c && c.pickerTab) || 'catalog';
+      tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.pickerTab === curTab));
+      if (ownedWrap) ownedWrap.classList.toggle('hidden', curTab === 'snapshots');
+    };
+
     const runSearch = async () => {
+      syncTabUI();
+      const curTab = (c && c.pickerTab) || 'catalog';
+      const search = searchEl ? searchEl.value.trim() : '';
+      const cat = catEl ? catEl.value : '全部';
+
+      if (curTab === 'snapshots') {
+        const res = await api()?.search_part_states_for_picker({
+          search,
+          cat,
+          excluded_cats: excludedCats || [],
+          limit: 80,
+        });
+        const items = (res && res.ok && res.items) ? res.items : [];
+        snapshotCache = {};
+        if (!items.length) {
+          gridEl.innerHTML = '<div class="source-empty" style="grid-column:1/-1;">暂无符合条件且不互斥的快照部件（可先在「部件自定义 & 收藏」保存状态）</div>';
+          return;
+        }
+        items.forEach((it) => { snapshotCache[String(it.state_id)] = it; });
+        gridEl.innerHTML = items.map((it) => {
+          const palCnt = Array.isArray(it.highlighted_palettes) ? it.highlighted_palettes.length : 0;
+          const badges = [];
+          if (palCnt > 0) badges.push(`<span class="picker-mini-badge dye">染${palCnt}</span>`);
+          if (it.custom_params) badges.push('<span class="picker-mini-badge custom">自</span>');
+          return `
+            <div class="picker-item" data-pick-snapshot-id="${escapeHtml(it.state_id)}" data-pick-cloth-id="${escapeHtml(it.cloth_id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
+              <img src="${it.thumb_url}" loading="lazy" alt="">
+              <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
+              <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
+              ${badges.length ? `<div class="picker-item-badges">${badges.join('')}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+        return;
+      }
+
       const res = await api()?.search_clothes_for_picker({
-        search: searchEl ? searchEl.value.trim() : '',
-        cat: catEl ? catEl.value : '全部',
+        search,
+        cat,
         owned_only: !!(ownedEl && ownedEl.checked),
         excluded_cats: excludedCats || [],
         limit: 80,
@@ -1642,6 +1693,12 @@
       `).join('');
     };
 
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (c) c.pickerTab = btn.dataset.pickerTab || 'catalog';
+        runSearch();
+      });
+    });
     if (searchEl) searchEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 180); });
     if (catEl) catEl.addEventListener('change', runSearch);
     if (ownedEl) ownedEl.addEventListener('change', runSearch);
@@ -1650,13 +1707,24 @@
       if (!card || !c) return;
       const newId = card.dataset.pickClothId;
       const newCat = card.dataset.pickClothCat || '';
+      const snapId = card.dataset.pickSnapshotId || '';
+      const snap = snapId ? snapshotCache[snapId] : null;
       const nd = await api()?.get_cloth_detail(newId);
       if (!nd) return;
       c.selectedClothId = String(newId);
       c.selectedClothCat = newCat;
       c.isAccessory = !!nd.is_accessory;
       c.clothDetail = nd;
-      if (!nd.is_accessory) c.customParams = null;
+      if (snap) {
+        c.highlightedPalettes = Array.isArray(snap.highlighted_palettes)
+          ? snap.highlighted_palettes.map((x) => Number(x))
+          : [];
+        c.customParams = (nd.is_accessory && snap.custom_params)
+          ? JSON.parse(JSON.stringify(snap.custom_params))
+          : null;
+      } else if (!nd.is_accessory) {
+        c.customParams = null;
+      }
       if (c.isEmptySlot) {
         // 空槽位选中后直接保存并刷新详情
         const slotObj = (state.warehouse.viewAddedSlots || []).find((s) => `slot_${s.slot_id}` === c.slotKey);
@@ -1669,6 +1737,8 @@
           _replaced_cat: newCat,
           _replaced_name: nd.name,
           _replaced_thumb: nd.img_url,
+          highlighted_palettes: Array.isArray(c.highlightedPalettes) ? c.highlightedPalettes.slice() : [],
+          custom_params: c.customParams || null,
         });
         c.isEmptySlot = false;
         c.editing = true;
@@ -1728,7 +1798,13 @@
       ? `<button id="btn-detail-pencil" class="icon-pencil-btn sm${isEditing ? ' active' : ''}" type="button" title="${isEditing ? '完成/收起编辑' : (isWhCode ? '编辑部件（更换/色盘高亮/配饰参数）' : '编辑并保存为新状态副本')}">${PENCIL_SVG}</button>`
       : '';
     const subBtnHtml = (isWhCode && c.canSub && c.subItem)
-      ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">查看平替推荐</button>`
+      ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">${c.adoptedInfo ? '更换平替' : '查看平替推荐'}</button>`
+      : '';
+    const adoptedBannerHtml = (isWhCode && c.adoptedInfo)
+      ? `<div class="detail-adopted-banner">
+          <div><strong>已采纳平替方案</strong> · 原搭配部件：${escapeHtml(c.origName || c.adoptedInfo.target_name || '')}</div>
+          ${c.adoptedInfo.sub_dye_advice_text ? `<div class="detail-adopted-dye">染色参考：${escapeHtml(c.adoptedInfo.sub_dye_advice_text)}</div>` : ''}
+        </div>`
       : '';
 
     let editPanelHtml = '';
@@ -1744,10 +1820,14 @@
         }).join('');
         pickerBlock = `
           <div class="detail-edit-title">更换部件（已启用游戏部位互斥校验）</div>
+          <div class="picker-source-tabs">
+            <button class="picker-source-tab active" type="button" data-picker-tab="catalog">总库挑选</button>
+            <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
+          </div>
           <div class="picker-controls">
             <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
             <select id="detail-picker-cat">${catOpts}</select>
-            <label class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+            <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
           </div>
           <div id="detail-picker-grid" class="picker-grid"></div>
         `;
@@ -1814,6 +1894,7 @@
         </div>
       </div>
 
+      ${adoptedBannerHtml}
       ${editPanelHtml}
 
       ${d.variants && d.variants.length ? `
@@ -2388,18 +2469,37 @@
 
   function buildOutfitSectionsHtml(res, scope) {
     const rawClothes = (res && res.clothes_items) || [];
-    const makeups = (res && res.makeup_items) || [];
+    const rawMakeups = (res && res.makeup_items) || [];
     const itemMap = {};
     const clothes = [];
+    const makeups = [];
 
     if (scope === 'wh') {
       const edits = state.warehouse.viewEdits || {};
+      const adoptions = state.warehouse.viewAdoptions || {};
       const removed = new Set(state.warehouse.viewRemovedKeys || []);
       rawClothes.forEach((orig) => {
         const key = `c_${orig.id_str}`;
         if (removed.has(key)) return;
         const ed = edits[key];
+        const adopted = adoptions[key];
         let it = Object.assign({ _slot_key: key, _orig_cloth_id: String(orig.base_id || orig.id_str) }, orig);
+        if (adopted && !(ed && ed.replaced_cloth_id)) {
+          it._orig_for_sub = Object.assign({}, orig);
+          it._adopted = adopted;
+          it._orig_name = orig.name || '';
+          it._can_resub = true;
+          it._dye_advice_text = adopted.sub_dye_advice_text || '';
+          it.base_id = String(adopted.sub_base_id || adopted.sub_id || it.base_id);
+          it.id_str = String(adopted.sub_id || adopted.sub_base_id || it.id_str);
+          it.name = adopted.sub_name || it.name;
+          it.thumb_url = adopted.sub_thumb_url || `/images/clothes/${it.base_id}.webp`;
+          it.variant_label = adopted.sub_variant_label || '原色';
+          it.variant_stamp = adopted.sub_variant_stamp || '';
+          it.match_status = 'ok';
+          it.match_label = '已采纳平替';
+          it.found = true;
+        }
         if (ed) {
           if (ed.replaced_cloth_id) {
             it.base_id = String(ed.replaced_cloth_id);
@@ -2473,15 +2573,36 @@
           itemMap[key] = addedIt;
         }
       });
+      rawMakeups.forEach((orig) => {
+        const key = `m_${orig.id_str}`;
+        const adopted = adoptions[key];
+        const it = Object.assign({ _slot_key: key }, orig);
+        if (adopted) {
+          it._orig_for_sub = Object.assign({}, orig);
+          it._adopted = adopted;
+          it._orig_name = orig.name || '';
+          it._can_resub = true;
+          it.id_str = String(adopted.sub_id || adopted.sub_base_id || it.id_str);
+          it.base_id = String(adopted.sub_base_id || adopted.sub_id || it.base_id);
+          it.name = adopted.sub_name || it.name;
+          it.thumb_url = adopted.sub_thumb_url || `/images/makeup/${it.id_str}.webp`;
+          it.match_status = 'ok';
+          it.match_label = '已采纳平替';
+          it.found = true;
+        }
+        makeups.push(it);
+        itemMap[key] = it;
+      });
     } else {
       rawClothes.forEach((it) => {
         clothes.push(it);
         itemMap[`c_${it.id_str}`] = it;
       });
+      rawMakeups.forEach((it) => {
+        makeups.push(it);
+        itemMap[`m_${it.id_str}`] = it;
+      });
     }
-    makeups.forEach((it) => {
-      itemMap[`m_${it.id_str}`] = it;
-    });
 
     if (!clothes.length && !makeups.length) {
       return { html: '', itemMap };
@@ -2535,11 +2656,27 @@
     syncCustomSaveButtons();
   }
 
+  function updateWarehouseMatchCounters(itemMap) {
+    let red = 0;
+    let yellow = 0;
+    let green = 0;
+    Object.values(itemMap || {}).forEach((it) => {
+      if (!it || it._is_empty_slot || !it.found) return;
+      if (it.match_status === 'red') red++;
+      else if (it.match_status === 'yellow') yellow++;
+      else if (it.match_status === 'green') green++;
+    });
+    if ($('wh-match-cnt-red')) $('wh-match-cnt-red').textContent = String(red);
+    if ($('wh-match-cnt-yellow')) $('wh-match-cnt-yellow').textContent = String(yellow);
+    if ($('wh-match-cnt-green')) $('wh-match-cnt-green').textContent = String(green);
+  }
+
   function refreshOutfitGridByScope(scope) {
     if (scope === 'wh') {
       if (state.warehouse.viewAnalysis) {
         const { html, itemMap } = buildOutfitSectionsHtml(state.warehouse.viewAnalysis, 'wh');
         state.warehouse.viewItemMap = itemMap;
+        updateWarehouseMatchCounters(itemMap);
         $('wh-view-body').innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
       }
     } else if (state.codeHelper.analysis) {
@@ -2746,9 +2883,11 @@
       ? '<div class="hover-note-line">原色</div>'
       : '';
 
-    const adoptedHtml = adopted
-      ? `<div class="hover-adopted-box">已采纳平替：${escapeHtml(adopted.sub_name || '')}（${escapeHtml(adopted.sub_variant_label || '原色')}）</div>`
-      : '';
+    const adoptedHtml = it._adopted
+      ? `<div class="hover-adopted-box">平替自原件：${escapeHtml(it._orig_name || it._adopted.target_name || '')}（${escapeHtml(it._adopted.sub_variant_label || '原色')}）${it._dye_advice_text ? `<br>染色建议：${escapeHtml(it._dye_advice_text)}` : ''}</div>`
+      : (adopted
+        ? `<div class="hover-adopted-box">已采纳平替：${escapeHtml(adopted.sub_name || '')}（${escapeHtml(adopted.sub_variant_label || '原色')}）</div>`
+        : '');
 
     const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
     const subCtaHtml = canSub
@@ -3181,10 +3320,7 @@
       state.warehouse.viewAnalysis = res;
       const { html, itemMap } = buildOutfitSectionsHtml(res, 'wh');
       state.warehouse.viewItemMap = itemMap;
-      const sum = res.summary || {};
-      $('wh-match-cnt-red').textContent = String(sum.red_count || 0);
-      $('wh-match-cnt-yellow').textContent = String(sum.yellow_count || 0);
-      $('wh-match-cnt-green').textContent = String(sum.green_count || 0);
+      updateWarehouseMatchCounters(itemMap);
       bodyEl.innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
       syncCustomSaveButtons();
     } catch (err) {
@@ -4324,8 +4460,10 @@
             origClothId: it._orig_cloth_id || tile.dataset.baseId,
             highlightedPalettes: Array.isArray(ed.highlighted_palettes) ? ed.highlighted_palettes : (it._highlighted_palettes || []),
             customParams: ed.custom_params || it._custom_params || null,
-            canSub: tile.dataset.canSub === '1',
-            subItem: it,
+            canSub: (tile.dataset.canSub === '1') || !!it._can_resub,
+            subItem: it._orig_for_sub || it,
+            adoptedInfo: it._adopted || null,
+            origName: it._orig_name || '',
             startEditing: false,
           });
           return;
@@ -4336,7 +4474,7 @@
           const itemMap = scope === 'wh' ? state.warehouse.viewItemMap : state.codeHelper.itemMap;
           const it = itemMap[tile.dataset.itemKey];
           if (it) {
-            openSubstituteModal(it, scope);
+            openSubstituteModal(it._orig_for_sub || it, scope);
             return;
           }
         }
