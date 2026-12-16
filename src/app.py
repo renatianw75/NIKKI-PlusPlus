@@ -113,6 +113,7 @@ from core.paths import (
     MY_WARDROBE_JSON,
     ROOT_DIR,
     SERVICE_CHANGELOG_TXT,
+    SERVICE_CHANGELOG_HISTORY_TXT,
     SERVICE_CONTACTS_DIR,
     SERVICE_DIR,
     SERVICE_NOTICE_TXT,
@@ -2210,6 +2211,7 @@ class Nikki5App:
         privacy_text = self._read_service_text(SERVICE_PRIVACY_TXT).strip()
         notice_text = self._read_service_text(SERVICE_NOTICE_TXT).strip()
         changelog_text = self._read_service_text(SERVICE_CHANGELOG_TXT).strip()
+        changelog_history_text = self._read_service_text(SERVICE_CHANGELOG_HISTORY_TXT).strip()
 
         contacts: list[dict[str, Any]] = []
         for idx in range(1, 6):
@@ -2231,6 +2233,7 @@ class Nikki5App:
             "privacy": privacy_text,
             "notice": notice_text,
             "changelog": changelog_text,
+            "changelog_history": changelog_history_text,
             "contacts": contacts,
         }
 
@@ -3470,40 +3473,48 @@ class Nikki5App:
 
     # ---------- 手动录入（衣柜 + 妆容总和） ----------
     def get_manual_catalog_meta(self) -> dict[str, Any]:
-        self.store.reload(force=False)
-        self.makeup_store.reload(force=False)
-        cloth_cats: list[str] = []
-        seen_c: set[str] = set()
-        for c in self.store.all_clothes:
-            cn = str(c.get("category_name") or "").strip()
-            if cn and cn not in seen_c:
-                seen_c.add(cn)
-                cloth_cats.append(cn)
-        cloth_cats.sort()
-        makeup_cats: list[str] = []
-        seen_m: set[str] = set()
-        for m in self.makeup_store.all_makeups:
-            mn = str(m.get("category_name") or "").strip()
-            if mn and mn not in seen_m:
-                seen_m.add(mn)
-                makeup_cats.append(mn)
-        makeup_cats.sort()
-        tags = [{"id": int(k), "name": str(v)} for k, v in sorted(self.store.tag_names.items())] if hasattr(self.store, "tag_names") else []
-        if not tags and TAGS_JSON.is_file():
-            try:
-                t_raw = json.loads(TAGS_JSON.read_text(encoding="utf-8"))
-                if isinstance(t_raw, dict):
-                    tags = [{"id": int(k), "name": str(v)} for k, v in sorted(t_raw.items(), key=lambda kv: int(kv[0]))]
-                elif isinstance(t_raw, list):
-                    tags = [{"id": int(t["id"]), "name": str(t.get("name_zh") or t.get("name") or "")} for t in t_raw if isinstance(t, dict) and t.get("id") is not None]
-            except Exception:
-                tags = []
-        return {
-            "ok": True,
-            "cloth_categories": cloth_cats,
-            "makeup_categories": makeup_cats,
-            "tags": tags,
-        }
+        try:
+            self.store.reload(force=False)
+            self.makeup_store.reload(force=False)
+            cloth_cats_set: set[str] = set()
+            for c in self.store.all_clothes:
+                cn = str(c.get("category_name") or "").strip()
+                if cn:
+                    cloth_cats_set.add(cn)
+            cloth_cats: list[str] = [c for c in CAT_FILTER_OPTIONS if c != "全部" and c in cloth_cats_set]
+            for cn in sorted(cloth_cats_set):
+                if cn not in cloth_cats:
+                    cloth_cats.append(cn)
+
+            mk_cats_set: set[str] = set()
+            for m in self.makeup_store.all_makeups:
+                mn = str(m.get("category_name") or "").strip()
+                if mn:
+                    mk_cats_set.add(mn)
+            makeup_cats: list[str] = [c for c in MAKEUP_CATS if c in mk_cats_set]
+            for mn in sorted(mk_cats_set):
+                if mn not in makeup_cats:
+                    makeup_cats.append(mn)
+
+            tag_map = load_tag_names() or TAG_NAMES or {}
+            tags = [
+                {"id": int(k), "name": str(v)}
+                for k, v in sorted(tag_map.items(), key=lambda kv: int(kv[0]))
+            ]
+            return {
+                "ok": True,
+                "cloth_categories": cloth_cats,
+                "makeup_categories": makeup_cats,
+                "tags": tags,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "cloth_categories": [],
+                "makeup_categories": [],
+                "tags": [],
+            }
 
     def search_manual_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -3512,10 +3523,37 @@ class Nikki5App:
             scope = str(params.get("scope") or "all").strip()
             kw = str(params.get("search") or "").strip().lower()
             owned_filter = str(params.get("owned_filter") or "all").strip()
+
+            cat_filter = str(params.get("cat_filter") or "").strip()
             cats = [str(x).strip() for x in (params.get("categories") or []) if str(x).strip()]
+            if cat_filter == "__ALL_CLOTHES__":
+                scope = "clothes"
+                cats = []
+            elif cat_filter == "__ALL_MAKEUPS__":
+                scope = "makeups"
+                cats = []
+            elif cat_filter and cat_filter != "全部":
+                cats = [cat_filter]
+
             cloth_cat_set = {c for c in cats if not c.startswith("妆容/")}
             makeup_cat_set = {c.split("妆容/", 1)[1] for c in cats if c.startswith("妆容/")}
-            tag_ids = {int(t) for t in (params.get("tag_ids") or []) if str(t).isdigit()}
+
+            rarity_set: set[int] = set()
+            for rv in (params.get("rarities") or []):
+                s = str(rv or "").strip()
+                if s and s[0].isdigit():
+                    rarity_set.add(int(s[0]))
+
+            tag_ids: set[int] = {int(t) for t in (params.get("tag_ids") or []) if str(t).isdigit()}
+            tag_names_req = [str(x).strip() for x in (params.get("tags") or []) if str(x).strip()]
+            if tag_names_req:
+                tmap = load_tag_names() or TAG_NAMES or {}
+                rev_map = {str(v).strip(): int(k) for k, v in tmap.items()}
+                for tn in tag_names_req:
+                    if tn in rev_map:
+                        tag_ids.add(rev_map[tn])
+            tag_mode = str(params.get("tag_mode") or "any").strip().lower()
+
             page = max(1, int(params.get("page", 1) or 1))
             page_size = max(12, min(120, int(params.get("page_size", 48) or 48)))
 
@@ -3532,10 +3570,17 @@ class Nikki5App:
                         continue
                     if owned_filter == "unowned" and is_owned:
                         continue
+                    rar = int(item.get("version") or item.get("rarity") or 0)
+                    if rarity_set and rar not in rarity_set:
+                        continue
                     if tag_ids:
                         item_tags = {int(t) for t in (item.get("tag_ids") or []) if str(t).isdigit()}
-                        if not tag_ids.issubset(item_tags):
-                            continue
+                        if tag_mode == "all":
+                            if not tag_ids.issubset(item_tags):
+                                continue
+                        else:
+                            if not (tag_ids & item_tags):
+                                continue
                     nm = str(item.get("name") or "")
                     suit_obj = item.get("suit")
                     suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
@@ -3549,7 +3594,7 @@ class Nikki5App:
                         "name": nm,
                         "category_name": cname,
                         "suit_name": suit_nm,
-                        "rarity": int(item.get("version") or item.get("rarity") or 0),
+                        "rarity": rar,
                         "owned": is_owned,
                         "glowed_up": glowed,
                         "evolution_stage": evo,
@@ -3568,6 +3613,9 @@ class Nikki5App:
                         continue
                     if owned_filter == "unowned" and is_owned:
                         continue
+                    mrar = int(m.get("rarity") or 0)
+                    if rarity_set and mrar not in rarity_set:
+                        continue
                     nm = str(m.get("name") or "")
                     snm = str(m.get("set_name") or "")
                     if kw and kw not in f"{nm} {snm} {mcat} {mid}".lower():
@@ -3578,7 +3626,7 @@ class Nikki5App:
                         "name": nm,
                         "category_name": f"妆容/{mcat}",
                         "suit_name": snm,
-                        "rarity": int(m.get("rarity") or 0),
+                        "rarity": mrar,
                         "owned": is_owned,
                         "glowed_up": False,
                         "evolution_stage": 0,

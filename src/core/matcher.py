@@ -634,6 +634,7 @@ def _score_candidates_64_shifted(
     cand_iids: list[str],
     has_info: bool,
     top_n: int = 10,
+    preserve_front: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
     """64×64 两阶段粗到细大偏移对齐（覆盖 dx∈[-3,3], dy∈[-5,5]）。"""
     scores, fg_sims = _score_candidates_64(c64, bg_col, cand_iids, has_info=has_info)
@@ -643,7 +644,23 @@ def _score_candidates_64_shifted(
         return scores, fg_sims, best_shifts
 
     k = min(top_n, n)
-    top_idx = np.argsort(scores)[::-1][:k]
+    raw_order = np.argsort(scores)[::-1]
+    if preserve_front > 0:
+        chosen: list[int] = []
+        seen_idx: set[int] = set()
+        for ci in range(min(preserve_front, n, k)):
+            chosen.append(ci)
+            seen_idx.add(ci)
+        for ci_np in raw_order:
+            if len(chosen) >= k:
+                break
+            ci = int(ci_np)
+            if ci not in seen_idx:
+                chosen.append(ci)
+                seen_idx.add(ci)
+        top_idx = np.array(chosen, dtype=np.int32)
+    else:
+        top_idx = raw_order[:k]
     top_iids = [cand_iids[int(i)] for i in top_idx]
 
     # 阶段 1：粗偏移扫描
@@ -732,20 +749,19 @@ def match_single_card_presliced(
         best_score = float(refined[best_i])
 
     if best_score < 0.70 and len(top_local) > 0:
-        tk = min(12, len(top_local))
-        t_idx = np.argpartition(refined, -tk)[-tk:]
-        t_local = top_local[t_idx]
-        t_rgb = sub_rgb[t_local]
-        t_alpha = sub_alpha[t_local]
+        # 对低分疑难卡，对全部 top_local（最多 64 个粗排候选）做 32×32 移位精排，
+        # 避免黑底高对比小饰品（如耳饰）因轻微切图偏移在无偏移阶段被挤出 Top-12。
+        t_rgb = sub_rgb[top_local]
+        t_alpha = sub_alpha[top_local]
         for dx, dy in _SHIFT_32_EXT:
             sc_s = rerank_multicue(_shift_card(c32, dx, dy), t_rgb, t_alpha, has_info=has_info)
-            better = sc_s > refined[t_idx]
+            better = sc_s > refined
             if np.any(better):
-                refined[t_idx] = np.maximum(refined[t_idx], sc_s)
+                refined = np.maximum(refined, sc_s)
             mi = int(np.argmax(sc_s))
             if float(sc_s[mi]) > best_score:
                 best_score = float(sc_s[mi])
-                best_local = int(t_local[mi])
+                best_local = int(top_local[mi])
 
     best_global = int(sub_global_ids[best_local]) if sub_global_ids is not None else best_local
     best_base_id = icon_index[ids[best_global]]["base_id"]
@@ -1120,6 +1136,8 @@ def _review_and_repair_folder_result(
     existing_base_ids: frozenset[str] | set[str] = frozenset(),
     existing_owned_icon_ids: frozenset[str] | set[str] = frozenset(),
     variant_threshold: float = 0.70,
+    all_rgb: np.ndarray | None = None,
+    all_alpha: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """
     第三环节「审查修复」：
@@ -1234,14 +1252,34 @@ def _review_and_repair_folder_result(
                 new_unmatched.append(urec)
                 continue
 
+            # 若提供 32×32 图库缓存，先对候选池做移位 32×32 预排，防止偏移卡片因无偏移低分被刷出 Top-32
+            preserve_front = 0
+            if all_rgb is not None and all_alpha is not None and len(cand_iids) > 1:
+                id_to_gi = {iid_v: gi_v for gi_v, iid_v in enumerate(ids)}
+                c_gis = [id_to_gi[ci] for ci in cand_iids if ci in id_to_gi]
+                if len(c_gis) == len(cand_iids):
+                    c_arr = np.array(c_gis, dtype=np.int32)
+                    c_rgb = all_rgb[c_arr]
+                    c_alpha = all_alpha[c_arr]
+                    pre_sc = rerank_multicue(c32, c_rgb, c_alpha, has_info=has_info)
+                    for dx, dy in _SHIFT_32_EXT:
+                        pre_sc = np.maximum(
+                            pre_sc,
+                            rerank_multicue(_shift_card(c32, dx, dy), c_rgb, c_alpha, has_info=has_info),
+                        )
+                    pre_ord = np.argsort(pre_sc)[::-1]
+                    cand_iids = [cand_iids[int(oi)] for oi in pre_ord]
+                    preserve_front = min(16, len(cand_iids))
+
             c64 = np.asarray(
                 crop.convert("RGB").resize((_SZ64, _SZ64), Image.Resampling.BILINEAR),
                 dtype=np.float32,
             )
             bg_col = _estimate_col_bg_64(c64)
-            # 先无偏移全量 64×64 筛出前 32，再对前 32 做两阶段粗到细大偏移对齐（兼顾召回率与速度）
+            # 先无偏移全量 64×64 筛出前 32，并强制保留移位 32×32 预排前 16，再做两阶段粗到细大偏移对齐
             hi_sc, hi_fg, best_shifts = _score_candidates_64_shifted(
-                c64, bg_col, cand_iids, has_info=has_info, top_n=min(32, len(cand_iids))
+                c64, bg_col, cand_iids, has_info=has_info,
+                top_n=min(32, len(cand_iids)), preserve_front=preserve_front,
             )
             best_i = int(np.argmax(hi_sc))
             r_iid = cand_iids[best_i]
@@ -1546,6 +1584,8 @@ def run_match(
             f_edge,
             cat_masks_np,
             variant_threshold=variant_threshold,
+            all_rgb=all_rgb,
+            all_alpha=all_alpha,
         )
         return fres
 
@@ -1877,6 +1917,8 @@ class StreamingMatcher:
             existing_base_ids=self._existing_base_ids,
             existing_owned_icon_ids=self._existing_owned_icon_ids,
             variant_threshold=self.variant_threshold,
+            all_rgb=self._all_rgb,
+            all_alpha=self._all_alpha,
         )
         with self._lock:
             self.reviewed_count += 1
@@ -2722,6 +2764,8 @@ def rematch_unmatched(
             existing_base_ids=set(account_items.keys()),
             existing_owned_icon_ids=set(matched_icon_ids),
             variant_threshold=variant_threshold,
+            all_rgb=all_rgb,
+            all_alpha=all_alpha,
         )
         kept_indices = {int(x["_orig_idx"]) for x in out_rev.get("unmatched", [])}
         updated_by_idx = {int(x["_orig_idx"]): x for x in out_rev.get("unmatched", [])}

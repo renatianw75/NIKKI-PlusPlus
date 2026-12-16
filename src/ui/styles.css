@@ -5143,13 +5143,50 @@ html, body {
   cursor: pointer;
 }
 
+#manual-entry-overlay { z-index: 1100; }
+#changelog-history-overlay { z-index: 1150; }
+#filter-overlay { z-index: 1200; }
+#manual-item-overlay { z-index: 1250; }
+#account-confirm-overlay { z-index: 1300; }
+
 .manual-entry-sheet {
-  width: min(1040px, 94vw);
+  position: relative;
+  width: min(1060px, 94vw);
   max-height: 88vh;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 18px 20px;
+  background: var(--modal-bg);
+  border: 1px solid var(--gold-border);
+  border-radius: 13px;
+  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+}
+.manual-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 11px;
+  background: var(--sub-surface);
+}
+.changelog-history-sheet {
+  max-width: 640px;
+  width: min(640px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.changelog-history-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  max-height: 60vh;
+  font-size: 13px;
+  line-height: 1.72;
+  color: var(--ink);
+  white-space: pre-wrap;
 }
 .manual-entry-head {
   display: flex;

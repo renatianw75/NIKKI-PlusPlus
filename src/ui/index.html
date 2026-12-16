@@ -951,7 +951,18 @@
             <div id="service-contacts-grid" class="service-contacts-grid"></div>
           </div>
 
-          <!-- 5. 获取更新开关 -->
+          <!-- 5. 更新详情（历次更新记录，v1.0.0 之后） -->
+          <div class="atelier-card">
+            <div class="service-tutorial-row">
+              <div class="service-tutorial-info">
+                <h2 class="card-title"><span class="title-star">✦</span>更新详情</h2>
+                <p class="setting-item-desc">查看自 v1.0.0 基准版本以来的历次版本更新记录。</p>
+              </div>
+              <button id="btn-open-changelog-history" class="btn btn-secondary btn-sm" type="button">查看</button>
+            </div>
+          </div>
+
+          <!-- 6. 获取更新开关 -->
           <div class="atelier-card">
             <div class="card-head service-update-head">
               <div>
@@ -1261,7 +1272,7 @@
 
   <!-- ==================== 手动录入（衣柜 + 妆容总和）大弹窗 ==================== -->
   <div id="manual-entry-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="手动录入">
-    <div class="modal-sheet manual-entry-sheet">
+    <div class="manual-entry-sheet">
       <div class="manual-entry-head">
         <div>
           <h2 class="modal-title-inline"><span class="title-star">✦</span>手动录入 · 衣柜与妆容总和</h2>
@@ -1274,35 +1285,39 @@
         </button>
       </div>
 
-      <div class="manual-entry-toolbar">
-        <div class="search-box manual-search-box">
-          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
-            <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-          </svg>
-          <input id="manual-search-input" type="text" placeholder="搜索部件名、套装名或 ID…">
+      <div class="manual-filter-bar">
+        <div class="filter-row-top">
+          <div class="segmented manual-owned-seg" role="tablist">
+            <button class="seg-btn active" data-owned="all" type="button">全部</button>
+            <button class="seg-btn" data-owned="owned" type="button">已拥有</button>
+            <button class="seg-btn" data-owned="unowned" type="button">未拥有</button>
+          </div>
+          <div class="filter-top-right">
+            <div class="search-box manual-search-box">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+              <input id="manual-search-input" type="text" placeholder="搜索部件名、套装名或 ID…">
+            </div>
+          </div>
         </div>
-        <div class="segmented manual-owned-seg" role="tablist">
-          <button class="seg-btn active" data-owned="all" type="button">全部</button>
-          <button class="seg-btn" data-owned="owned" type="button">已拥有</button>
-          <button class="seg-btn" data-owned="unowned" type="button">未拥有</button>
-        </div>
-        <button id="btn-manual-clear-filters" class="btn-link" type="button">清空筛选</button>
-        <span id="manual-result-count" class="mono filter-summary">共 0 件</span>
-      </div>
 
-      <div class="manual-filter-panel">
-        <div class="manual-filter-row">
-          <span class="manual-filter-lbl">服装分区（多选）</span>
-          <div id="manual-cloth-cat-chips" class="manual-chips-wrap"></div>
-        </div>
-        <div class="manual-filter-row">
-          <span class="manual-filter-lbl">妆容分区（多选）</span>
-          <div id="manual-makeup-cat-chips" class="manual-chips-wrap"></div>
-        </div>
-        <div class="manual-filter-row">
-          <span class="manual-filter-lbl">服装标签（多选）</span>
-          <div id="manual-tag-chips" class="manual-chips-wrap manual-chips-scroll"></div>
+        <div class="filter-row-bottom">
+          <label class="select-wrap">
+            <span>部位</span>
+            <select id="manual-cat-sel"></select>
+          </label>
+          <button id="btn-open-manual-filter" class="filter-trigger-btn" type="button">
+            <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3 4.5H17L11.8 10.6V15.4L8.2 17V10.6L3 4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+            <span>星级与标签筛选</span>
+            <span id="manual-filter-badge" class="filter-count-badge mono hidden">0</span>
+          </button>
+          <div id="manual-active-chips" class="active-filter-chips"></div>
+          <button id="btn-manual-clear-filters" class="btn-link" type="button">重置筛选</button>
+          <span id="manual-result-count" class="mono filter-summary">共 0 件</span>
         </div>
       </div>
 
@@ -1317,6 +1332,27 @@
         <button id="btn-manual-prev" class="btn btn-secondary btn-sm" type="button">上一页</button>
         <span id="manual-page-info" class="mono pager-info">第 1 / 1 页</span>
         <button id="btn-manual-next" class="btn btn-secondary btn-sm" type="button">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 历次更新详情弹窗 ==================== -->
+  <div id="changelog-history-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="更新详情">
+    <div class="confirm-sheet changelog-history-sheet">
+      <div class="filter-modal-head">
+        <div class="filter-modal-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 class="confirm-title">更新详情（自 v1.0.0 以来）</h3>
+        </div>
+        <button id="btn-close-changelog-history" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="changelog-history-body" class="changelog-history-body"></div>
+      <div class="confirm-actions">
+        <button id="btn-changelog-history-ok" class="btn btn-primary btn-sm" type="button">知道了</button>
       </div>
     </div>
   </div>

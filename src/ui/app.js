@@ -653,12 +653,13 @@
 
   function renderActiveFilterBar(scope) {
     const isMk = scope === 'makeup';
-    const sec1 = isMk ? state.mkRarities : state.rarities;
-    const sec2 = isMk ? state.mkStyles : state.tags;
-    const sec3 = isMk ? (state.mkSourceGroups || []) : (state.sourceGroups || []);
-    const btn = $(isMk ? 'btn-open-makeup-filter' : 'btn-open-wardrobe-filter');
-    const badge = $(isMk ? 'makeup-filter-badge' : 'wardrobe-filter-badge');
-    const chipsBox = $(isMk ? 'makeup-active-chips' : 'wardrobe-active-chips');
+    const isMan = scope === 'manual';
+    const sec1 = isMk ? state.mkRarities : (isMan ? _manualState.rarities : state.rarities);
+    const sec2 = isMk ? state.mkStyles : (isMan ? _manualState.tags : state.tags);
+    const sec3 = isMk ? (state.mkSourceGroups || []) : (isMan ? [] : (state.sourceGroups || []));
+    const btn = $(isMk ? 'btn-open-makeup-filter' : (isMan ? 'btn-open-manual-filter' : 'btn-open-wardrobe-filter'));
+    const badge = $(isMk ? 'makeup-filter-badge' : (isMan ? 'manual-filter-badge' : 'wardrobe-filter-badge'));
+    const chipsBox = $(isMk ? 'makeup-active-chips' : (isMan ? 'manual-active-chips' : 'wardrobe-active-chips'));
     const total = sec1.length + sec2.length + sec3.length;
 
     if (btn) btn.classList.toggle('has-active', total > 0);
@@ -691,10 +692,11 @@
     const fm = state.filterModal;
     const isMk = fm.scope === 'makeup';
     const isWhItem = fm.scope === 'wh-item';
+    const isMan = fm.scope === 'manual';
     const opts1 = isMk ? state.filterOptions.mkRarities : state.filterOptions.rarities;
     const opts2 = isMk ? state.filterOptions.mkStyles : state.filterOptions.tags;
     const opts3 = isMk ? (state.filterOptions.mkSourceGroups || []) : (state.filterOptions.sourceGroups || []);
-    const showSec3 = !isWhItem && ((isMk && state.mkSource === 'unowned') || (!isMk && state.source === 'unowned'));
+    const showSec3 = !isWhItem && !isMan && ((isMk && state.mkSource === 'unowned') || (!isMk && state.source === 'unowned'));
 
     $('filter-modal-title').textContent = isMk ? '星级与风格筛选' : '星级与标签筛选';
     $('filter-sec2-title').textContent = isMk ? '风格' : '标签';
@@ -751,6 +753,11 @@
       state.filterModal.draftSec2 = (state.warehouse.itemTags || []).slice();
       state.filterModal.draftSec3 = [];
       state.filterModal.draftTagMode = state.warehouse.itemTagMode || 'any';
+    } else if (scope === 'manual') {
+      state.filterModal.draftSec1 = (_manualState.rarities || []).slice();
+      state.filterModal.draftSec2 = (_manualState.tags || []).slice();
+      state.filterModal.draftSec3 = [];
+      state.filterModal.draftTagMode = _manualState.tagMode || 'any';
     } else {
       state.filterModal.draftSec1 = state.rarities.slice();
       state.filterModal.draftSec2 = state.tags.slice();
@@ -1105,10 +1112,15 @@
     if (!a || typeof a.get_manual_catalog_meta !== 'function') {
       return { cloth_categories: [], makeup_categories: [], tags: [] };
     }
-    const res = await a.get_manual_catalog_meta();
-    if (res && res.ok) {
-      _manualMetaCache = res;
-      return res;
+    try {
+      const res = await a.get_manual_catalog_meta();
+      if (res && res.ok) {
+        _manualMetaCache = res;
+        return res;
+      }
+      if (res && res.error) console.error('get_manual_catalog_meta error:', res.error);
+    } catch (e) {
+      console.error('get_manual_catalog_meta failed:', e);
     }
     return { cloth_categories: [], makeup_categories: [], tags: [] };
   }
@@ -3931,8 +3943,10 @@
     $('btn-open-wardrobe-filter').addEventListener('click', () => openFilterModal('wardrobe'));
 
     // 点击已选筛选快捷标签直接单项移除
-    ['wardrobe-active-chips', 'makeup-active-chips'].forEach((boxId) => {
-      $(boxId).addEventListener('click', (e) => {
+    ['wardrobe-active-chips', 'makeup-active-chips', 'manual-active-chips'].forEach((boxId) => {
+      const boxEl = $(boxId);
+      if (!boxEl) return;
+      boxEl.addEventListener('click', (e) => {
         const chip = e.target.closest('.active-chip');
         if (!chip) return;
         const sc = chip.dataset.rmScope;
@@ -3945,6 +3959,12 @@
           state.mkPage = 0;
           renderActiveFilterBar('makeup');
           loadMakeupGallery(false);
+        } else if (sc === 'manual') {
+          if (sec === '1') _manualState.rarities = _manualState.rarities.filter((x) => x !== val);
+          else _manualState.tags = _manualState.tags.filter((x) => x !== val);
+          _manualState.page = 1;
+          renderActiveFilterBar('manual');
+          loadManualCatalog();
         } else {
           if (sec === '1') state.rarities = state.rarities.filter((x) => x !== val);
           else if (sec === '3') state.sourceGroups = (state.sourceGroups || []).filter((x) => x !== val);
@@ -4022,6 +4042,14 @@
         state.warehouse.page = 0;
         closeFilterModal();
         loadWarehouse();
+      } else if (fm.scope === 'manual') {
+        _manualState.rarities = fm.draftSec1.slice();
+        _manualState.tags = fm.draftSec2.slice();
+        _manualState.tagMode = fm.draftTagMode || 'any';
+        _manualState.page = 1;
+        renderActiveFilterBar('manual');
+        closeFilterModal();
+        loadManualCatalog();
       } else {
         state.rarities = fm.draftSec1.slice();
         state.tags = fm.draftSec2.slice();
@@ -5041,6 +5069,32 @@
     }
 
     // ==================== 服务页面交互 ====================
+    const openChangelogHistory = () => {
+      const ov = $('changelog-history-overlay');
+      const bodyEl = $('changelog-history-body');
+      if (!ov || !bodyEl) return;
+      const txt = (state.service && state.service.changelogHistory) || '';
+      bodyEl.textContent = txt || '暂无历次更新记录。';
+      ov.classList.remove('hidden');
+    };
+    const closeChangelogHistory = () => {
+      const ov = $('changelog-history-overlay');
+      if (ov) ov.classList.add('hidden');
+    };
+    if ($('btn-open-changelog-history')) {
+      $('btn-open-changelog-history').addEventListener('click', openChangelogHistory);
+    }
+    if ($('btn-close-changelog-history')) {
+      $('btn-close-changelog-history').addEventListener('click', closeChangelogHistory);
+    }
+    if ($('btn-changelog-history-ok')) {
+      $('btn-changelog-history-ok').addEventListener('click', closeChangelogHistory);
+    }
+    if ($('changelog-history-overlay')) {
+      $('changelog-history-overlay').addEventListener('click', (e) => {
+        if (e.target === $('changelog-history-overlay')) closeChangelogHistory();
+      });
+    }
     if ($('btn-open-tutorial')) {
       $('btn-open-tutorial').addEventListener('click', () => openTutorialViewer());
     }
@@ -5323,7 +5377,8 @@
           state.service.privacy = String(res.privacy || '');
           state.service.notice = String(res.notice || '');
           state.service.changelog = String(res.changelog || '');
-          state.service.appVersion = String(res.app_version || '1.1.1');
+          state.service.changelogHistory = String(res.changelog_history || '');
+          state.service.appVersion = String(res.app_version || '1.1.2');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -5333,10 +5388,11 @@
     }
     if (!loaded) {
       // 兜底：直接经由本地静态服务读取 service/*.txt，兼容旧版 exe 或接口不可用场景
-      const [priv, notc, chg, ...cTexts] = await Promise.all([
+      const [priv, notc, chg, chgHist, ...cTexts] = await Promise.all([
         fetchLocalServiceText('/service/privacy.txt'),
         fetchLocalServiceText('/service/notice.txt'),
         fetchLocalServiceText('/service/changelog.txt'),
+        fetchLocalServiceText('/service/changelog_history.txt'),
         fetchLocalServiceText('/service/contacts/contact_1.txt'),
         fetchLocalServiceText('/service/contacts/contact_2.txt'),
         fetchLocalServiceText('/service/contacts/contact_3.txt'),
@@ -5346,7 +5402,8 @@
       state.service.privacy = String(priv || '').trim();
       state.service.notice = String(notc || '').trim();
       state.service.changelog = String(chg || '').trim();
-      state.service.appVersion = state.service.appVersion || '1.1.1';
+      state.service.changelogHistory = String(chgHist || '').trim();
+      state.service.appVersion = state.service.appVersion || '1.1.2';
       state.service.contacts = cTexts.map((raw, i) => {
         const lines = String(raw || '').split(/\r?\n/);
         const title = (lines[0] || '').trim() || `联系方式 ${i + 1}`;
@@ -5756,7 +5813,7 @@
       applyAppearance(appearance);
       applyAppSettings(appSettings);
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.1';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.2';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');
@@ -5777,8 +5834,10 @@
 
   // ==================== 手动录入（衣柜 + 妆容总和）弹窗 ====================
   const _manualState = {
-    cats: new Set(),
-    tags: new Set(),
+    cat: '',
+    rarities: [],
+    tags: [],
+    tagMode: 'any',
     ownedFilter: 'all',
     search: '',
     page: 1,
@@ -5786,96 +5845,119 @@
     bound: false,
   };
 
-  async function openManualEntryModal() {
+  function bindManualEntryEvents() {
+    if (_manualState.bound) return;
+    _manualState.bound = true;
     const overlay = $('manual-entry-overlay');
     if (!overlay) return;
-    overlay.classList.remove('hidden');
-    const meta = await getManualMeta();
-    const clothWrap = $('manual-cloth-cat-chips');
-    const mkWrap = $('manual-makeup-cat-chips');
-    const tagWrap = $('manual-tag-chips');
 
-    if (!clothWrap.children.length) {
-      clothWrap.innerHTML = (meta.cloth_categories || []).map((c) =>
-        `<button type="button" class="manual-chip" data-mcat="${escapeHtml(c)}">${escapeHtml(c)}</button>`
-      ).join('');
-      clothWrap.querySelectorAll('.manual-chip').forEach((ch) => {
-        ch.addEventListener('click', () => {
-          const val = ch.dataset.mcat;
-          if (_manualState.cats.has(val)) { _manualState.cats.delete(val); ch.classList.remove('active'); }
-          else { _manualState.cats.add(val); ch.classList.add('active'); }
-          _manualState.page = 1;
-          loadManualCatalog();
-        });
-      });
-    }
-    if (!mkWrap.children.length) {
-      mkWrap.innerHTML = (meta.makeup_categories || []).map((c) =>
-        `<button type="button" class="manual-chip" data-mcat="妆容/${escapeHtml(c)}">${escapeHtml(c)}</button>`
-      ).join('');
-      mkWrap.querySelectorAll('.manual-chip').forEach((ch) => {
-        ch.addEventListener('click', () => {
-          const val = ch.dataset.mcat;
-          if (_manualState.cats.has(val)) { _manualState.cats.delete(val); ch.classList.remove('active'); }
-          else { _manualState.cats.add(val); ch.classList.add('active'); }
-          _manualState.page = 1;
-          loadManualCatalog();
-        });
-      });
-    }
-    if (!tagWrap.children.length) {
-      tagWrap.innerHTML = (meta.tags || []).map((t) =>
-        `<button type="button" class="manual-chip" data-mtid="${t.id}">${escapeHtml(t.name)}</button>`
-      ).join('');
-      tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
-        ch.addEventListener('click', () => {
-          const tid = Number(ch.dataset.mtid);
-          if (_manualState.tags.has(tid)) { _manualState.tags.delete(tid); ch.classList.remove('active'); }
-          else { _manualState.tags.add(tid); ch.classList.add('active'); }
-          _manualState.page = 1;
-          loadManualCatalog();
-        });
-      });
-    }
+    const closeMain = () => overlay.classList.add('hidden');
+    const closeItem = () => {
+      const io = $('manual-item-overlay');
+      if (io) io.classList.add('hidden');
+    };
 
-    if (!_manualState.bound) {
-      _manualState.bound = true;
-      $('btn-manual-entry-close').addEventListener('click', () => overlay.classList.add('hidden'));
-      overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.add('hidden'); });
-      let sTimer = null;
+    if ($('btn-manual-entry-close')) $('btn-manual-entry-close').addEventListener('click', closeMain);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeMain(); });
+    if ($('btn-manual-item-close')) $('btn-manual-item-close').addEventListener('click', closeItem);
+    if ($('btn-manual-item-cancel')) $('btn-manual-item-cancel').addEventListener('click', closeItem);
+    const itemOv = $('manual-item-overlay');
+    if (itemOv) itemOv.addEventListener('click', (e) => { if (e.target === itemOv) closeItem(); });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if ($('account-confirm-overlay') && !$('account-confirm-overlay').classList.contains('hidden')) return;
+      if ($('manual-item-overlay') && !$('manual-item-overlay').classList.contains('hidden')) {
+        closeItem();
+        return;
+      }
+      if ($('filter-overlay') && !$('filter-overlay').classList.contains('hidden')) return;
+      if (!overlay.classList.contains('hidden')) closeMain();
+    });
+
+    let sTimer = null;
+    if ($('manual-search-input')) {
       $('manual-search-input').addEventListener('input', (e) => {
         _manualState.search = e.target.value.trim();
         _manualState.page = 1;
         clearTimeout(sTimer);
-        sTimer = setTimeout(loadManualCatalog, 220);
+        sTimer = setTimeout(loadManualCatalog, 200);
       });
-      overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
-          _manualState.ownedFilter = btn.dataset.owned || 'all';
-          _manualState.page = 1;
-          loadManualCatalog();
-        });
+    }
+    if ($('manual-cat-sel')) {
+      $('manual-cat-sel').addEventListener('change', (e) => {
+        _manualState.cat = e.target.value || '';
+        _manualState.page = 1;
+        loadManualCatalog();
       });
+    }
+    if ($('btn-open-manual-filter')) {
+      $('btn-open-manual-filter').addEventListener('click', () => openFilterModal('manual'));
+    }
+    overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        _manualState.ownedFilter = btn.dataset.owned || 'all';
+        _manualState.page = 1;
+        loadManualCatalog();
+      });
+    });
+    if ($('btn-manual-clear-filters')) {
       $('btn-manual-clear-filters').addEventListener('click', () => {
-        _manualState.cats.clear();
-        _manualState.tags.clear();
+        _manualState.cat = '';
+        _manualState.rarities = [];
+        _manualState.tags = [];
+        _manualState.tagMode = 'any';
         _manualState.search = '';
         _manualState.ownedFilter = 'all';
         _manualState.page = 1;
-        $('manual-search-input').value = '';
-        overlay.querySelectorAll('.manual-chip.active').forEach((c) => c.classList.remove('active'));
+        if ($('manual-search-input')) $('manual-search-input').value = '';
+        if ($('manual-cat-sel')) $('manual-cat-sel').value = '';
         overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.owned === 'all'));
+        renderActiveFilterBar('manual');
         loadManualCatalog();
       });
+    }
+    if ($('btn-manual-prev')) {
       $('btn-manual-prev').addEventListener('click', () => {
         if (_manualState.page > 1) { _manualState.page -= 1; loadManualCatalog(); }
       });
+    }
+    if ($('btn-manual-next')) {
       $('btn-manual-next').addEventListener('click', () => {
         if (_manualState.page < _manualState.totalPages) { _manualState.page += 1; loadManualCatalog(); }
       });
-      $('btn-manual-item-close').addEventListener('click', () => $('manual-item-overlay').classList.add('hidden'));
-      $('btn-manual-item-cancel').addEventListener('click', () => $('manual-item-overlay').classList.add('hidden'));
+    }
+  }
+
+  async function openManualEntryModal() {
+    const overlay = $('manual-entry-overlay');
+    if (!overlay) return;
+    // 必须最先同步绑定全部事件监听，绝不阻塞在异步接口之后
+    bindManualEntryEvents();
+    overlay.classList.remove('hidden');
+    renderActiveFilterBar('manual');
+
+    try {
+      const meta = await getManualMeta();
+      const sel = $('manual-cat-sel');
+      if (sel && !sel.options.length) {
+        const clothOpts = (meta.cloth_categories || []).map((c) =>
+          `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`
+        ).join('');
+        const mkOpts = (meta.makeup_categories || []).map((c) =>
+          `<option value="妆容/${escapeHtml(c)}">${escapeHtml(c)}</option>`
+        ).join('');
+        sel.innerHTML =
+          `<option value="">全部部位（衣柜 + 妆容）</option>` +
+          `<option value="__ALL_CLOTHES__">全部服装</option>` +
+          `<option value="__ALL_MAKEUPS__">全部妆容</option>` +
+          (clothOpts ? `<optgroup label="服装分区">${clothOpts}</optgroup>` : '') +
+          (mkOpts ? `<optgroup label="妆容分区">${mkOpts}</optgroup>` : '');
+        sel.value = _manualState.cat || '';
+      }
+    } catch (e) {
+      console.error('openManualEntryModal meta error:', e);
     }
 
     await loadManualCatalog();
@@ -5884,22 +5966,32 @@
   async function loadManualCatalog() {
     const a = api();
     if (!a) return;
-    const res = await a.search_manual_catalog({
-      scope: 'all',
-      categories: Array.from(_manualState.cats),
-      tag_ids: Array.from(_manualState.tags),
-      owned_filter: _manualState.ownedFilter,
-      search: _manualState.search,
-      page: _manualState.page,
-      page_size: 48,
-    });
     const grid = $('manual-catalog-grid');
     const empty = $('manual-catalog-empty');
-    if (!res || !res.ok || !res.items.length) {
-      grid.innerHTML = '';
-      empty.classList.remove('hidden');
-      $('manual-result-count').textContent = '共 0 件';
-      $('manual-page-info').textContent = '第 1 / 1 页';
+    let res = null;
+    try {
+      res = await a.search_manual_catalog({
+        scope: 'all',
+        cat_filter: _manualState.cat,
+        rarities: _manualState.rarities,
+        tags: _manualState.tags,
+        tag_mode: _manualState.tagMode,
+        owned_filter: _manualState.ownedFilter,
+        search: _manualState.search,
+        page: _manualState.page,
+        page_size: 48,
+      });
+    } catch (e) {
+      console.error('search_manual_catalog failed:', e);
+      showToast('加载目录失败：' + (e && e.message ? e.message : e));
+    }
+    if (!res || !res.ok || !res.items || !res.items.length) {
+      if (grid) grid.innerHTML = '';
+      if (empty) empty.classList.remove('hidden');
+      if ($('manual-result-count')) $('manual-result-count').textContent = '共 0 件';
+      if ($('manual-page-info')) $('manual-page-info').textContent = '第 1 / 1 页';
+      if ($('btn-manual-prev')) $('btn-manual-prev').disabled = true;
+      if ($('btn-manual-next')) $('btn-manual-next').disabled = true;
       _manualState.totalPages = 1;
       return;
     }
