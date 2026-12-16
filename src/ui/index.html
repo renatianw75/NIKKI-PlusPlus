@@ -166,6 +166,15 @@
           </div>
         </div>
 
+        <!-- 手动录入快捷入口（位于两个录入框上方） -->
+        <div class="atelier-card manual-entry-banner">
+          <div class="manual-entry-banner-text">
+            <h2 class="card-title"><span class="title-star">✦</span>手动录入（衣柜 + 妆容总和）</h2>
+            <p class="manual-entry-banner-desc">可多选分区、筛选标签或搜索名称，查看并手动添加/修改任意部件的原色、焕新与进化形态。</p>
+          </div>
+          <button id="btn-open-manual-entry" class="btn btn-primary" type="button">手动录入</button>
+        </div>
+
         <!-- 卡片 2：服装数据与匹配操作 + 独立进度条 -->
         <div class="atelier-card">
           <div class="card-head">
@@ -1223,6 +1232,113 @@
       <div class="confirm-actions">
         <button id="btn-wh-box-note-cancel" class="btn btn-secondary" type="button">取消</button>
         <button id="btn-wh-box-note-save" class="btn btn-primary" type="button">保存备注</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 账户级首次确认弹窗 ==================== -->
+  <div id="account-confirm-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="操作确认">
+    <div class="confirm-sheet account-confirm-sheet">
+      <div class="confirm-head">
+        <div class="wh-box-note-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 id="account-confirm-title" class="confirm-title">操作确认</h3>
+        </div>
+      </div>
+      <div class="account-confirm-body">
+        <p id="account-confirm-msg" class="account-confirm-msg">请查明后再确认本操作。</p>
+        <label class="account-confirm-chk">
+          <input id="account-confirm-dont-show" type="checkbox">
+          <span>我已知晓，不再提示（仅针对当前账号生效）</span>
+        </label>
+      </div>
+      <div class="confirm-actions">
+        <button id="btn-account-confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-account-confirm-ok" class="btn btn-primary" type="button">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 手动录入（衣柜 + 妆容总和）大弹窗 ==================== -->
+  <div id="manual-entry-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="手动录入">
+    <div class="modal-sheet manual-entry-sheet">
+      <div class="manual-entry-head">
+        <div>
+          <h2 class="modal-title-inline"><span class="title-star">✦</span>手动录入 · 衣柜与妆容总和</h2>
+          <div class="manual-entry-sub">点击任意部件可查看详情并手动编辑拥有状态与形态（改动仅影响当前账号）</div>
+        </div>
+        <button id="btn-manual-entry-close" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="manual-entry-toolbar">
+        <div class="search-box manual-search-box">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <input id="manual-search-input" type="text" placeholder="搜索部件名、套装名或 ID…">
+        </div>
+        <div class="segmented manual-owned-seg" role="tablist">
+          <button class="seg-btn active" data-owned="all" type="button">全部</button>
+          <button class="seg-btn" data-owned="owned" type="button">已拥有</button>
+          <button class="seg-btn" data-owned="unowned" type="button">未拥有</button>
+        </div>
+        <button id="btn-manual-clear-filters" class="btn-link" type="button">清空筛选</button>
+        <span id="manual-result-count" class="mono filter-summary">共 0 件</span>
+      </div>
+
+      <div class="manual-filter-panel">
+        <div class="manual-filter-row">
+          <span class="manual-filter-lbl">服装分区（多选）</span>
+          <div id="manual-cloth-cat-chips" class="manual-chips-wrap"></div>
+        </div>
+        <div class="manual-filter-row">
+          <span class="manual-filter-lbl">妆容分区（多选）</span>
+          <div id="manual-makeup-cat-chips" class="manual-chips-wrap"></div>
+        </div>
+        <div class="manual-filter-row">
+          <span class="manual-filter-lbl">服装标签（多选）</span>
+          <div id="manual-tag-chips" class="manual-chips-wrap manual-chips-scroll"></div>
+        </div>
+      </div>
+
+      <div class="manual-grid-scroll">
+        <div id="manual-catalog-grid" class="manual-catalog-grid"></div>
+        <div id="manual-catalog-empty" class="empty-state hidden">
+          <p>当前筛选条件下没有匹配的部件</p>
+        </div>
+      </div>
+
+      <div class="manual-pager">
+        <button id="btn-manual-prev" class="btn btn-secondary btn-sm" type="button">上一页</button>
+        <span id="manual-page-info" class="mono pager-info">第 1 / 1 页</span>
+        <button id="btn-manual-next" class="btn btn-secondary btn-sm" type="button">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 手动录入 · 单个部件形态编辑弹窗 ==================== -->
+  <div id="manual-item-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="编辑部件录入状态">
+    <div class="confirm-sheet manual-item-sheet">
+      <div class="confirm-head">
+        <div class="wh-box-note-title-wrap">
+          <span class="title-star">✦</span>
+          <h3 id="manual-item-title" class="confirm-title">编辑录入状态</h3>
+        </div>
+        <button id="btn-manual-item-close" class="modal-close-inline" type="button" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="manual-item-body" class="manual-item-body"></div>
+      <div class="confirm-actions">
+        <button id="btn-manual-item-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="btn-manual-item-save" class="btn btn-primary" type="button">保存</button>
       </div>
     </div>
   </div>

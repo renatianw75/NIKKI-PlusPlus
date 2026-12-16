@@ -884,7 +884,15 @@ def rematch_unmatched_makeups(
 
     catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
     by_id = {str(x["id"]): x for x in catalog}
-    ids, dark_vecs, gold_vecs, edge_vecs, all_rgb, all_alpha, cat_to_indices = build_or_load_makeup_cache(log_cb=log_cb)
+    ids, dark_vecs, gold_vecs, edge_vecs, rgba_mat = build_or_load_makeup_cache(catalog)
+    all_rgb = np.ascontiguousarray(rgba_mat[:, :, :, :3], dtype=np.float32)
+    all_alpha = np.ascontiguousarray(rgba_mat[:, :, :, 3:4].astype(np.float32) / 255.0)
+    cat_masks_tmp: dict[str, list[int]] = {}
+    for idx, mid_i in enumerate(ids):
+        info_i = by_id.get(mid_i)
+        if info_i:
+            cat_masks_tmp.setdefault(str(info_i.get("category_name") or ""), []).append(idx)
+    cat_to_indices = {k: np.array(v, dtype=np.int64) for k, v in cat_masks_tmp.items()}
 
     account_items: dict[str, dict[str, Any]] = {}
     prev_summary: dict[str, Any] = {}
@@ -917,7 +925,7 @@ def rematch_unmatched_makeups(
             continue
 
         c48 = _card_to_48(crop)
-        v = c48[_MM].reshape(-1)
+        v = c48[_MM_3]
         v = v - v.mean()
         n = float(np.linalg.norm(v))
         qv = (v / n).astype(np.float32) if n > 1e-5 else np.zeros_like(v, dtype=np.float32)

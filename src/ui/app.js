@@ -1052,11 +1052,121 @@
     });
   }
 
+  // ==================== 账户级首次确认弹窗 ====================
+  function confirmWithAccountPref(prefKey, title, message) {
+    return new Promise(async (resolve) => {
+      const a = api();
+      if (a && typeof a.get_account_prefs === 'function') {
+        try {
+          const res = await a.get_account_prefs();
+          if (res && res.ok && res.prefs && res.prefs[prefKey]) {
+            resolve(true);
+            return;
+          }
+        } catch (_e) {
+          // ignore
+        }
+      }
+      const overlay = $('account-confirm-overlay');
+      const chk = $('account-confirm-dont-show');
+      if (!overlay) {
+        resolve(window.confirm(message || title || '确认执行此操作？'));
+        return;
+      }
+      $('account-confirm-title').textContent = title || '操作确认';
+      $('account-confirm-msg').textContent = message || '请查明后再确认本操作。';
+      if (chk) chk.checked = false;
+      overlay.classList.remove('hidden');
+
+      const cleanup = (ok) => {
+        overlay.classList.add('hidden');
+        $('btn-account-confirm-ok').onclick = null;
+        $('btn-account-confirm-cancel').onclick = null;
+        resolve(ok);
+      };
+      $('btn-account-confirm-cancel').onclick = () => cleanup(false);
+      $('btn-account-confirm-ok').onclick = async () => {
+        if (chk && chk.checked && a && typeof a.set_account_pref === 'function') {
+          try {
+            await a.set_account_pref(prefKey, true);
+          } catch (_e) {
+            // ignore
+          }
+        }
+        cleanup(true);
+      };
+    });
+  }
+
+  let _manualMetaCache = null;
+  async function getManualMeta() {
+    if (_manualMetaCache) return _manualMetaCache;
+    const a = api();
+    if (!a || typeof a.get_manual_catalog_meta !== 'function') {
+      return { cloth_categories: [], makeup_categories: [], tags: [] };
+    }
+    const res = await a.get_manual_catalog_meta();
+    if (res && res.ok) {
+      _manualMetaCache = res;
+      return res;
+    }
+    return { cloth_categories: [], makeup_categories: [], tags: [] };
+  }
+
+  function _bindClothVariantChecks(rootEl, onChange) {
+    const baseChk = rootEl.querySelector('[data-var-chk="base"]');
+    const glowChk = rootEl.querySelector('[data-var-chk="glow"]');
+    const evoChks = Array.from(rootEl.querySelectorAll('[data-var-chk^="evo_"]'))
+      .sort((x, y) => Number(x.dataset.stage || 0) - Number(y.dataset.stage || 0));
+
+    const getValues = () => {
+      const owned = baseChk ? baseChk.checked : false;
+      const glowed_up = owned && glowChk ? glowChk.checked : false;
+      let evolution_stage = 0;
+      if (owned) {
+        for (const el of evoChks) {
+          if (el.checked) evolution_stage = Math.max(evolution_stage, Number(el.dataset.stage || 0));
+        }
+      }
+      return { owned, glowed_up, evolution_stage };
+    };
+
+    if (baseChk) {
+      baseChk.addEventListener('change', () => {
+        if (!baseChk.checked) {
+          if (glowChk) glowChk.checked = false;
+          evoChks.forEach((el) => { el.checked = false; });
+        }
+        if (onChange) onChange(getValues());
+      });
+    }
+    if (glowChk) {
+      glowChk.addEventListener('change', () => {
+        if (glowChk.checked && baseChk) baseChk.checked = true;
+        if (onChange) onChange(getValues());
+      });
+    }
+    evoChks.forEach((el) => {
+      el.addEventListener('change', () => {
+        const st = Number(el.dataset.stage || 0);
+        if (el.checked) {
+          if (baseChk) baseChk.checked = true;
+          evoChks.forEach((o) => { if (Number(o.dataset.stage || 0) <= st) o.checked = true; });
+        } else {
+          evoChks.forEach((o) => { if (Number(o.dataset.stage || 0) >= st) o.checked = false; });
+        }
+        if (onChange) onChange(getValues());
+      });
+    });
+    return getValues;
+  }
+
   async function openMakeupUnmatchedDetail(uid) {
     const a = api();
     if (!a) return;
     const u = await a.get_makeup_unmatched_detail(uid);
     if (!u) return;
+    const hasGuess = Boolean(u.best_guess_id);
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
@@ -1077,8 +1187,122 @@
           <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
         </div>
       </div>
+      <div class="unmatched-repair-actions">
+        ${hasGuess ? `<button id="btn-um-mk-adopt" class="btn btn-primary btn-sm" type="button">采纳此候选</button>` : ''}
+        <button id="btn-um-mk-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
+        <button id="btn-um-mk-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
+      </div>
+      <div id="um-mk-picker-panel" class="unmatched-picker-panel hidden">
+        <div class="um-picker-filters">
+          <select id="um-mk-cat-sel" class="um-select"></select>
+          <input id="um-mk-search" class="um-input" type="text" placeholder="搜索妆容名或套装名…">
+          <button id="btn-um-mk-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
+        </div>
+        <div id="um-mk-results" class="um-picker-grid"></div>
+        <div id="um-mk-selected-bar" class="um-selected-bar hidden"></div>
+      </div>
     `;
     $('detail-overlay').classList.remove('hidden');
+
+    const finishRefresh = async (msg) => {
+      showToast(msg || '操作完成');
+      $('detail-overlay').classList.add('hidden');
+      await loadStats();
+      if (typeof loadMakeupGallery === 'function') loadMakeupGallery();
+    };
+
+    const adoptBtn = $('btn-um-mk-adopt');
+    if (adoptBtn) {
+      adoptBtn.addEventListener('click', async () => {
+        const ok = await confirmWithAccountPref(
+          'unmatched_remove_ack',
+          '确认移出未匹配区域',
+          '本操作将把该妆容移出未匹配区域并采纳右侧候选入库，请查明后再确认。'
+        );
+        if (!ok) return;
+        const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: u.best_guess_id });
+        if (res && res.ok) await finishRefresh(res.message);
+        else showToast((res && res.error) || '操作失败');
+      });
+    }
+
+    $('btn-um-mk-ignore').addEventListener('click', async () => {
+      const ok = await confirmWithAccountPref(
+        'unmatched_remove_ack',
+        '确认移出未匹配区域',
+        '本操作将把该截图从妆容未匹配区域忽略并移除，请查明后再确认。'
+      );
+      if (!ok) return;
+      const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'ignore' });
+      if (res && res.ok) await finishRefresh(res.message);
+      else showToast((res && res.error) || '操作失败');
+    });
+
+    $('btn-um-mk-toggle-pick').addEventListener('click', async () => {
+      const panel = $('um-mk-picker-panel');
+      panel.classList.toggle('hidden');
+      if (!panel.classList.contains('hidden')) {
+        const meta = await getManualMeta();
+        const sel = $('um-mk-cat-sel');
+        if (!sel.options.length) {
+          sel.innerHTML = `<option value="">全部分区</option>` +
+            (meta.makeup_categories || []).map((c) => `<option value="妆容/${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+          if (u.detected_category) sel.value = `妆容/${u.detected_category}`;
+        }
+        runMkSearch();
+      }
+    });
+
+    let pickedMk = null;
+    const runMkSearch = async () => {
+      const cat = $('um-mk-cat-sel').value;
+      const kw = $('um-mk-search').value.trim();
+      const res = await a.search_manual_catalog({
+        scope: 'makeups',
+        categories: cat ? [cat] : [],
+        search: kw,
+        page: 1,
+        page_size: 24,
+      });
+      const box = $('um-mk-results');
+      if (!res || !res.ok || !res.items.length) {
+        box.innerHTML = `<div class="um-empty">未找到匹配妆容</div>`;
+        return;
+      }
+      box.innerHTML = res.items.map((it) => `
+        <button type="button" class="um-pick-card ${pickedMk && pickedMk.id === it.id ? 'is-selected' : ''}" data-mk-id="${escapeHtml(it.id)}" data-mk-name="${escapeHtml(it.name)}">
+          <img src="${it.thumb_url}" alt="">
+          <span class="um-pick-name">${escapeHtml(it.name)}</span>
+          <span class="um-pick-cat">${escapeHtml(it.category_name.replace('妆容/', ''))}</span>
+        </button>
+      `).join('');
+      box.querySelectorAll('.um-pick-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          pickedMk = { id: btn.dataset.mkId, name: btn.dataset.mkName };
+          box.querySelectorAll('.um-pick-card').forEach((b) => b.classList.toggle('is-selected', b === btn));
+          const bar = $('um-mk-selected-bar');
+          bar.classList.remove('hidden');
+          bar.innerHTML = `
+            <span>已选：<b>${escapeHtml(pickedMk.name)}</b></span>
+            <button id="btn-um-mk-confirm-pick" class="btn btn-primary btn-xs" type="button">确认指定匹配</button>
+          `;
+          $('btn-um-mk-confirm-pick').addEventListener('click', async () => {
+            const ok = await confirmWithAccountPref(
+              'unmatched_remove_ack',
+              '确认移出未匹配区域',
+              `本操作将把该截图指定为「${pickedMk.name}」并移出未匹配区域，请查明后再确认。`
+            );
+            if (!ok) return;
+            const sr = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: pickedMk.id });
+            if (sr && sr.ok) await finishRefresh(sr.message);
+            else showToast((sr && sr.error) || '操作失败');
+          });
+        });
+      });
+    };
+    $('btn-um-mk-search').addEventListener('click', runMkSearch);
+    $('um-mk-cat-sel').addEventListener('change', runMkSearch);
+    $('um-mk-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runMkSearch(); });
   }
 
   function renderGalleryGrid(items, source) {
@@ -1729,6 +1953,7 @@
     if (!a) return;
     const u = await a.get_unmatched_detail(uid);
     if (!u) return;
+    const hasGuess = Boolean(u.best_guess_base_id);
 
     $('detail-body').innerHTML = `
       <div class="detail-hero">
@@ -1750,8 +1975,172 @@
           <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
         </div>
       </div>
+      <div class="unmatched-repair-actions">
+        ${hasGuess ? `<button id="btn-um-adopt" class="btn btn-primary btn-sm" type="button">采纳此候选</button>` : ''}
+        <button id="btn-um-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
+        <button id="btn-um-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
+      </div>
+      <div id="um-picker-panel" class="unmatched-picker-panel hidden">
+        <div class="um-picker-filters">
+          <select id="um-cat-sel" class="um-select"></select>
+          <input id="um-search" class="um-input" type="text" placeholder="搜索服装名、套装名或 ID…">
+          <button id="btn-um-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
+        </div>
+        <div id="um-tag-chips" class="manual-chips-wrap manual-chips-scroll um-tag-row"></div>
+        <div id="um-results" class="um-picker-grid"></div>
+        <div id="um-selected-bar" class="um-selected-bar hidden"></div>
+      </div>
     `;
     $('detail-overlay').classList.remove('hidden');
+
+    const finishRefresh = async (msg) => {
+      showToast(msg || '操作完成');
+      $('detail-overlay').classList.add('hidden');
+      await loadStats();
+      loadGallery();
+    };
+
+    const adoptBtn = $('btn-um-adopt');
+    if (adoptBtn) {
+      adoptBtn.addEventListener('click', async () => {
+        const ok = await confirmWithAccountPref(
+          'unmatched_remove_ack',
+          '确认移出未匹配区域',
+          '本操作将把该部件移出未匹配区域并采纳右侧候选入库，请查明后再确认。'
+        );
+        if (!ok) return;
+        const res = await a.resolve_unmatched_cloth({
+          uid: u.id,
+          action: 'assign',
+          cloth_id: u.best_guess_base_id,
+          glowed_up: Boolean(u.best_guess_is_glow_up),
+          evolution_stage: Number(u.best_guess_evo_stage || 0),
+        });
+        if (res && res.ok) await finishRefresh(res.message);
+        else showToast((res && res.error) || '操作失败');
+      });
+    }
+
+    $('btn-um-ignore').addEventListener('click', async () => {
+      const ok = await confirmWithAccountPref(
+        'unmatched_remove_ack',
+        '确认移出未匹配区域',
+        '本操作将把该部件移出未匹配区域，请查明后再确认。'
+      );
+      if (!ok) return;
+      const res = await a.resolve_unmatched_cloth({ uid: u.id, action: 'ignore' });
+      if (res && res.ok) await finishRefresh(res.message);
+      else showToast((res && res.error) || '操作失败');
+    });
+
+    const selectedTags = new Set();
+    let pickedItem = null;
+
+    const runSearch = async () => {
+      const cat = $('um-cat-sel').value;
+      const kw = $('um-search').value.trim();
+      const res = await a.search_manual_catalog({
+        scope: 'clothes',
+        categories: cat ? [cat] : [],
+        tag_ids: Array.from(selectedTags),
+        search: kw,
+        page: 1,
+        page_size: 24,
+      });
+      const box = $('um-results');
+      if (!res || !res.ok || !res.items.length) {
+        box.innerHTML = `<div class="um-empty">未找到匹配服装</div>`;
+        return;
+      }
+      box.innerHTML = res.items.map((it) => `
+        <button type="button" class="um-pick-card ${pickedItem && pickedItem.id === it.id ? 'is-selected' : ''}" data-cid="${escapeHtml(it.id)}">
+          <img src="${it.thumb_url}" alt="">
+          <span class="um-pick-name">${escapeHtml(it.name)}</span>
+          <span class="um-pick-cat">${escapeHtml(it.category_name)}</span>
+        </button>
+      `).join('');
+      const byId = Object.fromEntries(res.items.map((x) => [x.id, x]));
+      box.querySelectorAll('.um-pick-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          pickedItem = byId[btn.dataset.cid];
+          box.querySelectorAll('.um-pick-card').forEach((b) => b.classList.toggle('is-selected', b === btn));
+          const bar = $('um-selected-bar');
+          bar.classList.remove('hidden');
+          const evoChecks = [];
+          for (let st = 1; st <= (pickedItem.max_evo || 0); st += 1) {
+            evoChecks.push(`<label class="um-var-chk"><input type="checkbox" data-var-chk="evo_${st}" data-stage="${st}"><span>进化${st}</span></label>`);
+          }
+          bar.innerHTML = `
+            <div class="um-sel-info">
+              <span>已选：<b>${escapeHtml(pickedItem.name)}</b></span>
+              <div class="um-var-row">
+                <label class="um-var-chk"><input type="checkbox" data-var-chk="base" checked><span>原色</span></label>
+                ${pickedItem.has_glow_up ? `<label class="um-var-chk"><input type="checkbox" data-var-chk="glow"><span>焕新</span></label>` : ''}
+                ${evoChecks.join('')}
+              </div>
+            </div>
+            <button id="btn-um-confirm-pick" class="btn btn-primary btn-xs" type="button">确认指定匹配</button>
+          `;
+          const getVals = _bindClothVariantChecks(bar);
+          $('btn-um-confirm-pick').addEventListener('click', async () => {
+            const v = getVals();
+            if (!v.owned) {
+              showToast('指定匹配至少需保留原色');
+              return;
+            }
+            const ok = await confirmWithAccountPref(
+              'unmatched_remove_ack',
+              '确认移出未匹配区域',
+              `本操作将把该截图指定为「${pickedItem.name}」并移出未匹配区域，请查明后再确认。`
+            );
+            if (!ok) return;
+            const sr = await a.resolve_unmatched_cloth({
+              uid: u.id,
+              action: 'assign',
+              cloth_id: pickedItem.id,
+              glowed_up: v.glowed_up,
+              evolution_stage: v.evolution_stage,
+            });
+            if (sr && sr.ok) await finishRefresh(sr.message);
+            else showToast((sr && sr.error) || '操作失败');
+          });
+        });
+      });
+    };
+
+    $('btn-um-toggle-pick').addEventListener('click', async () => {
+      const panel = $('um-picker-panel');
+      panel.classList.toggle('hidden');
+      if (!panel.classList.contains('hidden')) {
+        const meta = await getManualMeta();
+        const sel = $('um-cat-sel');
+        if (!sel.options.length) {
+          sel.innerHTML = `<option value="">全部服装分区</option>` +
+            (meta.cloth_categories || []).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+          if (u.detected_category && (meta.cloth_categories || []).includes(u.detected_category)) {
+            sel.value = u.detected_category;
+          }
+        }
+        const tagWrap = $('um-tag-chips');
+        if (!tagWrap.children.length) {
+          tagWrap.innerHTML = (meta.tags || []).map((t) =>
+            `<button type="button" class="manual-chip" data-tid="${t.id}">${escapeHtml(t.name)}</button>`
+          ).join('');
+          tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
+            ch.addEventListener('click', () => {
+              const tid = Number(ch.dataset.tid);
+              if (selectedTags.has(tid)) { selectedTags.delete(tid); ch.classList.remove('active'); }
+              else { selectedTags.add(tid); ch.classList.add('active'); }
+              runSearch();
+            });
+          });
+        }
+        runSearch();
+      }
+    });
+    $('btn-um-search').addEventListener('click', runSearch);
+    $('um-cat-sel').addEventListener('change', runSearch);
+    $('um-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
   }
 
   function escapeHtml(s) {
@@ -3326,6 +3715,8 @@
     });
 
     $('btn-open-captures').addEventListener('click', () => api()?.open_captures_dir());
+    const manualBtn = $('btn-open-manual-entry');
+    if (manualBtn) manualBtn.addEventListener('click', () => openManualEntryModal());
     $('btn-open-library').addEventListener('click', () => {
       state.source = 'all';
       state.page = 0;
@@ -4932,7 +5323,7 @@
           state.service.privacy = String(res.privacy || '');
           state.service.notice = String(res.notice || '');
           state.service.changelog = String(res.changelog || '');
-          state.service.appVersion = String(res.app_version || '1.1.0');
+          state.service.appVersion = String(res.app_version || '1.1.1');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -4955,7 +5346,7 @@
       state.service.privacy = String(priv || '').trim();
       state.service.notice = String(notc || '').trim();
       state.service.changelog = String(chg || '').trim();
-      state.service.appVersion = state.service.appVersion || '1.1.0';
+      state.service.appVersion = state.service.appVersion || '1.1.1';
       state.service.contacts = cTexts.map((raw, i) => {
         const lines = String(raw || '').split(/\r?\n/);
         const title = (lines[0] || '').trim() || `联系方式 ${i + 1}`;
@@ -5365,7 +5756,7 @@
       applyAppearance(appearance);
       applyAppSettings(appSettings);
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.0';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.1';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');
@@ -5382,6 +5773,275 @@
     } catch (e) {
       console.error('Bootstrap failed:', e);
     }
+  }
+
+  // ==================== 手动录入（衣柜 + 妆容总和）弹窗 ====================
+  const _manualState = {
+    cats: new Set(),
+    tags: new Set(),
+    ownedFilter: 'all',
+    search: '',
+    page: 1,
+    totalPages: 1,
+    bound: false,
+  };
+
+  async function openManualEntryModal() {
+    const overlay = $('manual-entry-overlay');
+    if (!overlay) return;
+    overlay.classList.remove('hidden');
+    const meta = await getManualMeta();
+    const clothWrap = $('manual-cloth-cat-chips');
+    const mkWrap = $('manual-makeup-cat-chips');
+    const tagWrap = $('manual-tag-chips');
+
+    if (!clothWrap.children.length) {
+      clothWrap.innerHTML = (meta.cloth_categories || []).map((c) =>
+        `<button type="button" class="manual-chip" data-mcat="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+      ).join('');
+      clothWrap.querySelectorAll('.manual-chip').forEach((ch) => {
+        ch.addEventListener('click', () => {
+          const val = ch.dataset.mcat;
+          if (_manualState.cats.has(val)) { _manualState.cats.delete(val); ch.classList.remove('active'); }
+          else { _manualState.cats.add(val); ch.classList.add('active'); }
+          _manualState.page = 1;
+          loadManualCatalog();
+        });
+      });
+    }
+    if (!mkWrap.children.length) {
+      mkWrap.innerHTML = (meta.makeup_categories || []).map((c) =>
+        `<button type="button" class="manual-chip" data-mcat="妆容/${escapeHtml(c)}">${escapeHtml(c)}</button>`
+      ).join('');
+      mkWrap.querySelectorAll('.manual-chip').forEach((ch) => {
+        ch.addEventListener('click', () => {
+          const val = ch.dataset.mcat;
+          if (_manualState.cats.has(val)) { _manualState.cats.delete(val); ch.classList.remove('active'); }
+          else { _manualState.cats.add(val); ch.classList.add('active'); }
+          _manualState.page = 1;
+          loadManualCatalog();
+        });
+      });
+    }
+    if (!tagWrap.children.length) {
+      tagWrap.innerHTML = (meta.tags || []).map((t) =>
+        `<button type="button" class="manual-chip" data-mtid="${t.id}">${escapeHtml(t.name)}</button>`
+      ).join('');
+      tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
+        ch.addEventListener('click', () => {
+          const tid = Number(ch.dataset.mtid);
+          if (_manualState.tags.has(tid)) { _manualState.tags.delete(tid); ch.classList.remove('active'); }
+          else { _manualState.tags.add(tid); ch.classList.add('active'); }
+          _manualState.page = 1;
+          loadManualCatalog();
+        });
+      });
+    }
+
+    if (!_manualState.bound) {
+      _manualState.bound = true;
+      $('btn-manual-entry-close').addEventListener('click', () => overlay.classList.add('hidden'));
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.add('hidden'); });
+      let sTimer = null;
+      $('manual-search-input').addEventListener('input', (e) => {
+        _manualState.search = e.target.value.trim();
+        _manualState.page = 1;
+        clearTimeout(sTimer);
+        sTimer = setTimeout(loadManualCatalog, 220);
+      });
+      overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          _manualState.ownedFilter = btn.dataset.owned || 'all';
+          _manualState.page = 1;
+          loadManualCatalog();
+        });
+      });
+      $('btn-manual-clear-filters').addEventListener('click', () => {
+        _manualState.cats.clear();
+        _manualState.tags.clear();
+        _manualState.search = '';
+        _manualState.ownedFilter = 'all';
+        _manualState.page = 1;
+        $('manual-search-input').value = '';
+        overlay.querySelectorAll('.manual-chip.active').forEach((c) => c.classList.remove('active'));
+        overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.owned === 'all'));
+        loadManualCatalog();
+      });
+      $('btn-manual-prev').addEventListener('click', () => {
+        if (_manualState.page > 1) { _manualState.page -= 1; loadManualCatalog(); }
+      });
+      $('btn-manual-next').addEventListener('click', () => {
+        if (_manualState.page < _manualState.totalPages) { _manualState.page += 1; loadManualCatalog(); }
+      });
+      $('btn-manual-item-close').addEventListener('click', () => $('manual-item-overlay').classList.add('hidden'));
+      $('btn-manual-item-cancel').addEventListener('click', () => $('manual-item-overlay').classList.add('hidden'));
+    }
+
+    await loadManualCatalog();
+  }
+
+  async function loadManualCatalog() {
+    const a = api();
+    if (!a) return;
+    const res = await a.search_manual_catalog({
+      scope: 'all',
+      categories: Array.from(_manualState.cats),
+      tag_ids: Array.from(_manualState.tags),
+      owned_filter: _manualState.ownedFilter,
+      search: _manualState.search,
+      page: _manualState.page,
+      page_size: 48,
+    });
+    const grid = $('manual-catalog-grid');
+    const empty = $('manual-catalog-empty');
+    if (!res || !res.ok || !res.items.length) {
+      grid.innerHTML = '';
+      empty.classList.remove('hidden');
+      $('manual-result-count').textContent = '共 0 件';
+      $('manual-page-info').textContent = '第 1 / 1 页';
+      _manualState.totalPages = 1;
+      return;
+    }
+    empty.classList.add('hidden');
+    _manualState.page = res.page;
+    _manualState.totalPages = res.total_pages;
+    $('manual-result-count').textContent = `共 ${res.total} 件`;
+    $('manual-page-info').textContent = `第 ${res.page} / ${res.total_pages} 页`;
+    $('btn-manual-prev').disabled = res.page <= 1;
+    $('btn-manual-next').disabled = res.page >= res.total_pages;
+
+    grid.innerHTML = res.items.map((it) => {
+      const statusBadges = [];
+      if (it.owned) {
+        statusBadges.push(`<span class="manual-badge is-owned">已拥有</span>`);
+        if (it.glowed_up) statusBadges.push(`<span class="manual-badge is-glow">焕新</span>`);
+        if (it.evolution_stage > 0) statusBadges.push(`<span class="manual-badge is-evo">${it.evolution_stage}进</span>`);
+      } else {
+        statusBadges.push(`<span class="manual-badge is-unowned">未拥有</span>`);
+      }
+      return `
+        <button type="button" class="manual-card ${it.owned ? 'is-owned' : ''}" data-kind="${it.kind}" data-id="${escapeHtml(it.id)}">
+          <div class="manual-card-img-wrap">
+            <img src="${it.thumb_url}" loading="lazy" alt="">
+            <span class="manual-kind-tag">${it.kind === 'makeup' ? '妆' : '衣'}</span>
+          </div>
+          <div class="manual-card-name">${escapeHtml(it.name)}</div>
+          <div class="manual-card-cat">${escapeHtml(it.category_name)}</div>
+          <div class="manual-card-badges">${statusBadges.join('')}</div>
+        </button>
+      `;
+    }).join('');
+    grid.querySelectorAll('.manual-card').forEach((btn) => {
+      btn.addEventListener('click', () => openManualItemEditor(btn.dataset.kind, btn.dataset.id));
+    });
+  }
+
+  async function openManualItemEditor(kind, id) {
+    const a = api();
+    if (!a) return;
+    const overlay = $('manual-item-overlay');
+    const body = $('manual-item-body');
+    const saveBtn = $('btn-manual-item-save');
+
+    if (kind === 'makeup') {
+      const d = await a.get_makeup_detail(id);
+      if (!d) return;
+      $('manual-item-title').textContent = `手动录入 · ${d.name}`;
+      body.innerHTML = `
+        <div class="manual-item-hero">
+          <img src="${d.img_url}" alt="">
+          <div class="manual-item-meta">
+            <div class="manual-item-name">${escapeHtml(d.name)}</div>
+            <div class="manual-item-sub">${escapeHtml(d.category_name)} · ${escapeHtml(d.set_name || '独立妆容')} · ID ${escapeHtml(d.id)}</div>
+            <div class="manual-item-sub">当前状态：${d.owned ? '已拥有' : '未拥有'}</div>
+          </div>
+        </div>
+        <label class="manual-mk-toggle">
+          <input id="manual-mk-owned-chk" type="checkbox" ${d.owned ? 'checked' : ''}>
+          <span>标记为「已拥有」</span>
+        </label>
+      `;
+      saveBtn.onclick = async () => {
+        const owned = Boolean($('manual-mk-owned-chk').checked);
+        const ok = await confirmWithAccountPref(
+          'manual_entry_save_ack',
+          '确认保存手动录入',
+          '本操作将直接修改当前账号的妆容录入状态，请核对后再确认。'
+        );
+        if (!ok) return;
+        const sr = await a.save_manual_makeup_ownership({ makeup_id: d.id, owned });
+        if (sr && sr.ok) {
+          showToast(sr.message || '已保存');
+          overlay.classList.add('hidden');
+          await loadStats();
+          loadManualCatalog();
+        } else {
+          showToast((sr && sr.error) || '保存失败');
+        }
+      };
+      overlay.classList.remove('hidden');
+      return;
+    }
+
+    const d = await a.get_cloth_detail(id);
+    if (!d) return;
+    $('manual-item-title').textContent = `手动录入 · ${d.name}`;
+    const variants = d.variants || [];
+    const varCards = variants.map((v) => {
+      let key = 'base';
+      let stageAttr = '';
+      if (v.tag === '焕新') key = 'glow';
+      else if (String(v.tag).startsWith('进化')) {
+        const st = Number(String(v.tag).replace('进化', '')) || 1;
+        key = `evo_${st}`;
+        stageAttr = `data-stage="${st}"`;
+      }
+      return `
+        <label class="manual-var-card">
+          <input type="checkbox" data-var-chk="${key}" ${stageAttr} ${v.owned ? 'checked' : ''}>
+          <img src="${v.img_url}" alt="">
+          <span class="manual-var-tag">${escapeHtml(v.tag)}</span>
+          <span class="manual-var-name">${escapeHtml(v.name || '')}</span>
+        </label>
+      `;
+    }).join('');
+    body.innerHTML = `
+      <div class="manual-item-hero">
+        <img src="${d.img_url}" alt="">
+        <div class="manual-item-meta">
+          <div class="manual-item-name">${escapeHtml(d.name)}</div>
+          <div class="manual-item-sub">${escapeHtml(d.category_name)} · ${escapeHtml(d.suit_display || '单品')} · ID ${escapeHtml(d.id)}</div>
+          <div class="manual-item-sub">勾选焕新/进化将自动勾选原色；取消原色将一并取消全部形态。</div>
+        </div>
+      </div>
+      <div class="manual-var-grid">${varCards}</div>
+    `;
+    const getVals = _bindClothVariantChecks(body);
+    saveBtn.onclick = async () => {
+      const vals = getVals();
+      const ok = await confirmWithAccountPref(
+        'manual_entry_save_ack',
+        '确认保存手动录入',
+        '本操作将直接修改当前账号的衣柜录入状态，请核对后再确认。'
+      );
+      if (!ok) return;
+      const sr = await a.save_manual_cloth_ownership({
+        cloth_id: d.id,
+        owned: vals.owned,
+        glowed_up: vals.glowed_up,
+        evolution_stage: vals.evolution_stage,
+      });
+      if (sr && sr.ok) {
+        showToast(sr.message || '已保存');
+        overlay.classList.add('hidden');
+        await loadStats();
+        loadManualCatalog();
+      } else {
+        showToast((sr && sr.error) || '保存失败');
+      }
+    };
+    overlay.classList.remove('hidden');
   }
 
   let _bootstrapped = false;

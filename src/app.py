@@ -59,6 +59,7 @@ from core.accounts import (
     rename_account as _acc_rename,
     switch_account as _acc_switch,
 )
+import csv
 from core.gallery import (
     CAT_FILTER_OPTIONS,
     RARITY_FILTER_OPTIONS,
@@ -636,12 +637,38 @@ class _WardrobeStore:
         u = self.unmatched_by_id.get(str(uid))
         if not u:
             return None
-        gid = u.get("best_guess_id", "")
+        gid = str(u.get("best_guess_id") or "")
+        bg_base_id = ""
+        bg_is_glow = False
+        bg_evo_stage = 0
+        if gid:
+            if gid in self.all_by_id:
+                bg_base_id = gid
+            else:
+                for c in self.all_clothes:
+                    cid_c = str(c.get("id") or "")
+                    gu = c.get("glow_up")
+                    if isinstance(gu, dict) and str(gu.get("id") or "") == gid:
+                        bg_base_id = cid_c
+                        bg_is_glow = True
+                        break
+                    for ev in c.get("evolutions") or []:
+                        if str(ev.get("id") or "") == gid:
+                            bg_base_id = cid_c
+                            bg_evo_stage = int(ev.get("stage", 0) or 0)
+                            break
+                    if bg_base_id:
+                        break
         return {
             "id": str(u["id"]),
             "detected_category": u.get("detected_category", ""),
             "source_folder": u.get("source_folder", ""),
             "source_page": u.get("source_page", ""),
+            "best_guess_id": gid,
+            "best_guess_base_id": bg_base_id,
+            "best_guess_category": u.get("best_guess_category", ""),
+            "best_guess_is_glow_up": bg_is_glow,
+            "best_guess_evo_stage": bg_evo_stage,
             "best_guess_name": u.get("best_guess_name", ""),
             "best_score": float(u.get("best_score", 0.0) or 0.0),
             "crop_url": f"/images/unmatched/{u['file']}",
@@ -913,12 +940,14 @@ class _MakeupStore:
         u = self.unmatched_by_id.get(str(uid))
         if not u:
             return None
-        gid = u.get("best_guess_id", "")
+        gid = str(u.get("best_guess_id") or "")
         return {
             "id": str(u["id"]),
             "detected_category": u.get("detected_category", ""),
             "source_folder": u.get("source_folder", ""),
             "source_page": u.get("source_page", ""),
+            "best_guess_id": gid,
+            "best_guess_category": u.get("best_guess_category", ""),
             "best_guess_name": u.get("best_guess_name", ""),
             "best_score": float(u.get("best_score", 0.0) or 0.0),
             "crop_url": f"/images/unmatched_makeups/{u['file']}",
@@ -1577,6 +1606,31 @@ class _WebApi:
     def rematch_unmatched_makeups(self) -> dict[str, Any]:
         return self._app.rematch_unmatched_makeups()
 
+    # 账户级偏好与未匹配/手动录入 API
+    def get_account_prefs(self) -> dict[str, Any]:
+        return self._app.get_account_prefs()
+
+    def set_account_pref(self, key: str, value: bool) -> dict[str, Any]:
+        return self._app.set_account_pref(key=key, value=value)
+
+    def resolve_unmatched_cloth(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.resolve_unmatched_cloth(payload or {})
+
+    def resolve_unmatched_makeup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.resolve_unmatched_makeup(payload or {})
+
+    def get_manual_catalog_meta(self) -> dict[str, Any]:
+        return self._app.get_manual_catalog_meta()
+
+    def search_manual_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.search_manual_catalog(params or {})
+
+    def save_manual_cloth_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_manual_cloth_ownership(payload or {})
+
+    def save_manual_makeup_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_manual_makeup_ownership(payload or {})
+
 
 def _prune_old_capture_dirs(cap_dir: Path, keep: int = 1) -> int:
     """自动清理旧的录入会话目录，默认仅保留最新 1 份。"""
@@ -1611,6 +1665,7 @@ class Nikki5App:
         self._updating = False
         self._stream_matcher: StreamingMatcher | None = None
         self._stream_matched_done = 0
+        self._stream_reviewed_done = 0
         self._stream_submitted = 0
         self._last_prog_pct = 0.0
         self._last_prog_title = "准备录入..."
@@ -1958,9 +2013,9 @@ class Nikki5App:
         return {"ok": True}
 
     def rematch_unmatched_clothes(self) -> dict[str, Any]:
-        if self._matching or self._recording or self._makeup_matching or self._makeup_recording:
+        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
             return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
-        self._matching = True
+        self.busy = True
         try:
             res = rematch_unmatched()
             if res.get("ok"):
@@ -1970,12 +2025,12 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": f"重新匹配失败：{exc}"}
         finally:
-            self._matching = False
+            self.busy = False
 
     def rematch_unmatched_makeups(self) -> dict[str, Any]:
-        if self._matching or self._recording or self._makeup_matching or self._makeup_recording:
+        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
             return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
-        self._makeup_matching = True
+        self.makeup_busy = True
         try:
             res = rematch_unmatched_makeups()
             if res.get("ok"):
@@ -1985,7 +2040,7 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": f"妆容重新匹配失败：{exc}"}
         finally:
-            self._makeup_matching = False
+            self.makeup_busy = False
 
     def reset_app_settings(self) -> dict[str, Any]:
         self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]
@@ -3080,6 +3135,528 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "items": [], "count": 0}
 
+    # ---------- 账户级弹窗已读偏好 ----------
+    _ALLOWED_PREF_KEYS = ("unmatched_remove_ack", "manual_entry_save_ack")
+
+    def get_account_prefs(self) -> dict[str, Any]:
+        defaults = {k: False for k in self._ALLOWED_PREF_KEYS}
+        ap = get_account_paths()
+        if ap.account_prefs_json.is_file():
+            try:
+                raw = json.loads(ap.account_prefs_json.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k in self._ALLOWED_PREF_KEYS:
+                        if k in raw:
+                            defaults[k] = bool(raw[k])
+            except Exception:
+                pass
+        return {"ok": True, "prefs": defaults}
+
+    def set_account_pref(self, key: str, value: bool) -> dict[str, Any]:
+        k = str(key or "").strip()
+        if k not in self._ALLOWED_PREF_KEYS:
+            return {"ok": False, "error": "不支持的偏好键"}
+        cur = self.get_account_prefs()["prefs"]
+        cur[k] = bool(value)
+        ap = get_account_paths()
+        ap.account_prefs_json.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ap.account_prefs_json.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(ap.account_prefs_json)
+        return {"ok": True, "prefs": cur}
+
+    # ---------- 衣柜 / 妆容原子写盘辅助 ----------
+    def _write_wardrobe_files(
+        self,
+        ap: Any,
+        account_items: dict[str, dict[str, Any]],
+        unmatched_count: int | None = None,
+    ) -> dict[str, Any]:
+        result_list = sorted(
+            account_items.values(),
+            key=lambda x: (int(x.get("category_id") or 0), str(x.get("id") or "")),
+        )
+        matched_icon_ids: set[str] = set()
+        for it in result_list:
+            for iid in it.get("owned_icon_ids") or []:
+                matched_icon_ids.add(str(iid))
+        glowed_up_cnt = sum(1 for x in result_list if x.get("glowed_up"))
+        base_plus_glow_cnt = len(result_list) + glowed_up_cnt
+
+        prev_summary: dict[str, Any] = {}
+        if ap.my_wardrobe_json.is_file():
+            try:
+                prev_summary = json.loads(ap.my_wardrobe_json.read_text(encoding="utf-8"))
+            except Exception:
+                prev_summary = {}
+        um_cnt = int(prev_summary.get("unmatched_count", 0) or 0) if unmatched_count is None else int(unmatched_count)
+        summary = {
+            **prev_summary,
+            "matched_clothes_count": len(result_list),
+            "glowed_up_count": glowed_up_cnt,
+            "base_plus_glow_count": base_plus_glow_cnt,
+            "matched_variants_total_count": len(matched_icon_ids),
+            "unmatched_count": um_cnt,
+            "wardrobe": result_list,
+        }
+        ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
+        tmp_j = ap.my_wardrobe_json.with_suffix(".tmp")
+        tmp_j.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_j.replace(ap.my_wardrobe_json)
+
+        tmp_c = ap.my_wardrobe_csv.with_suffix(".tmp")
+        with tmp_c.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                [
+                    "id", "name", "category_name", "rarity", "suit_name", "glowed_up",
+                    "evolution_stage", "matched_variants", "tag_ids",
+                    "dyeable", "palette_names", "max_score",
+                ]
+            )
+            for item in result_list:
+                pal_names: list[str] = []
+                if item.get("dye_palettes"):
+                    for tier_pals in item["dye_palettes"].values():
+                        for p in tier_pals:
+                            if p["name"] not in pal_names:
+                                pal_names.append(p["name"])
+                writer.writerow(
+                    [
+                        item["id"], item["name"], item["category_name"],
+                        item.get("rarity", ""),
+                        item["suit"]["name"] if isinstance(item.get("suit"), dict) else "",
+                        item.get("glowed_up", False), item.get("evolution_stage", 0),
+                        " | ".join(item.get("matched_variants") or []),
+                        ",".join(str(t) for t in (item.get("tag_ids") or [])),
+                        item.get("dyeable", False), " | ".join(pal_names), item.get("max_score", 0),
+                    ]
+                )
+        tmp_c.replace(ap.my_wardrobe_csv)
+        return summary
+
+    def _write_makeups_files(
+        self,
+        ap: Any,
+        account_items: dict[str, dict[str, Any]],
+        unmatched_count: int | None = None,
+    ) -> dict[str, Any]:
+        result_list = sorted(
+            account_items.values(),
+            key=lambda x: (int(x.get("category_index", 0) or 0), -(int(x.get("rarity") or 0)), str(x.get("id") or "")),
+        )
+        by_cat: dict[str, int] = {}
+        for x in result_list:
+            cn = str(x.get("category_name") or "")
+            by_cat[cn] = by_cat.get(cn, 0) + 1
+        prev_summary: dict[str, Any] = {}
+        if ap.my_makeups_json.is_file():
+            try:
+                prev_summary = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
+            except Exception:
+                prev_summary = {}
+        um_cnt = int(prev_summary.get("unmatched_count", 0) or 0) if unmatched_count is None else int(unmatched_count)
+        summary = {
+            **prev_summary,
+            "matched_makeups_count": len(result_list),
+            "by_category": by_cat,
+            "unmatched_count": um_cnt,
+            "makeups": result_list,
+        }
+        ap.my_makeups_json.parent.mkdir(parents=True, exist_ok=True)
+        tmp_j = ap.my_makeups_json.with_suffix(".tmp")
+        tmp_j.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_j.replace(ap.my_makeups_json)
+
+        tmp_c = ap.my_makeups_csv.with_suffix(".tmp")
+        with tmp_c.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
+            for it in result_list:
+                w.writerow(
+                    [
+                        it["id"], it["name"], it["category_name"], it.get("rarity", ""),
+                        it.get("style_zh", ""), it.get("set_name", ""), it.get("is_evolved", False), it.get("max_score", 0),
+                    ]
+                )
+        tmp_c.replace(ap.my_makeups_csv)
+        return summary
+
+    def _normalize_cloth_entry(
+        self,
+        base_cloth: dict[str, Any],
+        prev_entry: dict[str, Any] | None,
+        glowed_up: bool,
+        evolution_stage: int,
+    ) -> dict[str, Any]:
+        base_id = str(base_cloth["id"])
+        has_glow = bool(isinstance(base_cloth.get("glow_up"), dict) and base_cloth["glow_up"].get("id"))
+        max_evo = max((int(ev.get("stage", 0) or 0) for ev in (base_cloth.get("evolutions") or [])), default=0)
+        clean_glow = bool(glowed_up) and has_glow
+        clean_evo = max(0, min(int(evolution_stage or 0), max_evo))
+
+        clean_ids: list[str] = [base_id]
+        clean_vars: list[str] = [str(base_cloth.get("name") or "")]
+        if clean_glow:
+            gu = base_cloth["glow_up"]
+            gid = str(gu.get("id") or "")
+            if gid and gid not in clean_ids:
+                clean_ids.append(gid)
+            gnm = str(gu.get("name") or "")
+            if gnm and gnm not in clean_vars:
+                clean_vars.append(gnm)
+        if clean_evo > 0:
+            for ev in sorted(base_cloth.get("evolutions") or [], key=lambda x: int(x.get("stage", 0) or 0)):
+                st = int(ev.get("stage", 0) or 0)
+                if 0 < st <= clean_evo:
+                    ev_id = str(ev.get("id") or "")
+                    if ev_id and ev_id not in clean_ids:
+                        clean_ids.append(ev_id)
+                    ev_nm = str(ev.get("name") or "")
+                    if ev_nm and ev_nm not in clean_vars:
+                        clean_vars.append(ev_nm)
+
+        base_entry = dict(prev_entry) if isinstance(prev_entry, dict) else {}
+        base_entry.update(
+            {
+                "id": base_id,
+                "name": base_cloth.get("name", ""),
+                "category_id": base_cloth.get("category_id", ""),
+                "category_name": base_cloth.get("category_name", ""),
+                "rarity": base_cloth.get("version"),
+                "suit": base_cloth.get("suit"),
+                "tag_ids": base_cloth.get("tag_ids", []),
+                "owned": True,
+                "glowed_up": clean_glow,
+                "evolution_stage": clean_evo,
+                "owned_icon_ids": clean_ids,
+                "matched_variants": clean_vars,
+                "max_score": float(base_entry.get("max_score", 0.0) or 0.0),
+                "dyeable": bool(base_cloth.get("dyeable", False)),
+                "dye_palettes": base_cloth.get("dye_palettes"),
+            }
+        )
+        return base_entry
+
+    def _load_wardrobe_dict(self, ap: Any) -> dict[str, dict[str, Any]]:
+        items: dict[str, dict[str, Any]] = {}
+        if ap.my_wardrobe_json.is_file():
+            try:
+                raw = json.loads(ap.my_wardrobe_json.read_text(encoding="utf-8"))
+                wlist = raw.get("wardrobe", []) if isinstance(raw, dict) else []
+                for it in wlist:
+                    if isinstance(it, dict) and it.get("id"):
+                        items[str(it["id"])] = dict(it)
+            except Exception:
+                pass
+        return items
+
+    def _load_makeups_dict(self, ap: Any) -> dict[str, dict[str, Any]]:
+        items: dict[str, dict[str, Any]] = {}
+        if ap.my_makeups_json.is_file():
+            try:
+                raw = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
+                mlist = raw.get("makeups", []) if isinstance(raw, dict) else []
+                for it in mlist:
+                    if isinstance(it, dict) and it.get("id"):
+                        items[str(it["id"])] = dict(it)
+            except Exception:
+                pass
+        return items
+
+    # ---------- 未匹配区域手动解决（服装 + 妆容） ----------
+    def resolve_unmatched_cloth(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            uid = str(payload.get("uid") or "").strip()
+            action = str(payload.get("action") or "").strip()
+            if not uid or action not in ("ignore", "assign"):
+                return {"ok": False, "error": "参数无效"}
+            ap = get_account_paths()
+            if not ap.unmatched_json.is_file():
+                return {"ok": False, "error": "未找到未匹配记录"}
+            udata = json.loads(ap.unmatched_json.read_text(encoding="utf-8"))
+            prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
+            u_items = list(udata.get("items", [])) if isinstance(udata, dict) else []
+            target = next((x for x in u_items if isinstance(x, dict) and str(x.get("id")) == uid), None)
+            if not target:
+                return {"ok": False, "error": "该未匹配记录已不存在"}
+
+            self.store.reload(force=True)
+            account_items = self._load_wardrobe_dict(ap)
+            msg = "已忽略并移出未匹配区域"
+            if action == "assign":
+                cid = str(payload.get("cloth_id") or "").strip()
+                base_cloth = self.store.all_by_id.get(cid)
+                if not base_cloth:
+                    return {"ok": False, "error": "未在总库中找到指定服装"}
+                prev_it = account_items.get(cid)
+                glow = bool(payload.get("glowed_up", False)) or (bool(prev_it.get("glowed_up")) if prev_it else False)
+                evo = max(
+                    int(payload.get("evolution_stage", 0) or 0),
+                    int(prev_it.get("evolution_stage", 0) or 0) if prev_it else 0,
+                )
+                account_items[cid] = self._normalize_cloth_entry(base_cloth, prev_it, glow, evo)
+                msg = f"已手动指定为「{base_cloth.get('name', cid)}」并移出未匹配"
+
+            rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
+            fname = str(target.get("file") or "")
+            if fname:
+                try:
+                    (ap.unmatched_dir / fname).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            tmp_u = ap.unmatched_json.with_suffix(".tmp")
+            tmp_u.write_text(
+                json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp_u.replace(ap.unmatched_json)
+            self._write_wardrobe_files(ap, account_items, unmatched_count=len(rem_items))
+            self.store.reload(force=True)
+            self._push_stats()
+            return {"ok": True, "remaining": len(rem_items), "message": msg}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def resolve_unmatched_makeup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            uid = str(payload.get("uid") or "").strip()
+            action = str(payload.get("action") or "").strip()
+            if not uid or action not in ("ignore", "assign"):
+                return {"ok": False, "error": "参数无效"}
+            ap = get_account_paths()
+            if not ap.unmatched_makeups_json.is_file():
+                return {"ok": False, "error": "未找到妆容未匹配记录"}
+            udata = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
+            prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
+            u_items = list(udata.get("items", [])) if isinstance(udata, dict) else []
+            target = next((x for x in u_items if isinstance(x, dict) and str(x.get("id")) == uid), None)
+            if not target:
+                return {"ok": False, "error": "该未匹配记录已不存在"}
+
+            self.makeup_store.reload(force=True)
+            account_items = self._load_makeups_dict(ap)
+            msg = "已忽略并移出妆容未匹配区域"
+            if action == "assign":
+                mid = str(payload.get("makeup_id") or "").strip()
+                mk_info = self.makeup_store.all_by_id.get(mid)
+                if not mk_info:
+                    return {"ok": False, "error": "未在妆容总库中找到指定妆容"}
+                entry = dict(account_items.get(mid) or mk_info)
+                entry["owned"] = True
+                entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
+                account_items[mid] = entry
+                msg = f"已手动指定为「{mk_info.get('name', mid)}」并移出未匹配"
+
+            rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
+            fname = str(target.get("file") or "")
+            if fname:
+                try:
+                    (ap.unmatched_makeups_dir / fname).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            tmp_u = ap.unmatched_makeups_json.with_suffix(".tmp")
+            tmp_u.write_text(
+                json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp_u.replace(ap.unmatched_makeups_json)
+            self._write_makeups_files(ap, account_items, unmatched_count=len(rem_items))
+            self.makeup_store.reload(force=True)
+            self._push_stats()
+            return {"ok": True, "remaining": len(rem_items), "message": msg}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------- 手动录入（衣柜 + 妆容总和） ----------
+    def get_manual_catalog_meta(self) -> dict[str, Any]:
+        self.store.reload(force=False)
+        self.makeup_store.reload(force=False)
+        cloth_cats: list[str] = []
+        seen_c: set[str] = set()
+        for c in self.store.all_clothes:
+            cn = str(c.get("category_name") or "").strip()
+            if cn and cn not in seen_c:
+                seen_c.add(cn)
+                cloth_cats.append(cn)
+        cloth_cats.sort()
+        makeup_cats: list[str] = []
+        seen_m: set[str] = set()
+        for m in self.makeup_store.all_makeups:
+            mn = str(m.get("category_name") or "").strip()
+            if mn and mn not in seen_m:
+                seen_m.add(mn)
+                makeup_cats.append(mn)
+        makeup_cats.sort()
+        tags = [{"id": int(k), "name": str(v)} for k, v in sorted(self.store.tag_names.items())] if hasattr(self.store, "tag_names") else []
+        if not tags and TAGS_JSON.is_file():
+            try:
+                t_raw = json.loads(TAGS_JSON.read_text(encoding="utf-8"))
+                if isinstance(t_raw, dict):
+                    tags = [{"id": int(k), "name": str(v)} for k, v in sorted(t_raw.items(), key=lambda kv: int(kv[0]))]
+                elif isinstance(t_raw, list):
+                    tags = [{"id": int(t["id"]), "name": str(t.get("name_zh") or t.get("name") or "")} for t in t_raw if isinstance(t, dict) and t.get("id") is not None]
+            except Exception:
+                tags = []
+        return {
+            "ok": True,
+            "cloth_categories": cloth_cats,
+            "makeup_categories": makeup_cats,
+            "tags": tags,
+        }
+
+    def search_manual_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            self.makeup_store.reload(force=False)
+            scope = str(params.get("scope") or "all").strip()
+            kw = str(params.get("search") or "").strip().lower()
+            owned_filter = str(params.get("owned_filter") or "all").strip()
+            cats = [str(x).strip() for x in (params.get("categories") or []) if str(x).strip()]
+            cloth_cat_set = {c for c in cats if not c.startswith("妆容/")}
+            makeup_cat_set = {c.split("妆容/", 1)[1] for c in cats if c.startswith("妆容/")}
+            tag_ids = {int(t) for t in (params.get("tag_ids") or []) if str(t).isdigit()}
+            page = max(1, int(params.get("page", 1) or 1))
+            page_size = max(12, min(120, int(params.get("page_size", 48) or 48)))
+
+            results: list[dict[str, Any]] = []
+            if scope in ("all", "clothes"):
+                for item in self.store.all_clothes:
+                    cid = str(item.get("id") or "")
+                    cname = str(item.get("category_name") or "")
+                    if cats and cname not in cloth_cat_set:
+                        continue
+                    my_rec = self.store.my_by_id.get(cid)
+                    is_owned = my_rec is not None
+                    if owned_filter == "owned" and not is_owned:
+                        continue
+                    if owned_filter == "unowned" and is_owned:
+                        continue
+                    if tag_ids:
+                        item_tags = {int(t) for t in (item.get("tag_ids") or []) if str(t).isdigit()}
+                        if not tag_ids.issubset(item_tags):
+                            continue
+                    nm = str(item.get("name") or "")
+                    suit_obj = item.get("suit")
+                    suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+                    if kw and kw not in f"{nm} {suit_nm} {cname} {cid}".lower():
+                        continue
+                    glowed = bool(my_rec.get("glowed_up")) if my_rec else False
+                    evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0
+                    results.append({
+                        "kind": "cloth",
+                        "id": cid,
+                        "name": nm,
+                        "category_name": cname,
+                        "suit_name": suit_nm,
+                        "rarity": int(item.get("version") or item.get("rarity") or 0),
+                        "owned": is_owned,
+                        "glowed_up": glowed,
+                        "evolution_stage": evo,
+                        "has_glow_up": bool(isinstance(item.get("glow_up"), dict) and item["glow_up"].get("id")),
+                        "max_evo": max((int(ev.get("stage", 0) or 0) for ev in (item.get("evolutions") or [])), default=0),
+                        "thumb_url": f"/images/clothes/{cid}.webp",
+                    })
+            if scope in ("all", "makeups") and not tag_ids:
+                for m in self.makeup_store.all_makeups:
+                    mid = str(m.get("id") or "")
+                    mcat = str(m.get("category_name") or "")
+                    if cats and mcat not in makeup_cat_set:
+                        continue
+                    is_owned = mid in self.makeup_store.my_by_id
+                    if owned_filter == "owned" and not is_owned:
+                        continue
+                    if owned_filter == "unowned" and is_owned:
+                        continue
+                    nm = str(m.get("name") or "")
+                    snm = str(m.get("set_name") or "")
+                    if kw and kw not in f"{nm} {snm} {mcat} {mid}".lower():
+                        continue
+                    results.append({
+                        "kind": "makeup",
+                        "id": mid,
+                        "name": nm,
+                        "category_name": f"妆容/{mcat}",
+                        "suit_name": snm,
+                        "rarity": int(m.get("rarity") or 0),
+                        "owned": is_owned,
+                        "glowed_up": False,
+                        "evolution_stage": 0,
+                        "has_glow_up": False,
+                        "max_evo": 0,
+                        "thumb_url": f"/images/makeups/{mid}.webp",
+                    })
+
+            total = len(results)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            page = min(page, total_pages)
+            start = (page - 1) * page_size
+            return {
+                "ok": True,
+                "items": results[start : start + page_size],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "total": 0, "page": 1, "total_pages": 1}
+
+    def save_manual_cloth_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            cid = str(payload.get("cloth_id") or "").strip()
+            owned = bool(payload.get("owned", False))
+            glowed_up = bool(payload.get("glowed_up", False))
+            evo_stage = int(payload.get("evolution_stage", 0) or 0)
+            self.store.reload(force=True)
+            base_cloth = self.store.all_by_id.get(cid)
+            if not base_cloth:
+                return {"ok": False, "error": "未在总库中找到该服装"}
+            ap = get_account_paths()
+            account_items = self._load_wardrobe_dict(ap)
+            if not owned:
+                account_items.pop(cid, None)
+                msg = f"已将「{base_cloth.get('name', cid)}」设为未拥有"
+            else:
+                account_items[cid] = self._normalize_cloth_entry(
+                    base_cloth, account_items.get(cid), glowed_up, evo_stage
+                )
+                msg = f"已保存「{base_cloth.get('name', cid)}」录入状态"
+            self._write_wardrobe_files(ap, account_items)
+            self.store.reload(force=True)
+            self._push_stats()
+            detail = self.store.get_cloth_detail(cid)
+            return {"ok": True, "message": msg, "detail": detail}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_manual_makeup_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            mid = str(payload.get("makeup_id") or "").strip()
+            owned = bool(payload.get("owned", False))
+            self.makeup_store.reload(force=True)
+            mk_info = self.makeup_store.all_by_id.get(mid)
+            if not mk_info:
+                return {"ok": False, "error": "未在妆容总库中找到该妆容"}
+            ap = get_account_paths()
+            account_items = self._load_makeups_dict(ap)
+            if not owned:
+                account_items.pop(mid, None)
+                msg = f"已将「{mk_info.get('name', mid)}」设为未拥有"
+            else:
+                entry = dict(account_items.get(mid) or mk_info)
+                entry["owned"] = True
+                entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
+                account_items[mid] = entry
+                msg = f"已保存「{mk_info.get('name', mid)}」录入状态"
+            self._write_makeups_files(ap, account_items)
+            self.makeup_store.reload(force=True)
+            self._push_stats()
+            detail = self.makeup_store.get_detail(mid)
+            return {"ok": True, "message": msg, "detail": detail}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
         try:
             if not isinstance(target_item, dict):
@@ -3280,8 +3857,8 @@ class Nikki5App:
         if self._stream_matcher is None:
             return ""
         if self._stream_submitted == 0:
-            return "边录边匹配 · 正在后台预热总库..."
-        return f"边录边匹配 · 后台已匹配 {self._stream_matched_done}/{self._stream_submitted} 区"
+            return "三线并发 · 正在后台预热总库..."
+        return f"三线并发 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 审查 {self._stream_reviewed_done}"
 
     def update_progress(self, pct: float, text: str) -> None:
         pct_clamped = max(0.0, min(100.0, float(pct)))
@@ -3296,10 +3873,12 @@ class Nikki5App:
 
     def _on_session_start(self, session_dir, incremental: bool = False) -> None:
         self._stream_matched_done = 0
+        self._stream_reviewed_done = 0
         self._stream_submitted = 0
         sm = StreamingMatcher(
             session_dir=session_dir,
             on_folder_matched=self._on_stream_folder_matched,
+            on_folder_reviewed=self._on_stream_folder_reviewed,
             max_workers=4,
             incremental=incremental,
         )
@@ -3334,7 +3913,20 @@ class Nikki5App:
     def _on_stream_folder_matched(self, matched_done: int, submitted: int, cat_name: str) -> None:
         self._stream_matched_done = matched_done
         self._stream_submitted = max(self._stream_submitted, submitted)
-        sub_txt = f"边录边匹配 · 已匹配 {matched_done}/{submitted} 区（{cat_name}）"
+        sub_txt = f"三线并发 · 匹配 {matched_done}/{submitted} · 审查 {self._stream_reviewed_done}（{cat_name}）"
+        if self.overlay.ball:
+            short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
+            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+
+    def _on_stream_folder_reviewed(
+        self, reviewed_done: int, submitted: int, cat_name: str, stats: dict[str, int]
+    ) -> None:
+        self._stream_reviewed_done = reviewed_done
+        self._stream_submitted = max(self._stream_submitted, submitted)
+        rep = int(stats.get("rescued", 0)) + int(stats.get("repaired_variant", 0))
+        ign = int(stats.get("ignored_base", 0))
+        tail = f"修复{rep}/忽略{ign}" if (rep or ign) else "已复核"
+        sub_txt = f"三线并发 · 匹配 {self._stream_matched_done}/{submitted} · 审查 {reviewed_done}（{cat_name} {tail}）"
         if self.overlay.ball:
             short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
             self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))

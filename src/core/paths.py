@@ -69,6 +69,7 @@ APP_SETTINGS_JSON = ROOT_DIR / "app_settings.json"
 # 多本地账号注册表与隔离数据目录
 ACCOUNTS_JSON = DATA_DIR / "accounts.json"
 ACCOUNTS_DIR = DATA_DIR / "accounts"
+ACCOUNT_PREFS_JSON = DATA_DIR / "account_prefs.json"
 
 # 服务页面本地可编辑内容目录（教程图片、隐私政策、注意事项、联系方式）
 SERVICE_DIR = ROOT_DIR / "service"

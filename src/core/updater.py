@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 
 def _open_url_resilient(

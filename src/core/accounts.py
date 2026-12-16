@@ -11,6 +11,7 @@ from typing import Any
 from .paths import (
     ACCOUNTS_DIR,
     ACCOUNTS_JSON,
+    ACCOUNT_PREFS_JSON,
     CAPTURES_DIR,
     CAPTURES_MAKEUP_DIR,
     MAKEUP_META_JSON,
@@ -44,6 +45,7 @@ class AccountPaths:
     unmatched_makeups_dir: Path
     captures_dir: Path
     captures_makeup_dir: Path
+    account_prefs_json: Path
 
 
 _LOCK = threading.Lock()
@@ -154,6 +156,7 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
             unmatched_makeups_dir=UNMATCHED_MAKEUPS_DIR,
             captures_dir=CAPTURES_DIR,
             captures_makeup_dir=CAPTURES_MAKEUP_DIR,
+            account_prefs_json=ACCOUNT_PREFS_JSON,
         )
     base = ACCOUNTS_DIR / aid
     return AccountPaths(
@@ -169,6 +172,7 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
         unmatched_makeups_dir=base / "unmatched_makeups",
         captures_dir=base / "captures",
         captures_makeup_dir=base / "captures_makeup",
+        account_prefs_json=base / "account_prefs.json",
     )
 
 
@@ -331,4 +335,5 @@ def get_account_personal_file_names() -> tuple[str, ...]:
         "warehouse.json",
         "unmatched.json",
         "unmatched_makeups.json",
+        "account_prefs.json",
     )
