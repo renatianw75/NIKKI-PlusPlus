@@ -1,6 +1,7 @@
 /* ==================== 4 套差异化主题系统（2 亮 + 2 暗） ==================== */
 :root,
 [data-theme="atelier"] {
+  color-scheme: light;
   --ink: #291A22;
   --ink-muted: #765866;
   --accent: #B54468;
@@ -53,6 +54,7 @@
 
 /* 主题 2：星夜祈愿（暗色 · 午夜星绒 + 香槟金 + 星雾粉） */
 [data-theme="starlight"] {
+  color-scheme: dark;
   --ink: #F4EFEA;
   --ink-muted: #A99FB8;
   --accent: #E2759E;
@@ -96,6 +98,7 @@
 
 /* 主题 3：花愿晴空（亮色 · 晨雾天青 + 琉璃蓝 + 淡金） */
 [data-theme="wishing"] {
+  color-scheme: light;
   --ink: #1C2736;
   --ink-muted: #586B82;
   --accent: #386EA8;
@@ -139,6 +142,7 @@
 
 /* 主题 4：绯红丝绒（暗色 · 高定酒红丝绒 + 鎏金 + 玫瑰珍珠） */
 [data-theme="velvet"] {
+  color-scheme: dark;
   --ink: #FAF0EC;
   --ink-muted: #C29FA9;
   --accent: #E285A4;
@@ -5425,7 +5429,7 @@ html, body {
   background: transparent;
   border: none;
   outline: none;
-  color: inherit;
+  color: var(--ink, inherit);
   font: inherit;
   cursor: pointer;
 }
@@ -5434,7 +5438,14 @@ html, body {
   border-radius: 10px;
   border: 1px solid var(--border, rgba(236, 72, 153, 0.28));
   background: var(--card-bg, rgba(255, 255, 255, 0.8));
+  color: var(--ink, inherit);
   min-width: 150px;
+}
+select option,
+.home-lang-select option,
+.lang-select-input option {
+  background-color: var(--surface-base);
+  color: var(--ink);
 }
 .account-empty-card {
   grid-column: 1 / -1;

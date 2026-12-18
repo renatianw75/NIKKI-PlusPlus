@@ -9,15 +9,15 @@
     "ja": "v1.2.0 アップデート内容：\n1. 全サーバー・4言語対応：中国本土、香港/マカオ/台湾、アジア、欧州、北米の5サーバーと、簡体字中国語・繁体字中国語・英語・日本語の4言語に対応。多言語横断検索に対応し、ホームや設定からいつでも言語を切り替えられます（既存アカウントは中国本土サーバーへ自動移行されます）。\n2. クロスサーバーコーデコード解析：どのサーバーのコーデコードでも一括解析し、手持ちのクローゼットから染色参考や代用候補を提案します。倉庫保存後はサーバータグが自動表示されます。\n3. 利便性・取り込み改善：「入手先」一覧に「状態編集」ボタンを追加し、チュートリアルを多言語ドキュメント版へ刷新。差分更新の判定精度を向上し、不要な件数表記を整理しました。"
   },
   "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.0/winupdate.zip",
-  "sha256": "5df161732c36bf963bfaca1a13109283586aca67574ecb569bbb59abd47af2c4",
+  "sha256": "419021881bd079d929e4c84015a62da1cf1fbdb6256665cd66cafaeb2ac94a3f",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/winupdate.zip?v=1.2.0",
-      "sha256": "5df161732c36bf963bfaca1a13109283586aca67574ecb569bbb59abd47af2c4"
+      "sha256": "419021881bd079d929e4c84015a62da1cf1fbdb6256665cd66cafaeb2ac94a3f"
     },
     {
       "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.0/NIKKI++_v1.2.0_Windows.zip",
-      "sha256": "2c915a05e1f73b95f99d1ec87c4121a3017052a9e176611448b2907f809b9aea"
+      "sha256": "8e966cca188b3aa2de0a0681120dc812a8b9f991be1be697c82625e4ed4882fd"
     }
   ]
 }

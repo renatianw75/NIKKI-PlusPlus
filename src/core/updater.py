@@ -85,14 +85,29 @@ def _open_url_resilient(
 # 远程更新清单地址（已在上方定义 GITHUB_MANIFEST_URL / R2_MANIFEST_URL）
 
 
+OBSOLETE_UPDATE_FILES: tuple[str, ...] = (
+    "卸载NIKKI++.exe",
+)
+
+
 def cleanup_old_update_files(base_dir: Path | None = None) -> int:
-    """清理上次热更新替换可执行文件/DLL 后遗留的 .old 临时文件。"""
+    """清理上次热更新替换可执行文件/DLL 后遗留的 .old 临时文件及旧版废弃文件。"""
     root = (base_dir or ROOT_DIR).resolve()
     removed = 0
     for old_p in root.rglob("*.old"):
         try:
             if old_p.is_file():
                 old_p.unlink()
+                removed += 1
+        except Exception:
+            pass
+    for rel_name in OBSOLETE_UPDATE_FILES:
+        obs_p = (root / rel_name).resolve()
+        if not obs_p.is_relative_to(root):
+            continue
+        try:
+            if obs_p.is_file():
+                obs_p.unlink()
                 removed += 1
         except Exception:
             pass
@@ -410,6 +425,15 @@ def apply_update(
                         last_ext_emit = now
                         pct = int(idx * 100 / total_members)
                         progress_cb("extracting", pct, f"正在更新 {pct}%")
+        for rel_name in OBSOLETE_UPDATE_FILES:
+            obs_p = (root_resolved / rel_name).resolve()
+            if not obs_p.is_relative_to(root_resolved):
+                continue
+            try:
+                if obs_p.is_file():
+                    obs_p.unlink()
+            except Exception:
+                pass
         if progress_cb:
             progress_cb("done", 100, "更新完成")
         msg = f"更新已完成（已更新 {updated_files} 个文件，已保留全部个人数据与设置）"
