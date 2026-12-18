@@ -51,13 +51,22 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageTk
 import webview
 
 from core.accounts import (
+    VALID_REGIONS,
     create_account as _acc_create,
     delete_account as _acc_delete,
     get_account_paths,
+    has_active_account,
     list_accounts_with_stats as _acc_list_with_stats,
     reload_accounts,
     rename_account as _acc_rename,
     switch_account as _acc_switch,
+)
+from core.i18n import (
+    LANG_LABELS,
+    SUPPORTED_LANGS,
+    detect_system_language,
+    get_item_locale_manager,
+    normalize_lang_code,
 )
 import csv
 from core.gallery import (
@@ -200,6 +209,8 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "ack_privacy_notice_forever": False,
     "ack_tutorial_forever": False,
     "startup_notice_ack_version": "",
+    "ui_language": "",
+    "item_language": "follow",
 }
 
 DEFAULT_APPEARANCE: dict[str, Any] = {
@@ -332,8 +343,11 @@ class _WardrobeStore:
         tag_mode: str = "any",
         user_meta: dict[str, Any] | None = None,
         source_groups: list[str] | None = None,
+        item_lang: str = "zh",
     ) -> dict[str, Any]:
         self.reload(force=force)
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
         kw = (search or "").strip().lower()
         custom_names = ((user_meta or {}).get("custom_names") or {}).get("cloth") or {}
         fav_set = set(((user_meta or {}).get("favorites") or {}).get("cloth") or [])
@@ -451,8 +465,19 @@ class _WardrobeStore:
                 continue
             cname_custom = str(custom_names.get(cid) or "")
             if kw:
-                name_hit = kw in item.get("name", "").lower() or (cname_custom and kw in cname_custom.lower())
-                suit_hit = bool(item.get("suit") and kw in item["suit"].get("name", "").lower())
+                name_hit = (
+                    kw in item.get("name", "").lower()
+                    or (cname_custom and kw in cname_custom.lower())
+                    or loc.item_matches_query(cid, kw)
+                )
+                suit_obj_q = full.get("suit") or item.get("suit")
+                suit_hit = bool(
+                    isinstance(suit_obj_q, dict)
+                    and (
+                        kw in str(suit_obj_q.get("name", "")).lower()
+                        or (suit_obj_q.get("id") and loc.suit_matches_query(suit_obj_q["id"], kw))
+                    )
+                )
                 if not (name_hit or suit_hit):
                     continue
             filtered.append(item)
@@ -473,19 +498,25 @@ class _WardrobeStore:
             evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else int(item.get("evolution_stage", 0) or 0)
             rarity_val = item.get("rarity") or full.get("rarity") or full.get("version")
             cname = item.get("category_name", "")
-            cshort = cname.split("/")[-1] if "/" in cname else cname
+            cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
             item_sources = [str(s).strip() for s in (full.get("sources_zh") or []) if str(s).strip()]
             cname_custom = str(custom_names.get(cid) or "")
             suit_obj = full.get("suit") or item.get("suit")
+            loc_name = loc.item_name(cid, lang, item.get("name", ""))
+            loc_suit = (
+                loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+                if isinstance(suit_obj, dict)
+                else ""
+            )
             out_items.append(
                 {
                     "id": cid,
-                    "name": item.get("name", ""),
+                    "name": loc_name,
                     "custom_name": cname_custom,
-                    "display_name": cname_custom or item.get("name", ""),
+                    "display_name": cname_custom or loc_name,
                     "favorited": cid in fav_set,
-                    "suit_name": suit_obj.get("name", "") if isinstance(suit_obj, dict) else "",
-                    "rarity_str": format_rarity(rarity_val) or "未知",
+                    "suit_name": loc_suit,
+                    "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
                     "category_short": cshort,
                     "owned": owned,
                     "glowed_up": glowed,
@@ -506,7 +537,7 @@ class _WardrobeStore:
             "items": out_items,
         }
 
-    def get_cloth_detail(self, cloth_id: str) -> dict[str, Any] | None:
+    def get_cloth_detail(self, cloth_id: str, item_lang: str = "zh") -> dict[str, Any] | None:
         self.reload(force=False)
         cid = str(cloth_id)
         full = self.all_by_id.get(cid)
@@ -515,6 +546,8 @@ class _WardrobeStore:
         if not item:
             return None
         info = full or item
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
 
         is_owned = bool(my_rec) or bool(item.get("owned"))
         is_glowed = bool(my_rec.get("glowed_up")) if my_rec else bool(item.get("glowed_up"))
@@ -522,9 +555,12 @@ class _WardrobeStore:
 
         suit_obj = info.get("suit")
         suit_completed = bool(suit_obj and str(suit_obj.get("id", "")) in self.completed_suit_ids)
-        suit_display = suit_obj["name"] if suit_obj else "单品"
-        if suit_obj and suit_completed:
-            suit_display += "（已集齐）"
+        loc_suit = (
+            loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+            if isinstance(suit_obj, dict)
+            else ""
+        )
+        suit_display = loc_suit if loc_suit else ""
 
         rarity_val = info.get("rarity") or info.get("version")
         badges = []
@@ -555,7 +591,7 @@ class _WardrobeStore:
             {
                 "tag": "原色",
                 "id": str(info["id"]),
-                "name": info.get("name", ""),
+                "name": loc.item_name(str(info["id"]), lang, info.get("name", "")),
                 "owned": (str(info["id"]) in owned_ids) if has_exact_ids else is_owned,
                 "img_url": f"/images/clothes/{info['id']}.webp",
             }
@@ -567,7 +603,7 @@ class _WardrobeStore:
                 {
                     "tag": "焕新",
                     "id": gid,
-                    "name": gu.get("name", ""),
+                    "name": loc.item_name(gid, lang, gu.get("name", "")),
                     "owned": (gid in owned_ids) if has_exact_ids else is_glowed,
                     "img_url": f"/images/clothes/{gid}.webp",
                 }
@@ -579,7 +615,7 @@ class _WardrobeStore:
                 {
                     "tag": f"进化{ev_st}",
                     "id": ev_id,
-                    "name": ev.get("name", ""),
+                    "name": loc.item_name(ev_id, lang, ev.get("name", "")),
                     "owned": (ev_id in owned_ids) if has_exact_ids else (evo_stage >= ev_st and ev_st > 0),
                     "img_url": f"/images/clothes/{ev_id}.webp",
                 }
@@ -607,7 +643,7 @@ class _WardrobeStore:
                     colors.append(raw_hex if ok else _mute_hex(raw_hex))
                 entry = {
                     "id": int(pid) if str(pid).isdigit() else pid,
-                    "name": pal.get("name", ""),
+                    "name": loc.palette_name(pid, lang, pal.get("name", "")),
                     "tier_label": ok_txt if ok else lock_txt,
                     "colors": colors,
                 }
@@ -616,23 +652,32 @@ class _WardrobeStore:
                 else:
                     locked_palettes.append(entry)
 
+        raw_cname = info.get("category_name", "")
+        raw_tids = info.get("tag_ids") or []
+        raw_tags = format_tags(raw_tids)
+        loc_tags = [
+            loc.tag_name(tid, lang, raw_tags[idx] if idx < len(raw_tags) else "")
+            for idx, tid in enumerate(raw_tids)
+        ] or raw_tags
         return {
             "id": cid,
-            "name": info.get("name", ""),
-            "category_name": info.get("category_name", ""),
-            "rarity_str": format_rarity(rarity_val) or "未知",
+            "name": loc.item_name(cid, lang, info.get("name", "")),
+            "category_name": raw_cname,
+            "category_label": loc.category_name(raw_cname, lang),
+            "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
             "suit_display": suit_display,
+            "suit_completed": suit_completed,
             "owned": is_owned,
             "glowed_up": is_glowed,
             "evolution_stage": evo_stage,
             "badges": badges,
-            "tags": format_tags(info.get("tag_ids")),
+            "tags": loc_tags,
             "img_url": f"/images/clothes/{cid}.webp",
             "variants": variants,
             "unlocked_palettes": unlocked_palettes,
             "locked_palettes": locked_palettes,
             "sources": [str(s).strip() for s in (info.get("sources_zh") or []) if str(s).strip()],
-            "is_accessory": bool(str(info.get("category_name") or "").startswith("饰品/")),
+            "is_accessory": bool(str(raw_cname).startswith("饰品/")),
         }
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
@@ -768,8 +813,11 @@ class _MakeupStore:
         styles: list[str] | None = None,
         user_meta: dict[str, Any] | None = None,
         source_groups: list[str] | None = None,
+        item_lang: str = "zh",
     ) -> dict[str, Any]:
         self.reload(force=force)
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
         kw = (search or "").strip().lower()
         custom_names = ((user_meta or {}).get("custom_names") or {}).get("makeup") or {}
         fav_set = set(((user_meta or {}).get("favorites") or {}).get("makeup") or [])
@@ -857,7 +905,14 @@ class _MakeupStore:
                 continue
             mname_custom = str(custom_names.get(mid) or "")
             if kw:
-                if kw not in full.get("name", "").lower() and kw not in full.get("set_name", "").lower() and (not mname_custom or kw not in mname_custom.lower()):
+                mk_hit = (
+                    kw in full.get("name", "").lower()
+                    or kw in full.get("set_name", "").lower()
+                    or (mname_custom and kw in mname_custom.lower())
+                    or loc.makeup_matches_query(mid, kw)
+                    or (full.get("set_id") and loc.makeup_matches_query(full["set_id"], kw))
+                )
+                if not mk_hit:
                     continue
             filtered.append(full)
 
@@ -865,38 +920,48 @@ class _MakeupStore:
         total_pages = max(1, (total + page_size - 1) // page_size) if total else 0
         page = max(0, min(page, max(0, total_pages - 1)))
         chunk = filtered[page * page_size : (page + 1) * page_size]
+        items_out = []
+        for m in chunk:
+            mid_s = str(m["id"])
+            loc_mname = loc.makeup_name(mid_s, lang, m.get("name", ""))
+            loc_sname = loc.makeup_name(m.get("set_id", ""), lang, m.get("set_name", "")) if m.get("set_id") else m.get("set_name", "")
+            cname_m = m.get("category_name", "")
+            items_out.append(
+                {
+                    "id": mid_s,
+                    "name": loc_mname,
+                    "custom_name": str(custom_names.get(mid_s) or ""),
+                    "display_name": str(custom_names.get(mid_s) or "") or loc_mname,
+                    "favorited": mid_s in fav_set,
+                    "set_name": loc_sname,
+                    "category_name": cname_m,
+                    "category_label": loc.category_name(cname_m, lang),
+                    "rarity_str": loc.rarity_label(m.get("rarity"), lang) or "未知",
+                    "style_zh": m.get("style_zh", ""),
+                    "style_label": loc.style_name(m.get("style_zh", ""), lang),
+                    "is_evolved": bool(m.get("is_evolved")),
+                    "owned": mid_s in self.my_by_id,
+                    "sources": [str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()],
+                    "source_groups": _classify_source_groups([str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()]),
+                    "thumb_url": f"/images/makeups/{m['id']}.webp",
+                }
+            )
         return {
             "source": source,
             "counts": counts,
             "total": total,
             "page": page,
             "total_pages": total_pages,
-            "items": [
-                {
-                    "id": str(m["id"]),
-                    "name": m.get("name", ""),
-                    "custom_name": str(custom_names.get(str(m["id"])) or ""),
-                    "display_name": str(custom_names.get(str(m["id"])) or "") or m.get("name", ""),
-                    "favorited": str(m["id"]) in fav_set,
-                    "set_name": m.get("set_name", ""),
-                    "category_name": m.get("category_name", ""),
-                    "rarity_str": format_rarity(m.get("rarity")) or "未知",
-                    "style_zh": m.get("style_zh", ""),
-                    "is_evolved": bool(m.get("is_evolved")),
-                    "owned": str(m["id"]) in self.my_by_id,
-                    "sources": [str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()],
-                    "source_groups": _classify_source_groups([str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()]),
-                    "thumb_url": f"/images/makeups/{m['id']}.webp",
-                }
-                for m in chunk
-            ],
+            "items": items_out,
         }
 
-    def get_detail(self, mid: str) -> dict[str, Any] | None:
+    def get_detail(self, mid: str, item_lang: str = "zh") -> dict[str, Any] | None:
         self.reload(force=False)
         m = self.all_by_id.get(str(mid)) or self.my_by_id.get(str(mid))
         if not m:
             return None
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
         owned = str(mid) in self.my_by_id
         my_rec = self.my_by_id.get(str(mid))
         set_obj = self.sets_by_id.get(str(m.get("set_id", "")))
@@ -905,11 +970,13 @@ class _MakeupStore:
             for pid in set_obj.get("piece_ids", []):
                 pm = self.all_by_id.get(str(pid))
                 if pm:
+                    pm_cat = pm.get("category_name", "")
                     set_pieces.append(
                         {
                             "id": str(pm["id"]),
-                            "name": pm.get("name", ""),
-                            "category_name": pm.get("category_name", ""),
+                            "name": loc.makeup_name(str(pm["id"]), lang, pm.get("name", "")),
+                            "category_name": pm_cat,
+                            "category_label": loc.category_name(pm_cat, lang),
                             "owned": str(pm["id"]) in self.my_by_id,
                             "img_url": f"/images/makeups/{pm['id']}.webp",
                         }
@@ -918,18 +985,21 @@ class _MakeupStore:
         if m.get("is_evolved"):
             badges.append("进化满进妆")
         if m.get("style_zh"):
-            badges.append(m["style_zh"])
+            badges.append(loc.style_name(m["style_zh"], lang))
         if m.get("version"):
             badges.append(f"v{m['version']}")
         if my_rec and my_rec.get("max_score"):
             badges.append(f"匹配度 {my_rec['max_score']:.2f}")
 
+        raw_cat = m.get("category_name", "")
+        loc_set = loc.makeup_name(m.get("set_id", ""), lang, m.get("set_name", "")) if m.get("set_id") else m.get("set_name", "")
         return {
             "id": str(m["id"]),
-            "name": m.get("name", ""),
-            "category_name": m.get("category_name", ""),
-            "rarity_str": format_rarity(m.get("rarity")) or "未知",
-            "set_name": m.get("set_name") or "独立散件妆容",
+            "name": loc.makeup_name(str(m["id"]), lang, m.get("name", "")),
+            "category_name": raw_cat,
+            "category_label": loc.category_name(raw_cat, lang),
+            "rarity_str": loc.rarity_label(m.get("rarity"), lang) or "未知",
+            "set_name": loc_set or "",
             "owned": owned,
             "is_evolved": bool(m.get("is_evolved")),
             "badges": badges,
@@ -1232,6 +1302,7 @@ class _OverlayHost:
         initial_record_scope: str = "all",
         get_skip_single_tip=None,
         on_record_scope_change=None,
+        initial_language: str = "zh",
     ) -> None:
         self._on_start_record = on_start_record
         self._on_start_makeup_record = on_start_makeup_record
@@ -1244,6 +1315,7 @@ class _OverlayHost:
         self._initial_record_scope = initial_record_scope
         self._get_skip_single_tip = get_skip_single_tip
         self._on_record_scope_change = on_record_scope_change
+        self._initial_language = initial_language
         self.root: tk.Tk | None = None
         self.ball: FloatingBallWindow | None = None
         self.animator: _WhimstarPetAnimator | None = None
@@ -1268,6 +1340,7 @@ class _OverlayHost:
             initial_record_scope=self._initial_record_scope,
             get_skip_single_tip=self._get_skip_single_tip,
             on_record_scope_change=self._on_record_scope_change,
+            language=self._initial_language,
         )
         pet_sprite = ASSETS_DIR / "whimstar_pet.png"
         if pet_sprite.exists():
@@ -1564,6 +1637,15 @@ class _WebApi:
     def save_app_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_app_settings(cfg)
 
+    def get_i18n_bundle(self, lang: str = "") -> dict[str, Any]:
+        return self._app.get_i18n_bundle(lang=lang)
+
+    def set_ui_language(self, lang: str) -> dict[str, Any]:
+        return self._app.set_ui_language(lang=lang)
+
+    def set_item_language(self, lang: str) -> dict[str, Any]:
+        return self._app.set_item_language(lang=lang)
+
     def reset_app_settings(self) -> dict[str, Any]:
         return self._app.reset_app_settings()
 
@@ -1603,8 +1685,8 @@ class _WebApi:
     def get_accounts(self) -> dict[str, Any]:
         return self._app.get_accounts()
 
-    def create_account(self, name: str = "") -> dict[str, Any]:
-        return self._app.create_account(name=name)
+    def create_account(self, name: str = "", region: str = "cn") -> dict[str, Any]:
+        return self._app.create_account(name=name, region=region)
 
     def switch_account(self, account_id: str) -> dict[str, Any]:
         return self._app.switch_account(account_id)
@@ -1694,7 +1776,9 @@ class Nikki5App:
 
         self.store = _WardrobeStore()
         self.makeup_store = _MakeupStore()
-        self.outfit_analyzer = OutfitCodeAnalyzer(self.store, self.makeup_store)
+        self.outfit_analyzer = OutfitCodeAnalyzer(
+            self.store, self.makeup_store, lang_getter=self.effective_item_lang
+        )
         self.recommender = SubstituteRecommender(self.store)
         self.makeup_recommender = MakeupSubstituteRecommender(self.makeup_store)
         self.warehouse_store = _WarehouseStore()
@@ -1720,6 +1804,7 @@ class Nikki5App:
             initial_record_scope=str(self.app_settings.get("record_scope", "all")),
             get_skip_single_tip=lambda: bool(self.app_settings.get("skip_single_region_tip", False)),
             on_record_scope_change=self._on_overlay_record_scope_change,
+            initial_language=str(self.app_settings.get("ui_language") or "zh"),
         )
 
         self.capture = CaptureController(
@@ -1781,7 +1866,10 @@ class Nikki5App:
             "ack_privacy_notice_forever": DEFAULT_APP_SETTINGS["ack_privacy_notice_forever"],
             "ack_tutorial_forever": DEFAULT_APP_SETTINGS["ack_tutorial_forever"],
             "startup_notice_ack_version": DEFAULT_APP_SETTINGS["startup_notice_ack_version"],
+            "ui_language": "",
+            "item_language": "follow",
         }
+        needs_persist = False
         if APP_SETTINGS_JSON.exists():
             try:
                 loaded = json.loads(APP_SETTINGS_JSON.read_text(encoding="utf-8"))
@@ -1814,6 +1902,21 @@ class Nikki5App:
                         cfg["ack_tutorial_forever"] = bool(loaded["ack_tutorial_forever"])
                     if "startup_notice_ack_version" in loaded:
                         cfg["startup_notice_ack_version"] = str(loaded["startup_notice_ack_version"] or "")
+                    if loaded.get("ui_language") in SUPPORTED_LANGS:
+                        cfg["ui_language"] = str(loaded["ui_language"])
+                    if loaded.get("item_language") == "follow" or loaded.get("item_language") in SUPPORTED_LANGS:
+                        cfg["item_language"] = str(loaded["item_language"])
+            except Exception:
+                pass
+        if not cfg["ui_language"]:
+            cfg["ui_language"] = detect_system_language()
+            needs_persist = True
+        if needs_persist:
+            try:
+                APP_SETTINGS_JSON.write_text(
+                    json.dumps(cfg, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
             except Exception:
                 pass
         return cfg
@@ -1827,7 +1930,18 @@ class Nikki5App:
         except Exception:
             pass
 
+    def effective_item_lang(self) -> str:
+        ui_l = normalize_lang_code(self.app_settings.get("ui_language"), "zh")
+        item_l = str(self.app_settings.get("item_language") or "follow").strip().lower()
+        if item_l == "follow" or item_l not in SUPPORTED_LANGS:
+            return ui_l
+        return item_l
+
     def get_app_settings(self) -> dict[str, Any]:
+        ui_l = normalize_lang_code(self.app_settings.get("ui_language"), "zh")
+        item_l = str(self.app_settings.get("item_language") or "follow").strip().lower()
+        if item_l != "follow" and item_l not in SUPPORTED_LANGS:
+            item_l = "follow"
         return {
             "substitute_count": int(self.app_settings.get("substitute_count", 10)),
             "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
@@ -1843,7 +1957,58 @@ class Nikki5App:
             "ack_privacy_notice_forever": bool(self.app_settings.get("ack_privacy_notice_forever", False)),
             "ack_tutorial_forever": bool(self.app_settings.get("ack_tutorial_forever", False)),
             "startup_notice_ack_version": str(self.app_settings.get("startup_notice_ack_version", "")),
+            "ui_language": ui_l,
+            "item_language": item_l,
+            "effective_item_language": self.effective_item_lang(),
+            "supported_languages": [{"code": c, "label": LANG_LABELS[c]} for c in SUPPORTED_LANGS],
         }
+
+    def get_i18n_bundle(self, lang: str = "") -> dict[str, Any]:
+        target = normalize_lang_code(lang or self.app_settings.get("ui_language"), "zh")
+        i18n_dir = UI_DIR / "i18n"
+        zh_path = i18n_dir / "zh.json"
+        bundle: dict[str, Any] = {}
+        if zh_path.is_file():
+            try:
+                bundle = json.loads(zh_path.read_text(encoding="utf-8"))
+            except Exception:
+                bundle = {}
+        if target != "zh":
+            tp = i18n_dir / f"{target}.json"
+            if tp.is_file():
+                try:
+                    over = json.loads(tp.read_text(encoding="utf-8"))
+                    if isinstance(over, dict):
+                        bundle.update(over)
+                except Exception:
+                    pass
+        loc_m = get_item_locale_manager()
+        return {
+            "ok": True,
+            "lang": target,
+            "label": LANG_LABELS.get(target, target),
+            "strings": bundle,
+            "item_meta": loc_m.get_ui_meta(target),
+        }
+
+    def set_ui_language(self, lang: str) -> dict[str, Any]:
+        norm = normalize_lang_code(lang, "zh")
+        self.app_settings["ui_language"] = norm
+        self._save_app_settings_file()
+        if self.overlay.ball:
+            self.overlay.post(lambda: self.overlay.ball.set_language(norm))
+        return {
+            "ok": True,
+            "settings": self.get_app_settings(),
+            "bundle": self.get_i18n_bundle(norm),
+        }
+
+    def set_item_language(self, lang: str) -> dict[str, Any]:
+        raw = str(lang or "follow").strip().lower()
+        val = "follow" if raw == "follow" else normalize_lang_code(raw, "zh")
+        self.app_settings["item_language"] = val
+        self._save_app_settings_file()
+        return {"ok": True, "settings": self.get_app_settings()}
 
     def save_app_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if isinstance(cfg, dict):
@@ -1902,6 +2067,15 @@ class Nikki5App:
             if "startup_notice_ack_version" in cfg:
                 self.app_settings["startup_notice_ack_version"] = str(cfg["startup_notice_ack_version"] or "")
                 changed = True
+            if cfg.get("ui_language") in SUPPORTED_LANGS:
+                ui_l = str(cfg["ui_language"])
+                self.app_settings["ui_language"] = ui_l
+                if self.overlay.ball:
+                    self.overlay.post(lambda: self.overlay.ball.set_language(ui_l))
+                changed = True
+            if cfg.get("item_language") == "follow" or cfg.get("item_language") in SUPPORTED_LANGS:
+                self.app_settings["item_language"] = str(cfg["item_language"])
+                changed = True
             if changed:
                 self._save_app_settings_file()
         return self.get_app_settings()
@@ -1956,9 +2130,16 @@ class Nikki5App:
 
     def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
         enabled = bool(self.app_settings.get("auto_update_enabled", True))
-        if not force_check and self._update_status is not None and self._update_status.get("enabled") == enabled:
+        ui_lang = normalize_lang_code(self.app_settings.get("ui_language"), "zh")
+        if (
+            not force_check
+            and self._update_status is not None
+            and self._update_status.get("enabled") == enabled
+            and self._update_status.get("_lang") == ui_lang
+        ):
             return dict(self._update_status)
-        status = check_for_updates(enabled=enabled)
+        status = check_for_updates(enabled=enabled, lang=ui_lang)
+        status["_lang"] = ui_lang
         self._update_status = status
         return dict(status)
 
@@ -2248,17 +2429,38 @@ class Nikki5App:
                     "url": f"/service/tutorial/{quote(f.name)}?t={mtime}",
                 })
 
-        privacy_text = self._read_service_text(SERVICE_PRIVACY_TXT).strip()
-        notice_text = self._read_service_text(SERVICE_NOTICE_TXT).strip()
-        changelog_text = self._read_service_text(SERVICE_CHANGELOG_TXT).strip()
-        changelog_history_text = self._read_service_text(SERVICE_CHANGELOG_HISTORY_TXT).strip()
+        ui_lang = normalize_lang_code(self.app_settings.get("ui_language"), "zh")
+
+        def _pick_service_path(base_path: Path) -> Path:
+            if ui_lang != "zh":
+                cand = base_path.with_name(f"{base_path.stem}_{ui_lang}{base_path.suffix}")
+                if cand.is_file():
+                    return cand
+                cand_en = base_path.with_name(f"{base_path.stem}_en{base_path.suffix}")
+                if cand_en.is_file():
+                    return cand_en
+            return base_path
+
+        privacy_text = self._read_service_text(_pick_service_path(SERVICE_PRIVACY_TXT)).strip()
+        notice_text = self._read_service_text(_pick_service_path(SERVICE_NOTICE_TXT)).strip()
+        changelog_text = self._read_service_text(_pick_service_path(SERVICE_CHANGELOG_TXT)).strip()
+        changelog_history_text = self._read_service_text(_pick_service_path(SERVICE_CHANGELOG_HISTORY_TXT)).strip()
+
+        _contact_title_map: dict[str, dict[str, str]] = {
+            "tw": {"小红书": "小紅書", "邮箱": "信箱", "待定": "待定", "github": "GitHub", "line": "LINE"},
+            "en": {"小红书": "Xiaohongshu (RedNote)", "邮箱": "Email", "待定": "TBD", "github": "GitHub", "line": "LINE"},
+            "ja": {"小红书": "Xiaohongshu", "邮箱": "メール", "待定": "未定", "github": "GitHub", "line": "LINE"},
+        }
+        title_map = _contact_title_map.get(ui_lang, {})
+        _fallback_title = {"zh": "联系方式", "tw": "聯絡方式", "en": "Contact", "ja": "連絡先"}.get(ui_lang, "Contact")
 
         contacts: list[dict[str, Any]] = []
         for idx in range(1, 6):
             cpath = SERVICE_CONTACTS_DIR / f"contact_{idx}.txt"
             raw_txt = self._read_service_text(cpath)
             lines = raw_txt.splitlines()
-            title = lines[0].strip() if lines and lines[0].strip() else f"联系方式 {idx}"
+            raw_title = lines[0].strip() if lines and lines[0].strip() else ""
+            title = title_map.get(raw_title.lower(), title_map.get(raw_title, raw_title)) if raw_title else f"{_fallback_title} {idx}"
             body = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
             contacts.append({
                 "index": idx,
@@ -2267,9 +2469,19 @@ class Nikki5App:
                 "file": f"service/contacts/contact_{idx}.txt",
             })
 
+        guide_img_url = ""
+        guide_path = SERVICE_TUTORIAL_DIR / "box_guide.png"
+        if guide_path.is_file():
+            try:
+                gmtime = int(guide_path.stat().st_mtime)
+            except OSError:
+                gmtime = 0
+            guide_img_url = f"/service/tutorial/box_guide.png?t={gmtime}"
+
         return {
             "app_version": APP_VERSION,
             "tutorials": tutorials,
+            "tutorial_guide_img": guide_img_url,
             "privacy": privacy_text,
             "notice": notice_text,
             "changelog": changelog_text,
@@ -2622,17 +2834,28 @@ class Nikki5App:
             styles=params.get("styles"),
             user_meta=self.warehouse_store.get_user_meta(),
             source_groups=params.get("source_groups"),
+            item_lang=self.effective_item_lang(),
         )
 
     def get_makeup_detail(self, mid: str) -> dict[str, Any] | None:
-        d = self.makeup_store.get_detail(mid)
+        d = self.makeup_store.get_detail(mid, item_lang=self.effective_item_lang())
         if not d:
             return None
+        loc = get_item_locale_manager()
+        lang = self.effective_item_lang()
+        loc_name = loc.makeup_name(mid, lang, d.get("name", ""))
+        d["name"] = loc_name
+        if d.get("set_id"):
+            d["set_name"] = loc.makeup_name(d["set_id"], lang, d.get("set_name", ""))
+        if d.get("category_name"):
+            d["category_label"] = loc.category_name(d["category_name"], lang)
+        if d.get("style_zh"):
+            d["style_label"] = loc.style_name(d["style_zh"], lang)
         meta = self.warehouse_store.get_user_meta()
         cname = str(((meta.get("custom_names") or {}).get("makeup") or {}).get(str(mid)) or "")
         favs = set((meta.get("favorites") or {}).get("makeup") or [])
         d["custom_name"] = cname
-        d["display_name"] = cname or d.get("name", "")
+        d["display_name"] = cname or loc_name
         d["favorited"] = str(mid) in favs
         return d
 
@@ -2770,31 +2993,42 @@ class Nikki5App:
             page = int(params.get("page", 0) or 0)
             page_size = max(1, int(params.get("page_size", 36) or 36))
 
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
             combined: list[dict[str, Any]] = []
             for cid in cloth_ids:
                 full = self.store.all_by_id.get(str(cid))
                 if not full:
                     continue
                 cname = full.get("category_name", "")
-                cshort = cname.split("/")[-1] if "/" in cname else cname
+                cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
                 my_rec = self.store.my_by_id.get(str(cid))
                 rarity_val = full.get("rarity") or full.get("version")
                 custom_n = str(cn_cloth.get(str(cid)) or "")
                 suit_obj = full.get("suit")
+                loc_name = loc.item_name(str(cid), lang, full.get("name", ""))
+                loc_suit = (
+                    loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+                    if isinstance(suit_obj, dict)
+                    else ""
+                )
                 combined.append({
                     "kind": "cloth",
                     "id": str(cid),
-                    "name": full.get("name", ""),
+                    "name": loc_name,
                     "custom_name": custom_n,
-                    "display_name": custom_n or full.get("name", ""),
+                    "display_name": custom_n or loc_name,
                     "favorited": str(cid) in fv_cloth,
                     "category_name": cname,
                     "category_short": cshort,
                     "rarity_val": rarity_val,
-                    "rarity_str": format_rarity(rarity_val) or "未知",
-                    "tags": format_tags(full.get("tag_ids")),
+                    "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
+                    "tags": [
+                        loc.tag_name(tid, lang, (format_tags([tid]) or [""])[0])
+                        for tid in (full.get("tag_ids") or [])
+                    ],
                     "style_zh": full.get("style_zh", ""),
-                    "suit_name": suit_obj.get("name", "") if isinstance(suit_obj, dict) else "",
+                    "suit_name": loc_suit,
                     "owned": my_rec is not None,
                     "glowed_up": bool(my_rec.get("glowed_up")) if my_rec else False,
                     "evolution_stage": int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0,
@@ -2806,22 +3040,25 @@ class Nikki5App:
                 if not full:
                     continue
                 cname = full.get("category_name", "")
+                cshort = loc.category_name(cname, lang) if cname else loc.category_name("妆容", lang)
                 custom_n = str(cn_mk.get(str(mid)) or "")
                 rarity_val = full.get("rarity")
+                loc_mname = loc.makeup_name(str(mid), lang, full.get("name", ""))
+                loc_sname = loc.makeup_name(full.get("set_id", ""), lang, full.get("set_name", "")) if full.get("set_id") else full.get("set_name", "")
                 combined.append({
                     "kind": "makeup",
                     "id": str(mid),
-                    "name": full.get("name", ""),
+                    "name": loc_mname,
                     "custom_name": custom_n,
-                    "display_name": custom_n or full.get("name", ""),
+                    "display_name": custom_n or loc_mname,
                     "favorited": str(mid) in fv_mk,
                     "category_name": f"妆容/{cname}" if cname else "妆容",
-                    "category_short": cname or "妆容",
+                    "category_short": cshort,
                     "rarity_val": rarity_val,
-                    "rarity_str": format_rarity(rarity_val) or "未知",
-                    "tags": [full["style_zh"]] if full.get("style_zh") else [],
+                    "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
+                    "tags": [loc.style_name(full["style_zh"], lang)] if full.get("style_zh") else [],
                     "style_zh": full.get("style_zh", ""),
-                    "suit_name": full.get("set_name", ""),
+                    "suit_name": loc_sname,
                     "owned": str(mid) in self.makeup_store.my_by_id,
                     "glowed_up": False,
                     "evolution_stage": 0,
@@ -2835,28 +3072,37 @@ class Nikki5App:
                 if not full:
                     continue
                 cname = full.get("category_name", "")
-                cshort = cname.split("/")[-1] if "/" in cname else cname
+                cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
                 my_rec = self.store.my_by_id.get(cid)
                 rarity_val = full.get("rarity") or full.get("version")
                 hp = ps.get("highlighted_palettes") or []
                 cp = ps.get("custom_params")
                 suit_obj = full.get("suit")
+                loc_name = loc.item_name(cid, lang, full.get("name", ""))
+                loc_suit = (
+                    loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+                    if isinstance(suit_obj, dict)
+                    else ""
+                )
                 combined.append({
                     "kind": "part_state",
                     "id": str(ps.get("id") or ""),
                     "state_id": str(ps.get("id") or ""),
                     "cloth_id": cid,
-                    "name": full.get("name", ""),
+                    "name": loc_name,
                     "custom_name": str(ps.get("display_name") or ""),
-                    "display_name": str(ps.get("display_name") or full.get("name", "")),
+                    "display_name": str(ps.get("display_name") or loc_name),
                     "favorited": False,
                     "category_name": cname,
                     "category_short": cshort,
                     "rarity_val": rarity_val,
-                    "rarity_str": format_rarity(rarity_val) or "未知",
-                    "tags": format_tags(full.get("tag_ids")),
+                    "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
+                    "tags": [
+                        loc.tag_name(tid, lang, (format_tags([tid]) or [""])[0])
+                        for tid in (full.get("tag_ids") or [])
+                    ],
                     "style_zh": full.get("style_zh", ""),
-                    "suit_name": suit_obj.get("name", "") if isinstance(suit_obj, dict) else "",
+                    "suit_name": loc_suit,
                     "owned": my_rec is not None,
                     "glowed_up": bool(my_rec.get("glowed_up")) if my_rec else False,
                     "evolution_stage": int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0,
@@ -3133,6 +3379,8 @@ class Nikki5App:
             limit = max(1, min(120, int(params.get("limit", 80) or 80)))
             meta = self.warehouse_store.get_user_meta()
             cn_cloth = (meta.get("custom_names") or {}).get("cloth") or {}
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
 
             out: list[dict[str, Any]] = []
             for item in self.store.all_clothes:
@@ -3150,23 +3398,27 @@ class Nikki5App:
                 is_owned = my_rec is not None
                 if owned_only and not is_owned:
                     continue
-                nm = str(item.get("name") or "")
+                nm = loc.item_name(cid, lang, str(item.get("name") or ""))
                 cn = str(cn_cloth.get(cid) or "")
                 suit_obj = item.get("suit")
-                suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+                suit_nm = (
+                    loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+                    if isinstance(suit_obj, dict)
+                    else ""
+                )
                 if kw:
-                    hay = f"{nm} {cn} {suit_nm} {cname} {cid}".lower()
-                    if kw not in hay:
+                    hay = f"{nm} {item.get('name', '')} {cn} {suit_nm} {cname} {cid}".lower()
+                    if kw not in hay and not loc.item_matches_query(cid, kw) and not (isinstance(suit_obj, dict) and suit_obj.get("id") and loc.suit_matches_query(suit_obj["id"], kw)):
                         continue
                 rarity_val = item.get("rarity") or item.get("version")
-                cshort = cname.split("/")[-1] if "/" in cname else cname
+                cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
                 out.append({
                     "id": cid,
                     "name": nm,
                     "display_name": cn or nm,
                     "category_name": cname,
                     "category_short": cshort,
-                    "rarity_str": format_rarity(rarity_val) or "未知",
+                    "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
                     "owned": is_owned,
                     "dyeable": bool(item.get("dyeable")),
                     "is_accessory": bool(cname.startswith("饰品/")),
@@ -3207,11 +3459,16 @@ class Nikki5App:
                 orig_name = str(item.get("name") or "")
                 suit_obj = item.get("suit")
                 suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+                loc = get_item_locale_manager()
+                lang = self.effective_item_lang()
+                loc_orig = loc.item_name(cid, lang, orig_name)
+                if not ps.get("display_name"):
+                    disp_name = loc_orig
                 if kw:
-                    hay = f"{disp_name} {orig_name} {suit_nm} {cname} {cid}".lower()
-                    if kw not in hay:
+                    hay = f"{disp_name} {orig_name} {loc_orig} {suit_nm} {cname} {cid}".lower()
+                    if kw not in hay and not loc.item_matches_query(cid, kw) and not (isinstance(suit_obj, dict) and suit_obj.get("id") and loc.suit_matches_query(suit_obj["id"], kw)):
                         continue
-                cshort = cname.split("/")[-1] if "/" in cname else cname
+                cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
                 hl_pals = ps.get("highlighted_palettes") or []
                 c_params = ps.get("custom_params")
                 out.append({
@@ -3651,6 +3908,8 @@ class Nikki5App:
 
             page = max(1, int(params.get("page", 1) or 1))
             page_size = max(12, min(120, int(params.get("page_size", 48) or 48)))
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
 
             results: list[dict[str, Any]] = []
             if scope in ("all", "clothes"):
@@ -3676,10 +3935,15 @@ class Nikki5App:
                         else:
                             if not (tag_ids & item_tags):
                                 continue
-                    nm = str(item.get("name") or "")
+                    orig_nm = str(item.get("name") or "")
+                    nm = loc.item_name(cid, lang, orig_nm)
                     suit_obj = item.get("suit")
-                    suit_nm = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
-                    if kw and kw not in f"{nm} {suit_nm} {cname} {cid}".lower():
+                    suit_nm = (
+                        loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+                        if isinstance(suit_obj, dict)
+                        else ""
+                    )
+                    if kw and kw not in f"{nm} {orig_nm} {suit_nm} {cname} {cid}".lower() and not loc.item_matches_query(cid, kw) and not (isinstance(suit_obj, dict) and suit_obj.get("id") and loc.suit_matches_query(suit_obj["id"], kw)):
                         continue
                     glowed = bool(my_rec.get("glowed_up")) if my_rec else False
                     evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0
@@ -3688,6 +3952,7 @@ class Nikki5App:
                         "id": cid,
                         "name": nm,
                         "category_name": cname,
+                        "category_label": loc.category_name(cname, lang),
                         "suit_name": suit_nm,
                         "rarity": rar,
                         "owned": is_owned,
@@ -3711,15 +3976,17 @@ class Nikki5App:
                     mrar = int(m.get("rarity") or 0)
                     if rarity_set and mrar not in rarity_set:
                         continue
-                    nm = str(m.get("name") or "")
-                    snm = str(m.get("set_name") or "")
-                    if kw and kw not in f"{nm} {snm} {mcat} {mid}".lower():
+                    orig_nm = str(m.get("name") or "")
+                    nm = loc.makeup_name(mid, lang, orig_nm)
+                    snm = loc.makeup_name(m.get("set_id", ""), lang, str(m.get("set_name") or "")) if m.get("set_id") else str(m.get("set_name") or "")
+                    if kw and kw not in f"{nm} {orig_nm} {snm} {mcat} {mid}".lower() and not loc.makeup_matches_query(mid, kw) and not (m.get("set_id") and loc.makeup_matches_query(m["set_id"], kw)):
                         continue
                     results.append({
                         "kind": "makeup",
                         "id": mid,
                         "name": nm,
                         "category_name": f"妆容/{mcat}",
+                        "category_label": loc.category_name(mcat, lang),
                         "suit_name": snm,
                         "rarity": mrar,
                         "owned": is_owned,
@@ -3768,7 +4035,7 @@ class Nikki5App:
             self._write_wardrobe_files(ap, account_items)
             self.store.reload(force=True)
             self._push_stats()
-            detail = self.store.get_cloth_detail(cid)
+            detail = self.store.get_cloth_detail(cid, item_lang=self.effective_item_lang())
             return {"ok": True, "message": msg, "detail": detail}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -3795,7 +4062,7 @@ class Nikki5App:
             self._write_makeups_files(ap, account_items)
             self.makeup_store.reload(force=True)
             self._push_stats()
-            detail = self.makeup_store.get_detail(mid)
+            detail = self.makeup_store.get_detail(mid, item_lang=self.effective_item_lang())
             return {"ok": True, "message": msg, "detail": detail}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -3817,8 +4084,8 @@ class Nikki5App:
     def get_accounts(self) -> dict[str, Any]:
         return _acc_list_with_stats()
 
-    def create_account(self, name: str = "") -> dict[str, Any]:
-        return _acc_create(name=name)
+    def create_account(self, name: str = "", region: str = "cn") -> dict[str, Any]:
+        return _acc_create(name=name, region=region)
 
     def switch_account(self, account_id: str) -> dict[str, Any]:
         if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
@@ -3916,17 +4183,34 @@ class Nikki5App:
             tag_mode=params.get("tag_mode", "any"),
             user_meta=self.warehouse_store.get_user_meta(),
             source_groups=params.get("source_groups"),
+            item_lang=self.effective_item_lang(),
         )
 
     def get_cloth_detail(self, cloth_id: str) -> dict[str, Any] | None:
-        d = self.store.get_cloth_detail(cloth_id)
+        d = self.store.get_cloth_detail(cloth_id, item_lang=self.effective_item_lang())
         if not d:
             return None
+        loc = get_item_locale_manager()
+        lang = self.effective_item_lang()
+        loc_name = loc.item_name(cloth_id, lang, d.get("name", ""))
+        d["name"] = loc_name
+        if d.get("category_name"):
+            d["category_label"] = loc.category_name(d["category_name"], lang)
+        if d.get("style_zh"):
+            d["style_label"] = loc.style_name(d["style_zh"], lang)
+        if d.get("tag_ids") and lang != "zh":
+            d["tags_zh"] = [loc.tag_name(tid, lang) for tid in d["tag_ids"]]
+        if isinstance(d.get("dye_palettes"), dict) and lang != "zh":
+            for _tk, plist in d["dye_palettes"].items():
+                if isinstance(plist, list):
+                    for p in plist:
+                        if isinstance(p, dict) and p.get("id") is not None:
+                            p["name"] = loc.palette_name(p["id"], lang, p.get("name", ""))
         meta = self.warehouse_store.get_user_meta()
         cname = str(((meta.get("custom_names") or {}).get("cloth") or {}).get(str(cloth_id)) or "")
         favs = set((meta.get("favorites") or {}).get("cloth") or [])
         d["custom_name"] = cname
-        d["display_name"] = cname or d.get("name", "")
+        d["display_name"] = cname or loc_name
         d["favorited"] = str(cloth_id) in favs
         return d
 
@@ -4139,6 +4423,11 @@ class Nikki5App:
         threading.Thread(target=_finalize_job, daemon=True).start()
 
     def start_record_flow(self) -> None:
+        if not has_active_account():
+            self.show_main()
+            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
+            self._on_notify("请先创建账号", "请先在「首页」创建一个账号并选择所属区服后再开始录入。")
+            return
         if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
             self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
             return
@@ -4329,6 +4618,11 @@ class Nikki5App:
         threading.Thread(target=_fin, daemon=True).start()
 
     def start_makeup_record_flow(self) -> None:
+        if not has_active_account():
+            self.show_main()
+            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
+            self._on_notify("请先创建账号", "请先在「首页」创建一个账号并选择所属区服后再开始录入。")
+            return
         if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
             self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
             return

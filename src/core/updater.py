@@ -27,7 +27,12 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.2.0"
+
+GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
+R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
+UPDATE_MANIFEST_URL = GITHUB_MANIFEST_URL
+_LAST_MANIFEST_SOURCE = "github"
 
 
 def _open_url_resilient(
@@ -77,8 +82,7 @@ def _open_url_resilient(
     assert last_exc is not None
     raise last_exc
 
-# 远程更新清单地址（指向仓库 update/update_manifest.json）
-UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
+# 远程更新清单地址（已在上方定义 GITHUB_MANIFEST_URL / R2_MANIFEST_URL）
 
 
 def cleanup_old_update_files(base_dir: Path | None = None) -> int:
@@ -161,12 +165,13 @@ def get_local_version_info() -> dict[str, Any]:
     }
 
 
-def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, Any]:
+def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "zh") -> dict[str, Any]:
+    global _LAST_MANIFEST_SOURCE
     local_data_ver = _read_local_data_version()
     base: dict[str, Any] = {
         "ok": True,
         "enabled": bool(enabled),
-        "configured": bool(UPDATE_MANIFEST_URL.strip()),
+        "configured": bool(GITHUB_MANIFEST_URL.strip() or R2_MANIFEST_URL.strip()),
         "has_update": False,
         "status": "up_to_date",
         "label": "已是最新",
@@ -178,6 +183,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
         "fallback_urls": [],
         "sha256": "",
         "notes": "",
+        "manifest_source": _LAST_MANIFEST_SOURCE,
         "message": "",
     }
     if not enabled:
@@ -185,20 +191,37 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
         base["message"] = "已关闭获取更新"
         return base
 
-    manifest_url = UPDATE_MANIFEST_URL.strip()
-    if not manifest_url:
-        base["message"] = "暂未配置远程更新源"
+    remote: dict[str, Any] | None = None
+    last_exc: Exception | None = None
+    probes = (
+        ("github", GITHUB_MANIFEST_URL.strip(), min(3.0, float(timeout))),
+        ("r2", R2_MANIFEST_URL.strip(), float(timeout)),
+    )
+    for src_name, m_url, p_timeout in probes:
+        if not m_url:
+            continue
+        try:
+            req = urllib.request.Request(
+                m_url,
+                headers={"User-Agent": f"NIKKI++/{APP_VERSION}"},
+            )
+            raw = _open_url_resilient(req, timeout=p_timeout).decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("更新清单格式无效")
+            remote = parsed
+            _LAST_MANIFEST_SOURCE = src_name
+            break
+        except Exception as exc:
+            last_exc = exc
+
+    if remote is None:
+        base["ok"] = False
+        base["status"] = "up_to_date"
+        base["message"] = f"检查更新失败：{last_exc}"
         return base
 
     try:
-        req = urllib.request.Request(
-            manifest_url,
-            headers={"User-Agent": f"NIKKI++/{APP_VERSION}"},
-        )
-        raw = _open_url_resilient(req, timeout=timeout).decode("utf-8", errors="replace")
-        remote = json.loads(raw)
-        if not isinstance(remote, dict):
-            raise ValueError("更新清单格式无效")
         latest_app = str(remote.get("app_version") or APP_VERSION).strip()
         latest_data = str(remote.get("data_version") or local_data_ver).strip()
         pkg_url = str(remote.get("package_url") or "").strip()
@@ -217,6 +240,16 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
                     )
         sha = str(remote.get("sha256") or "").strip().lower()
         notes = str(remote.get("notes") or "").strip()
+        notes_i18n = remote.get("notes_i18n")
+        if isinstance(notes_i18n, dict):
+            loc_notes = (
+                notes_i18n.get(lang)
+                or notes_i18n.get("en")
+                or notes_i18n.get("zh")
+                or ""
+            )
+            if str(loc_notes).strip():
+                notes = str(loc_notes).strip()
 
         has_app_upd = _parse_ver(latest_app) > _parse_ver(APP_VERSION)
         has_data_upd = bool(latest_data) and _parse_ver(latest_data) > _parse_ver(local_data_ver)
@@ -233,6 +266,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0) -> dict[str, A
                 "fallback_urls": fallback_urls,
                 "sha256": sha,
                 "notes": notes,
+                "manifest_source": _LAST_MANIFEST_SOURCE,
                 "message": "发现新版本，点击即可更新" if has_update else "当前已是最新版本",
             }
         )
@@ -286,6 +320,12 @@ def apply_update(
 
     if not candidates:
         return {"ok": False, "error": "暂未配置远程更新仓库地址"}
+    # 若检测阶段已判定 GitHub 不可达并转由 R2 检出，则下载阶段直接优先 R2 线路，节省超时等待
+    if _LAST_MANIFEST_SOURCE == "r2":
+        r2_cands = [c for c in candidates if "dl.120655.xyz" in c[0].lower()]
+        other_cands = [c for c in candidates if "dl.120655.xyz" not in c[0].lower()]
+        if r2_cands:
+            candidates = r2_cands + other_cands
     try:
         blob: bytes | None = None
         last_err: Exception | None = None

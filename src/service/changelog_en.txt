@@ -1,0 +1,4 @@
+v1.2.0 Release Notes:
+1. All Servers & 4-Language Support: Added support for CN, HK/TW/MO, Asia, EU, and NA servers with Simplified Chinese, Traditional Chinese, English, and Japanese UI & cross-language item search. Switch languages anytime on Home or Settings (existing accounts auto-upgrade to CN; fresh installs prompt server selection).
+2. Cross-Server Outfit Code Parsing: Decode outfit codes from any server, view dye references, and get local wardrobe substitutes. Saved codes in Vault automatically display their source server tag.
+3. Quality-of-Life & Capture Polish: Added quick "Edit Status" button in Wardrobe/Makeup Unowned lists, replaced image-carousel tutorial with a multilingual doc guide, tightened incremental capture, and removed redundant count labels.

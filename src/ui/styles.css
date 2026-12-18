@@ -5408,3 +5408,196 @@ html, body {
 .manual-var-tag { font-size: 11px; font-weight: 600; color: var(--ink); }
 .manual-var-name { font-size: 10.5px; color: var(--ink-muted); text-align: center; }
 .manual-mk-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+
+.home-lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--card-bg, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--border, rgba(236, 72, 153, 0.25));
+  font-size: 12px;
+  color: var(--ink, #3f2232);
+}
+.home-lang-select,
+.lang-select-input {
+  background: transparent;
+  border: none;
+  outline: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.lang-select-input {
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(236, 72, 153, 0.28));
+  background: var(--card-bg, rgba(255, 255, 255, 0.8));
+  min-width: 150px;
+}
+.account-empty-card {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 36px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.account-empty-icon { font-size: 28px; color: var(--accent, #ec4899); }
+.account-empty-title { margin: 0; font-size: 18px; }
+.account-empty-desc { margin: 0 0 6px; max-width: 480px; font-size: 13px; color: var(--ink-muted, #7c5c6c); line-height: 1.6; }
+.account-region-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(236, 72, 153, 0.14);
+  color: var(--accent, #db2777);
+  border: 1px solid rgba(236, 72, 153, 0.28);
+}
+.create-account-sheet { max-width: 440px; }
+.create-acc-body { display: flex; flex-direction: column; gap: 14px; padding: 8px 0 14px; }
+.create-acc-field { display: flex; flex-direction: column; gap: 6px; }
+.create-acc-lbl { font-size: 13px; font-weight: 600; color: var(--ink, #3f2232); }
+.create-acc-input {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(236, 72, 153, 0.3));
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 13px;
+  color: var(--ink, #3f2232);
+}
+.region-radio-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.region-radio-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(236, 72, 153, 0.25));
+  background: rgba(255, 255, 255, 0.52);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+.region-radio-card input { display: none; }
+.region-radio-card.is-selected {
+  background: rgba(236, 72, 153, 0.16);
+  border-color: var(--accent, #ec4899);
+  color: var(--accent, #db2777);
+  font-weight: 700;
+}
+.create-acc-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.code-server-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.14);
+  color: #2563eb;
+  border: 1px solid rgba(59, 130, 246, 0.28);
+}
+.cross-region-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: var(--ink, #4a2d10);
+}
+
+/* ==================== v1.2.0 Unowned Edit Button, Vault Server Badge, Tutorial Doc ==================== */
+.unowned-edit-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.wh-srv-badge {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.tutorial-doc-sheet {
+  width: min(820px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.tutorial-doc-body {
+  padding: 18px 22px 24px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tutorial-doc-sec {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--card-bg, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--border-soft);
+}
+
+.tutorial-doc-sec-title {
+  margin: 0 0 8px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.tutorial-doc-sec-text {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink);
+  white-space: pre-line;
+}
+
+.tutorial-doc-img-wrap {
+  margin-top: 12px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.06);
+  text-align: center;
+}
+
+.tutorial-doc-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.tutorial-doc-caption {
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  border-top: 1px solid var(--border-soft);
+}

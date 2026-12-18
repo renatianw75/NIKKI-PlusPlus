@@ -622,14 +622,93 @@ class SidebarIconFinder:
             self.makeup_sub_vecs, self.makeup_sub_names, min_score=0.56, min_dist_ratio=0.055,
         )
 
+    def is_makeup_sidebar_visible(self, im: Image.Image, bar_cx: int) -> bool:
+        """纯视觉判定当前左侧栏是否处于妆容分区（不依赖任何语言文字掩码）。"""
+        h = im.size[1]
+        main_hits = self.scan_main_icons(im, bar_cx)
+        cloth_mid = sum(
+            1 for nm in ("上衣", "下装", "袜子", "鞋子")
+            if nm in main_hits and main_hits[nm][1] >= 0.72 and int(h * 0.14) <= main_hits[nm][0] <= int(h * 0.72)
+        )
+        if cloth_mid >= 2:
+            return False
+        mk_x, mk_y, mk_sc = self.find_makeup_main_icon(im, bar_cx)
+        if mk_sc >= 0.66 and mk_y < int(h * 0.56):
+            return True
+        sub_vis = self.scan_makeup_sub_icons(im, bar_cx, int(h * 0.18), int(h * 0.88))
+        strong_subs = sum(1 for _, _, _, sc in sub_vis if sc >= 0.60)
+        return strong_subs >= 2
+
+    def detect_selected_makeup_sub(
+        self,
+        im: Image.Image,
+        bar_cx: int,
+        vis: list[tuple[int, str, int, float]] | None = None,
+    ) -> str | None:
+        """纯视觉检测当前高亮选中的妆容子图标名称（通过槽位四角底色+外框金边亮度对比，跨语言通用）。"""
+        h, w = im.size[1], im.size[0]
+        if vis is None:
+            vis = self.scan_makeup_sub_icons(im, bar_cx, int(h * 0.18), int(h * 0.90))
+        if len(vis) < 2:
+            return None
+
+        # 推算相邻槽位步长，并在未直接命中时补全顶部「全妆」与底部「肤色」候选槽位
+        cands: dict[str, int] = {name: by for _, name, by, sc in vis if sc >= 0.54}
+        pts = sorted((idx, by) for idx, _name, by, sc in vis if sc >= 0.56)
+        steps = [
+            (pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0])
+            for i in range(len(pts) - 1)
+            if pts[i + 1][0] > pts[i][0]
+        ]
+        step = float(np.median(steps)) if steps else h * 0.072
+        if "全妆" not in cands and "底妆" in cands:
+            est_y = int(round(cands["底妆"] - step))
+            if int(h * 0.16) <= est_y <= int(h * 0.85):
+                cands["全妆"] = est_y
+        if "肤色" not in cands and "唇妆" in cands:
+            est_y = int(round(cands["唇妆"] + step))
+            if int(h * 0.16) <= est_y <= int(h * 0.92):
+                cands["肤色"] = est_y
+
+        arr = np.asarray(im.convert("RGB"), dtype=np.float32)
+        half = max(16, int(round(h * 0.040)))
+        rim = max(2, int(round(half * 0.16)))
+        corner = max(4, int(round(half * 0.28)))
+        scores: list[tuple[float, str]] = []
+        for name, by in cands.items():
+            x0 = max(0, bar_cx - half)
+            x1 = min(w, bar_cx + half)
+            y0 = max(0, by - half)
+            y1 = min(h, by + half)
+            if x1 - x0 < 12 or y1 - y0 < 12:
+                continue
+            box = arr[y0:y1, x0:x1]
+            # 槽位外框 + 四角背景（避开中心白色图标）
+            parts = [
+                box[:rim, :, :].reshape(-1, 3),
+                box[-rim:, :, :].reshape(-1, 3),
+                box[:, :rim, :].reshape(-1, 3),
+                box[:, -rim:, :].reshape(-1, 3),
+                box[:corner, :corner, :].reshape(-1, 3),
+                box[:corner, -corner:, :].reshape(-1, 3),
+                box[-corner:, :corner, :].reshape(-1, 3),
+                box[-corner:, -corner:, :].reshape(-1, 3),
+            ]
+            sample = np.concatenate(parts, axis=0)
+            lum = float(sample.mean())
+            bright_frac = float((sample.mean(axis=1) > 155.0).mean())
+            scores.append((lum + bright_frac * 80.0, name))
+        if len(scores) < 2:
+            return None
+        scores.sort(key=lambda x: x[0], reverse=True)
+        if scores[0][0] - scores[1][0] >= 12.0:
+            return scores[0][1]
+        return None
+
     def is_makeup_skin_title(self, panel_img: Image.Image) -> bool:
-        """检测当前页是否为「妆容 · 肤色」（仅 3 个肤色，非 5 大单品妆容），用于自动跳过。"""
-        if self.makeup_skin_title is None:
-            return False
-        pref_iou, _, tmask = self.makeup_title_scores(panel_img)
-        if pref_iou < 0.45:
-            return False
-        return _mask_slice_iou(self.makeup_skin_title, tmask, 32, 58) >= 0.56
+        """纯视觉检测当前页是否为「妆容 · 肤色」（不依赖中文标题字形）。"""
+        bcx = self.find_bar_cx(panel_img)
+        return self.detect_selected_makeup_sub(panel_img, bcx) == "肤色"
 
     def find_makeup_main_icon(self, im: Image.Image, bar_cx: int) -> tuple[int, int, float]:
         """用真实提取的「妆容（粉饼+口红）」模板精准定位妆容主图标中心 (x, y, score)（多尺度 + ±6px）。"""
@@ -667,18 +746,14 @@ class SidebarIconFinder:
         return pref_iou, full_iou, tmask
 
     def is_makeup_title(self, panel_img: Image.Image) -> bool:
-        """通过归一化顶部标题前缀「妆容」掩码验证当前页面确实在妆容分区，绝不误录服装。"""
-        if self.makeup_full_title is None:
-            return True
-        pref_iou, _, _ = self.makeup_title_scores(panel_img)
-        return pref_iou >= 0.50
+        """通过纯视觉侧栏图标验证当前页面确实在妆容分区（跨所有游戏语言通用）。"""
+        bcx = self.find_bar_cx(panel_img)
+        return self.is_makeup_sidebar_visible(panel_img, bcx)
 
     def is_makeup_fullset_title(self, panel_img: Image.Image) -> bool:
-        """检测当前页是否为「妆容 · 全妆」（整套妆容盒而非5大单品部位），用于自动跳过全妆。"""
-        if self.makeup_full_title is None:
-            return False
-        pref_iou, full_iou, _ = self.makeup_title_scores(panel_img)
-        return pref_iou >= 0.50 and full_iou >= 0.56
+        """纯视觉检测当前页是否为「妆容 · 全妆」（不依赖中文标题字形）。"""
+        bcx = self.find_bar_cx(panel_img)
+        return self.detect_selected_makeup_sub(panel_img, bcx) == "全妆"
 
 
 def _save_png_fast(img: Image.Image, path: Path) -> None:
@@ -746,6 +821,135 @@ def show_toast(master: tk.Tk, title: str, message: str, duration_ms: int = 5000)
     toast.after(duration_ms, lambda: toast.destroy() if toast.winfo_exists() else None)
 
 
+_BALL_I18N: dict[str, dict[str, str]] = {
+    "zh": {
+        "ready": "就绪 · 动鼠标可随时中断",
+        "open_main": "打开主页面",
+        "mode_scope": "录入模式与范围",
+        "full": "全新录入",
+        "inc": "更新录入",
+        "all": "全区域",
+        "single": "单独区域",
+        "c_full": "全新服装录入",
+        "m_full": "全新妆容录入",
+        "c_inc": "更新服装录入",
+        "m_inc": "更新妆容录入",
+        "c_s_full": "单区服装录入",
+        "m_s_full": "单区妆容录入",
+        "c_s_inc": "单区服装更新",
+        "m_s_inc": "单区妆容更新",
+        "recording": "录入中",
+        "prep": "准备录入...",
+        "prog_ready": "后台并发匹配就绪",
+        "inc_status": "更新录入模式 · 遇到已有部件自动换区",
+        "full_status": "全新录入模式 · 就绪 · 动鼠标可随时中断",
+        "single_status": "单独区域模式 · 只录取当前所在分区",
+        "all_status": "全区域模式 · 自动遍历全部游戏分区",
+        "cancel": "取消",
+        "ack": "我已知晓，不再提示",
+        "inc_title": "✦  更新录入模式 · 排序确认",
+        "inc_body": "请确认游戏内衣柜 / 妆容排序已设为：\n【按获取时间】且【最新获取在前】\n\n更新录入将逐屏后台匹配，遇到已有部件即自动停下换区，\n并在原录入数据中增量插入新服饰（不会覆盖旧数据）。",
+        "single_title": "✦  单独区域模式 · 确认提示",
+        "single_body": "请确认已经选好单独区域，本模式只录取当前区域。\n\n本模式不会自动切换左侧分区，\n匹配完成后自动合并到现有数据中（不会覆盖其他区域）。",
+    },
+    "tw": {
+        "ready": "就緒 · 移動滑鼠可隨時中斷",
+        "open_main": "開啟主頁面",
+        "mode_scope": "錄入模式與範圍",
+        "full": "全新錄入",
+        "inc": "更新錄入",
+        "all": "全區域",
+        "single": "單獨區域",
+        "c_full": "全新服裝錄入",
+        "m_full": "全新妝容錄入",
+        "c_inc": "更新服裝錄入",
+        "m_inc": "更新妝容錄入",
+        "c_s_full": "單區服裝錄入",
+        "m_s_full": "單區妝容錄入",
+        "c_s_inc": "單區服裝更新",
+        "m_s_inc": "單區妝容更新",
+        "recording": "錄入中",
+        "prep": "準備錄入...",
+        "prog_ready": "背景並發匹配就緒",
+        "inc_status": "更新錄入模式 · 遇到已有部件自動換區",
+        "full_status": "全新錄入模式 · 就緒 · 移動滑鼠可隨時中斷",
+        "single_status": "單獨區域模式 · 僅錄取目前所在分區",
+        "all_status": "全區域模式 · 自動遍歷全部遊戲分區",
+        "cancel": "取消",
+        "ack": "我已知曉，不再提示",
+        "inc_title": "✦  更新錄入模式 · 排序確認",
+        "inc_body": "請確認遊戲內衣櫃 / 妝容排序已設為：\n【按獲取時間】且【最新獲取在前】\n\n更新錄入將逐屏背景匹配，遇到已有部件即自動停下換區，\n並在原錄入資料中增量插入新服飾（不會覆蓋舊資料）。",
+        "single_title": "✦  單獨區域模式 · 確認提示",
+        "single_body": "請確認已經選好單獨區域，本模式僅錄取目前區域。\n\n本模式不會自動切換左側分區，\n匹配完成後自動合併到現有資料中（不會覆蓋其他區域）。",
+    },
+    "en": {
+        "ready": "Ready · Move mouse to stop",
+        "open_main": "Open Main Window",
+        "mode_scope": "Capture Mode & Scope",
+        "full": "Full Scan",
+        "inc": "Incremental",
+        "all": "All Areas",
+        "single": "Single Area",
+        "c_full": "Full Clothes",
+        "m_full": "Full Makeup",
+        "c_inc": "Update Clothes",
+        "m_inc": "Update Makeup",
+        "c_s_full": "Area Clothes",
+        "m_s_full": "Area Makeup",
+        "c_s_inc": "Update Area C",
+        "m_s_inc": "Update Area M",
+        "recording": "Capturing",
+        "prep": "Preparing...",
+        "prog_ready": "Background matcher ready",
+        "inc_status": "Incremental · Stops on owned items",
+        "full_status": "Full Scan · Move mouse to stop",
+        "single_status": "Single Area · Current category only",
+        "all_status": "All Areas · Auto-traverse all tabs",
+        "cancel": "Cancel",
+        "ack": "Got it, don't show again",
+        "inc_title": "✦  Incremental Mode · Sort Check",
+        "inc_body": "Ensure in-game Wardrobe / Makeup sort is:\n[By Obtain Time] with [Newest First]\n\nIncremental scan stops when owned items are reached\nand merges new items without overwriting.",
+        "single_title": "✦  Single Area Mode · Notice",
+        "single_body": "Ensure you have selected the target category.\n\nThis mode only captures the current category\nand merges into existing data without switching tabs.",
+    },
+    "ja": {
+        "ready": "待機中 · マウス移動で中断",
+        "open_main": "メイン画面を開く",
+        "mode_scope": "取込モードと範囲",
+        "full": "全件取込",
+        "inc": "差分更新",
+        "all": "全エリア",
+        "single": "単一エリア",
+        "c_full": "衣装 全件取込",
+        "m_full": "メイク 全件取込",
+        "c_inc": "衣装 差分更新",
+        "m_inc": "メイク 差分更新",
+        "c_s_full": "単区 衣装取込",
+        "m_s_full": "単区 メイク取込",
+        "c_s_inc": "単区 衣装更新",
+        "m_s_inc": "単区 メイク更新",
+        "recording": "取込中",
+        "prep": "準備中...",
+        "prog_ready": "バックグラウンド照合待機",
+        "inc_status": "差分更新 · 所持済みアイテムで自動停止",
+        "full_status": "全件取込 · マウス移動でいつでも中断",
+        "single_status": "単一エリア · 現在のカテゴリのみ取込",
+        "all_status": "全エリア · 全カテゴリを自動巡回",
+        "cancel": "キャンセル",
+        "ack": "確認しました（今後表示しない）",
+        "inc_title": "✦  差分更新モード · 並び順の確認",
+        "inc_body": "ゲーム内の並び順が【入手順（新しい順）】に\n設定されていることを確認してください。\n\n所持済みアイテムに到達すると自動で次の区分へ進み、\n既存データに新しいアイテムのみを追加します。",
+        "single_title": "✦  単一エリアモード · 確認",
+        "single_body": "対象のカテゴリを選択済みであることを確認してください。\n\n左側のタブを切り替えず現在の画面のみを取り込み、\n既存データへ安全に統合します。",
+    },
+}
+
+
+def _ball_tr(lang: str, key: str) -> str:
+    pack = _BALL_I18N.get(lang) or _BALL_I18N["zh"]
+    return pack.get(key) or _BALL_I18N["zh"].get(key, key)
+
+
 class _ModeConfirmDialog(tk.Toplevel):
     """模式切换确认弹窗：无复选框，直接提供「取消」与「我已知晓，不再提示」按钮。"""
 
@@ -756,6 +960,7 @@ class _ModeConfirmDialog(tk.Toplevel):
         body_text: str,
         on_confirm: Callable[[bool], None],
         on_cancel: Callable[[], None] | None = None,
+        lang: str = "zh",
     ) -> None:
         super().__init__(master)
         pal = _ACTIVE_OVERLAY_THEME
@@ -806,7 +1011,7 @@ class _ModeConfirmDialog(tk.Toplevel):
         btn_row.pack(fill="x", padx=24, pady=(2, 16))
         tk.Button(
             btn_row,
-            text="取消",
+            text=_ball_tr(lang, "cancel"),
             font=("Microsoft YaHei UI", 9),
             bg=pal["btn_sec_bg"],
             fg=pal["btn_sec_fg"],
@@ -820,7 +1025,7 @@ class _ModeConfirmDialog(tk.Toplevel):
         ).pack(side="left", padx=(0, 8))
         tk.Button(
             btn_row,
-            text="我已知晓，不再提示",
+            text=_ball_tr(lang, "ack"),
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["accent"],
             fg="#FFFFFF",
@@ -865,18 +1070,15 @@ class IncrementalSortConfirmDialog(_ModeConfirmDialog):
         master: tk.Tk,
         on_confirm: Callable[[bool], None],
         on_cancel: Callable[[], None] | None = None,
+        lang: str = "zh",
     ) -> None:
         super().__init__(
             master,
-            title_text="✦  更新录入模式 · 排序确认",
-            body_text=(
-                "请确认游戏内衣柜 / 妆容排序已设为：\n"
-                "【按获取时间】且【最新获取在前】\n\n"
-                "更新录入将逐屏后台匹配，遇到已有部件即自动停下换区，\n"
-                "并在原录入数据中增量插入新服饰（不会覆盖旧数据）。"
-            ),
+            title_text=_ball_tr(lang, "inc_title"),
+            body_text=_ball_tr(lang, "inc_body"),
             on_confirm=on_confirm,
             on_cancel=on_cancel,
+            lang=lang,
         )
 
 
@@ -888,17 +1090,15 @@ class SingleRegionConfirmDialog(_ModeConfirmDialog):
         master: tk.Tk,
         on_confirm: Callable[[bool], None],
         on_cancel: Callable[[], None] | None = None,
+        lang: str = "zh",
     ) -> None:
         super().__init__(
             master,
-            title_text="✦  单独区域模式 · 确认提示",
-            body_text=(
-                "请确认已经选好单独区域，本模式只录取当前区域。\n\n"
-                "本模式不会自动切换左侧分区，\n"
-                "匹配完成后自动合并到现有数据中（不会覆盖其他区域）。"
-            ),
+            title_text=_ball_tr(lang, "single_title"),
+            body_text=_ball_tr(lang, "single_body"),
             on_confirm=on_confirm,
             on_cancel=on_cancel,
+            lang=lang,
         )
 
 
@@ -1126,8 +1326,10 @@ class FloatingBallWindow:
         initial_record_scope: str = "all",
         get_skip_single_tip: Callable[[], bool] | None = None,
         on_record_scope_change: Callable[[str, bool | None], None] | None = None,
+        language: str = "zh",
     ) -> None:
         self.master = master
+        self.language = language if language in _BALL_I18N else "zh"
         self.on_start_record = on_start_record
         self.on_start_makeup_record = on_start_makeup_record or on_start_record
         self.on_show_main = on_show_main
@@ -1207,7 +1409,7 @@ class FloatingBallWindow:
         self.panel.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=1)
         self.panel.withdraw()
 
-        self.status_var = tk.StringVar(value="就绪 · 动鼠标可随时中断")
+        self.status_var = tk.StringVar(value=_ball_tr(self.language, "ready"))
         self._panel_hdr = tk.Label(
             self.panel,
             text="✦  NIKKI++",
@@ -1269,7 +1471,7 @@ class FloatingBallWindow:
 
         self._panel_btn_main = tk.Button(
             self.panel,
-            text="打开主页面",
+            text=_ball_tr(self.language, "open_main"),
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["btn_sec_bg"],
             fg=pal["btn_sec_fg"],
@@ -1289,7 +1491,7 @@ class FloatingBallWindow:
 
         self._panel_mode_lbl = tk.Label(
             self.panel,
-            text="录入模式与范围",
+            text=_ball_tr(self.language, "mode_scope"),
             fg=pal["muted"],
             bg=pal["bg"],
             font=("Microsoft YaHei UI", 8),
@@ -1332,9 +1534,9 @@ class FloatingBallWindow:
         self.prog_win.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=2)
         self.prog_win.withdraw()
 
-        self._prog_title_var = tk.StringVar(value="准备录入...")
+        self._prog_title_var = tk.StringVar(value=_ball_tr(self.language, "prep"))
         self._prog_pct_var = tk.StringVar(value="0%")
-        self._prog_sub_var = tk.StringVar(value="后台并发匹配就绪")
+        self._prog_sub_var = tk.StringVar(value=_ball_tr(self.language, "prog_ready"))
 
         self._prog_top = tk.Frame(self.prog_win, bg=pal["bg"])
         self._prog_top.pack(fill="x", padx=13, pady=(10, 6))
@@ -1583,20 +1785,29 @@ class FloatingBallWindow:
         )
 
     def _draw_mode_slider(self) -> None:
-        self._draw_pill_switch(self._mode_canvas, "全新录入", "更新录入", self.record_mode == "incremental")
+        self._draw_pill_switch(self._mode_canvas, _ball_tr(self.language, "full"), _ball_tr(self.language, "inc"), self.record_mode == "incremental")
 
     def _draw_scope_slider(self) -> None:
-        self._draw_pill_switch(self._scope_canvas, "全区域", "单独区域", self.record_scope == "single")
+        self._draw_pill_switch(self._scope_canvas, _ball_tr(self.language, "all"), _ball_tr(self.language, "single"), self.record_scope == "single")
 
     def _sync_mode_button_labels(self) -> None:
         is_inc = self.record_mode == "incremental"
         is_single = self.record_scope == "single"
         if is_single:
-            self._panel_btn_start.configure(text="单区服装更新" if is_inc else "单区服装录入")
-            self._panel_btn_makeup.configure(text="单区妆容更新" if is_inc else "单区妆容录入")
+            self._panel_btn_start.configure(text=_ball_tr(self.language, "c_s_inc" if is_inc else "c_s_full"))
+            self._panel_btn_makeup.configure(text=_ball_tr(self.language, "m_s_inc" if is_inc else "m_s_full"))
         else:
-            self._panel_btn_start.configure(text="更新服装录入" if is_inc else "全新服装录入")
-            self._panel_btn_makeup.configure(text="更新妆容录入" if is_inc else "全新妆容录入")
+            self._panel_btn_start.configure(text=_ball_tr(self.language, "c_inc" if is_inc else "c_full"))
+            self._panel_btn_makeup.configure(text=_ball_tr(self.language, "m_inc" if is_inc else "m_full"))
+
+    def set_language(self, lang: str) -> None:
+        self.language = lang if lang in _BALL_I18N else "zh"
+        self.status_var.set(_ball_tr(self.language, "ready"))
+        self._panel_btn_main.configure(text=_ball_tr(self.language, "open_main"))
+        self._panel_mode_lbl.configure(text=_ball_tr(self.language, "mode_scope"))
+        self._sync_mode_button_labels()
+        self._draw_mode_slider()
+        self._draw_scope_slider()
 
     def set_record_mode(self, mode: str) -> None:
         self.record_mode = "incremental" if mode == "incremental" else "full"
@@ -1620,24 +1831,24 @@ class FloatingBallWindow:
                     self.set_record_mode("incremental")
                     if self.on_record_mode_change:
                         self.on_record_mode_change("incremental", True if dont_show else None)
-                    self.set_status("更新录入模式 · 遇到已有部件自动换区")
+                    self.set_status(_ball_tr(self.language, "inc_status"))
 
                 def _cancelled() -> None:
                     self.set_record_mode("full")
                     if self.on_record_mode_change:
                         self.on_record_mode_change("full", None)
 
-                IncrementalSortConfirmDialog(self.master, on_confirm=_confirmed, on_cancel=_cancelled)
+                IncrementalSortConfirmDialog(self.master, on_confirm=_confirmed, on_cancel=_cancelled, lang=self.language)
                 return
             self.set_record_mode("incremental")
             if self.on_record_mode_change:
                 self.on_record_mode_change("incremental", None)
-            self.set_status("更新录入模式 · 遇到已有部件自动换区")
+            self.set_status(_ball_tr(self.language, "inc_status"))
         else:
             self.set_record_mode("full")
             if self.on_record_mode_change:
                 self.on_record_mode_change("full", None)
-            self.set_status("全新录入模式 · 就绪 · 动鼠标可随时中断")
+            self.set_status(_ball_tr(self.language, "full_status"))
 
     def _on_scope_slider_click(self, e) -> None:
         target = "single" if e.x >= (self._mode_w // 2) else "all"
@@ -1651,24 +1862,24 @@ class FloatingBallWindow:
                     self.set_record_scope("single")
                     if self.on_record_scope_change:
                         self.on_record_scope_change("single", True if dont_show else None)
-                    self.set_status("单独区域模式 · 只录取当前所在分区")
+                    self.set_status(_ball_tr(self.language, "single_status"))
 
                 def _cancelled() -> None:
                     self.set_record_scope("all")
                     if self.on_record_scope_change:
                         self.on_record_scope_change("all", None)
 
-                SingleRegionConfirmDialog(self.master, on_confirm=_confirmed, on_cancel=_cancelled)
+                SingleRegionConfirmDialog(self.master, on_confirm=_confirmed, on_cancel=_cancelled, lang=self.language)
                 return
             self.set_record_scope("single")
             if self.on_record_scope_change:
                 self.on_record_scope_change("single", None)
-            self.set_status("单独区域模式 · 只录取当前所在分区")
+            self.set_status(_ball_tr(self.language, "single_status"))
         else:
             self.set_record_scope("all")
             if self.on_record_scope_change:
                 self.on_record_scope_change("all", None)
-            self.set_status("全区域模式 · 自动遍历全部游戏分区")
+            self.set_status(_ball_tr(self.language, "all_status"))
 
     def toggle_panel(self) -> None:
         if self.panel_open:
@@ -1712,7 +1923,7 @@ class FloatingBallWindow:
             self.canvas.itemconfig(self.ball, fill="#FB7185")
             self.canvas.itemconfig(
                 self.label_top,
-                text="录入中",
+                text=_ball_tr(self.language, "recording"),
                 font=("Microsoft YaHei UI", 12, "bold"),
             )
             self.canvas.coords(self.label_top, cx, cx - 9)
@@ -3066,17 +3277,18 @@ class CaptureController:
                         acc_vis = finder.scan_acc_icons(panel_img, bcx, int(h_box * 0.24), int(h_box * 0.76)) if finder.available() else []
                         acc_strong = sum(1 for _, _, _, sc in acc_vis if sc >= 0.68)
                         mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(panel_img, bcx)
-                        pref_iou, full_iou, _ = finder.makeup_title_scores(panel_img)
+                        sub_vis = finder.scan_makeup_sub_icons(panel_img, bcx, int(h_box * 0.18), int(h_box * 0.88)) if finder.available() else []
+                        sub_strong = sum(1 for _, _, _, sc in sub_vis if sc >= 0.60)
                         _dbg(
                             f"check_exp: bcx={bcx} cloth_mid={cloth_mid} acc_strong={acc_strong} "
-                            f"mk=({mk_x},{mk_y},sc={mk_sc:.3f}) title=(pref={pref_iou:.3f},full={full_iou:.3f})"
+                            f"mk=({mk_x},{mk_y},sc={mk_sc:.3f}) sub_strong={sub_strong}"
                         )
 
                         if cloth_mid >= 2 or acc_strong >= 2:
                             return False, bcx, mk_y
                         if mk_sc >= 0.68 and mk_y < int(h_box * 0.56):
                             return True, mk_x, mk_y
-                        if pref_iou >= 0.50:
+                        if sub_strong >= 2:
                             parent_y_est = mk_y if (mk_sc >= 0.65 and mk_y < int(h_box * 0.56)) else int(h_box * 0.22)
                             return True, mk_x if mk_sc >= 0.65 else bcx, parent_y_est
                         return False, bcx, mk_y
@@ -3150,11 +3362,6 @@ class CaptureController:
                         safe_bot_y = div_y - int(h_box * 0.028)
                         hard_bot_y = div_y - int(h_box * 0.014)
 
-                        live_mk_prefix: np.ndarray | None = None
-                        init_pref, _, init_tm = finder.makeup_title_scores(mk_panel)
-                        if init_pref >= 0.48 and int(init_tm[:, :24].sum()) >= 20:
-                            live_mk_prefix = init_tm.copy()
-
                         def _refresh_mk_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> None:
                             nonlocal bar_cx_mk, bar_x_mk, parent_y, div_y, sub_top, sub_bot, sub_mid_y, sub_bar_rel, safe_top_y, safe_bot_y, hard_bot_y
                             bar_cx_mk = bcx_val
@@ -3172,7 +3379,6 @@ class CaptureController:
                             与饰品 16 子区完全同源的模板精准导航（多尺度 + 防横跳 + 邻近插值兜底）：
                             严格锁定并点击目标妆容子图标（底妆/眉妆/睫毛/美瞳/唇妆），自动跳过全妆与肤色，绝不漏录底妆！
                             """
-                            nonlocal live_mk_prefix
                             at_top = False
                             at_bottom = False
                             target_y: int | None = None
@@ -3269,11 +3475,9 @@ class CaptureController:
                             if self.stop_event.is_set():
                                 return None
 
-                            pref_iou, full_iou, tmask = finder.makeup_title_scores(settled)
-                            live_iou = _mask_slice_iou(live_mk_prefix, tmask, 0, 24) if live_mk_prefix is not None else 0.0
-                            in_makeup = (pref_iou >= 0.48) or (live_iou >= 0.55)
+                            in_makeup = finder.is_makeup_sidebar_visible(settled, bar_cx_mk)
                             if not in_makeup:
-                                _dbg(f"click[{target_name}] drifted pref={pref_iou:.3f} live={live_iou:.3f}")
+                                _dbg(f"click[{target_name}] drifted out of makeup sidebar")
                                 if allow_heal:
                                     healed_p, bcx_h, py_h = _ensure_makeup_expanded()
                                     if healed_p is not None:
@@ -3281,11 +3485,9 @@ class CaptureController:
                                         return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
                                 return None
 
-                            if live_mk_prefix is None and int(tmask[:, :24].sum()) >= 20:
-                                live_mk_prefix = tmask.copy()
-
-                            if full_iou >= 0.56 or finder.is_makeup_skin_title(settled):
-                                _dbg(f"click[{target_name}] landed on fullset/skin (full={full_iou:.3f}), retrying once")
+                            sel_sub = finder.detect_selected_makeup_sub(settled, bar_cx_mk)
+                            if sel_sub in ("全妆", "肤色"):
+                                _dbg(f"click[{target_name}] landed on {sel_sub}, retrying once")
                                 if allow_heal:
                                     return _find_and_click_makeup_sub(target_idx, target_name, allow_heal=False)
                                 return None

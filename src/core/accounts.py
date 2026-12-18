@@ -28,7 +28,12 @@ from .paths import (
 
 DEFAULT_ACCOUNT_ID = "acc_1"
 DEFAULT_ACCOUNT_NAME = "账号 1"
+VALID_REGIONS: tuple[str, ...] = ("cn", "tw", "asia", "eu", "na")
 _SAFE_ACC_RE = re.compile(r"^acc_[a-zA-Z0-9_]+$")
+
+
+def region_to_cluster(region: str | None) -> str:
+    return "cn" if str(region or "").strip().lower() == "cn" else "global"
 
 
 @dataclass(frozen=True)
@@ -52,26 +57,55 @@ _LOCK = threading.Lock()
 _LOADED = False
 _MTIME = -1.0
 _REGISTRY: dict[str, Any] = {
-    "version": 1,
-    "active_id": DEFAULT_ACCOUNT_ID,
-    "accounts": [{"id": DEFAULT_ACCOUNT_ID, "name": DEFAULT_ACCOUNT_NAME}],
+    "version": 2,
+    "active_id": "",
+    "accounts": [],
 }
 
 
-def _default_registry() -> dict[str, Any]:
-    return {
-        "version": 1,
-        "active_id": DEFAULT_ACCOUNT_ID,
-        "accounts": [{"id": DEFAULT_ACCOUNT_ID, "name": DEFAULT_ACCOUNT_NAME}],
-    }
+def _has_legacy_root_data() -> bool:
+    for p in (
+        MY_WARDROBE_JSON,
+        MY_MAKEUPS_JSON,
+        WAREHOUSE_JSON,
+        UNMATCHED_JSON,
+        UNMATCHED_MAKEUPS_JSON,
+        ACCOUNT_PREFS_JSON,
+    ):
+        if p.is_file():
+            return True
+    return False
+
+
+def _default_registry() -> tuple[dict[str, Any], bool]:
+    if _has_legacy_root_data():
+        return (
+            {
+                "version": 2,
+                "active_id": DEFAULT_ACCOUNT_ID,
+                "accounts": [
+                    {
+                        "id": DEFAULT_ACCOUNT_ID,
+                        "name": DEFAULT_ACCOUNT_NAME,
+                        "region": "cn",
+                        "region_locked": True,
+                    }
+                ],
+            },
+            True,
+        )
+    return {"version": 2, "active_id": "", "accounts": []}, False
 
 
 def _ensure_loaded_locked(force: bool = False) -> dict[str, Any]:
     global _LOADED, _MTIME, _REGISTRY
     if not ACCOUNTS_JSON.is_file():
-        _REGISTRY = _default_registry()
+        reg, should_persist = _default_registry()
+        _REGISTRY = reg
         _LOADED = True
         _MTIME = -1.0
+        if should_persist:
+            _save_locked()
         return _REGISTRY
     try:
         mt = ACCOUNTS_JSON.stat().st_mtime
@@ -82,7 +116,9 @@ def _ensure_loaded_locked(force: bool = False) -> dict[str, Any]:
     try:
         raw = json.loads(ACCOUNTS_JSON.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("accounts"), list):
-            clean_accs: list[dict[str, str]] = []
+            raw_ver = int(raw.get("version") or 1)
+            migrated = raw_ver < 2
+            clean_accs: list[dict[str, Any]] = []
             seen: set[str] = set()
             for item in raw["accounts"]:
                 if not isinstance(item, dict):
@@ -91,27 +127,53 @@ def _ensure_loaded_locked(force: bool = False) -> dict[str, Any]:
                 if not aid or not _SAFE_ACC_RE.match(aid) or aid in seen:
                     continue
                 name = str(item.get("name") or aid).strip()[:24] or aid
-                clean_accs.append({"id": aid, "name": name})
+                reg_code = str(item.get("region") or "").strip().lower()
+                if reg_code not in VALID_REGIONS:
+                    reg_code = "cn"
+                    migrated = True
+                if not item.get("region_locked"):
+                    migrated = True
+                clean_accs.append(
+                    {
+                        "id": aid,
+                        "name": name,
+                        "region": reg_code,
+                        "region_locked": True,
+                    }
+                )
                 seen.add(aid)
-            if not clean_accs:
-                clean_accs = [{"id": DEFAULT_ACCOUNT_ID, "name": DEFAULT_ACCOUNT_NAME}]
+            if not clean_accs and raw_ver < 2 and _has_legacy_root_data():
+                clean_accs = [
+                    {
+                        "id": DEFAULT_ACCOUNT_ID,
+                        "name": DEFAULT_ACCOUNT_NAME,
+                        "region": "cn",
+                        "region_locked": True,
+                    }
+                ]
                 seen = {DEFAULT_ACCOUNT_ID}
+                migrated = True
             active_id = str(raw.get("active_id") or "").strip()
             if active_id not in seen:
-                active_id = clean_accs[0]["id"]
+                active_id = clean_accs[0]["id"] if clean_accs else ""
             _REGISTRY = {
-                "version": 1,
+                "version": 2,
                 "active_id": active_id,
                 "accounts": clean_accs,
             }
             _LOADED = True
             _MTIME = mt
+            if migrated:
+                _save_locked()
             return _REGISTRY
     except Exception:
         pass
-    _REGISTRY = _default_registry()
+    reg, should_persist = _default_registry()
+    _REGISTRY = reg
     _LOADED = True
     _MTIME = mt
+    if should_persist:
+        _save_locked()
     return _REGISTRY
 
 
@@ -136,6 +198,31 @@ def get_active_account_id() -> str:
     with _LOCK:
         reg = _ensure_loaded_locked()
         return str(reg["active_id"])
+
+
+def has_active_account() -> bool:
+    with _LOCK:
+        reg = _ensure_loaded_locked()
+        aid = str(reg.get("active_id") or "").strip()
+        return bool(aid and any(a["id"] == aid for a in reg["accounts"]))
+
+
+def get_active_account() -> dict[str, Any] | None:
+    with _LOCK:
+        reg = _ensure_loaded_locked()
+        aid = str(reg.get("active_id") or "").strip()
+        for a in reg["accounts"]:
+            if a["id"] == aid:
+                return dict(a)
+        return None
+
+
+def get_active_account_region() -> str:
+    acc = get_active_account()
+    if not acc:
+        return "cn"
+    r = str(acc.get("region") or "cn").strip().lower()
+    return r if r in VALID_REGIONS else "cn"
 
 
 def get_account_paths(account_id: str | None = None) -> AccountPaths:
@@ -242,11 +329,17 @@ def list_accounts_with_stats() -> dict[str, Any]:
     items = []
     for a in raw_accs:
         aid = a["id"]
+        reg_code = str(a.get("region") or "cn").strip().lower()
+        if reg_code not in VALID_REGIONS:
+            reg_code = "cn"
         st = _read_account_stats(get_account_paths(aid), mk_total)
         items.append(
             {
                 "id": aid,
                 "name": a["name"],
+                "region": reg_code,
+                "region_locked": True,
+                "cluster": region_to_cluster(reg_code),
                 "active": aid == active_id,
                 **st,
             }
@@ -254,22 +347,36 @@ def list_accounts_with_stats() -> dict[str, Any]:
     return {
         "ok": True,
         "active_id": active_id,
+        "has_accounts": len(items) > 0,
         "accounts": items,
     }
 
 
-def create_account(name: str = "") -> dict[str, Any]:
+def create_account(name: str = "", region: str = "cn") -> dict[str, Any]:
+    reg_code = str(region or "").strip().lower()
+    if reg_code not in VALID_REGIONS:
+        return {"ok": False, "error": "无效的区服选择"}
     with _LOCK:
         reg = _ensure_loaded_locked()
         existing_ids = {a["id"] for a in reg["accounts"]}
-        idx = len(reg["accounts"]) + 1
+        idx = 1
         while f"acc_{idx}" in existing_ids:
             idx += 1
         new_id = f"acc_{idx}"
         clean_name = str(name or "").strip()[:24] or f"账号 {idx}"
-        reg["accounts"].append({"id": new_id, "name": clean_name})
+        reg["accounts"].append(
+            {
+                "id": new_id,
+                "name": clean_name,
+                "region": reg_code,
+                "region_locked": True,
+            }
+        )
+        if not reg.get("active_id") or reg["active_id"] not in (existing_ids | {new_id}):
+            reg["active_id"] = new_id
         _save_locked()
-    (ACCOUNTS_DIR / new_id).mkdir(parents=True, exist_ok=True)
+    if new_id != DEFAULT_ACCOUNT_ID:
+        (ACCOUNTS_DIR / new_id).mkdir(parents=True, exist_ok=True)
     res = list_accounts_with_stats()
     res["created_id"] = new_id
     return res
@@ -307,22 +414,41 @@ def rename_account(account_id: str, name: str) -> dict[str, Any]:
 
 def delete_account(account_id: str) -> dict[str, Any]:
     target = str(account_id or "").strip()
-    if target == DEFAULT_ACCOUNT_ID:
-        return {"ok": False, "error": "默认主账号不可删除"}
     with _LOCK:
         reg = _ensure_loaded_locked()
-        if len(reg["accounts"]) <= 1:
-            return {"ok": False, "error": "至少保留一个本地账号"}
         new_list = [a for a in reg["accounts"] if a["id"] != target]
         if len(new_list) == len(reg["accounts"]):
             return {"ok": False, "error": "账号不存在"}
         reg["accounts"] = new_list
-        if reg["active_id"] == target:
+        if not new_list:
+            reg["active_id"] = ""
+        elif reg["active_id"] == target:
             reg["active_id"] = new_list[0]["id"]
         _save_locked()
-    acc_dir = ACCOUNTS_DIR / target
-    if acc_dir.is_dir():
-        shutil.rmtree(acc_dir, ignore_errors=True)
+    if target == DEFAULT_ACCOUNT_ID:
+        # 仅清理默认账号的个人文件与个人子目录，严禁触碰 data/ 公共图鉴、locales 或 images
+        for fp in (
+            MY_WARDROBE_JSON,
+            MY_WARDROBE_CSV,
+            MY_MAKEUPS_JSON,
+            MY_MAKEUPS_CSV,
+            WAREHOUSE_JSON,
+            UNMATCHED_JSON,
+            UNMATCHED_MAKEUPS_JSON,
+            ACCOUNT_PREFS_JSON,
+        ):
+            try:
+                if fp.is_file():
+                    fp.unlink()
+            except OSError:
+                pass
+        for dp in (UNMATCHED_DIR, UNMATCHED_MAKEUPS_DIR, CAPTURES_DIR, CAPTURES_MAKEUP_DIR):
+            if dp.is_dir():
+                shutil.rmtree(dp, ignore_errors=True)
+    else:
+        acc_dir = ACCOUNTS_DIR / target
+        if acc_dir.is_dir():
+            shutil.rmtree(acc_dir, ignore_errors=True)
     return list_accounts_with_stats()
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
 import json
 import math
@@ -11,8 +12,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .accounts import get_account_paths
+from .accounts import get_account_paths, get_active_account_region, region_to_cluster
 from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
+from .i18n import get_item_locale_manager, normalize_lang_code
 from .image_pack import has_image
 from .paths import (
     ICON_INDEX_JSON,
@@ -24,7 +26,13 @@ from .paths import (
 )
 
 SHARE_CODE_ALPHABET = "qT9aL4sXhR7wKdN2gFjZP5zYm8bEv1W0xU3oIc6tOrJukGpSfViHnDlBQMeyCA"
-UPSTREAM_BASE_URL = "https://x6cn-clothdiydata.nuanpaper.com/default/"
+UPSTREAM_ENDPOINTS: tuple[tuple[str, str], ...] = (
+    ("cn", "https://x6cn-clothdiydata.nuanpaper.com/default/"),
+    ("asia", "https://x6en-jp-clothdiydata.infoldgames.com/default/"),
+    ("na", "https://x6en-vga-clothdiydata.infoldgames.com/default/"),
+    ("eu", "https://x6en-ffm-clothdiydata.infoldgames.com/default/"),
+)
+UPSTREAM_BASE_URL = UPSTREAM_ENDPOINTS[0][1]
 SHARE_CODE_IN_TEXT_RE = re.compile(r"[A-Za-z0-9]{11}#")
 SHARE_CODE_FULL_RE = re.compile(r"^[A-Za-z0-9]{11}#$")
 SHARE_CODE_BARE_RE = re.compile(r"^[A-Za-z0-9]{11}$")
@@ -261,68 +269,93 @@ def _open_url_smart(req: urllib.request.Request, timeout: float = 8.0) -> bytes:
     raise RuntimeError("网络请求失败")
 
 
+def _find_cached_outfit_file(cache_dir: Path | None, code: str) -> tuple[Path | None, str]:
+    if cache_dir is None:
+        return None, "cn"
+    for srv, _ in UPSTREAM_ENDPOINTS:
+        cand = cache_dir / f"{srv}_{code}.json"
+        if cand.is_file():
+            return cand, srv
+    legacy = cache_dir / f"{code}.json"
+    if legacy.is_file():
+        return legacy, "cn"
+    return None, "cn"
+
+
 def fetch_outfit_payload(
     code: str,
     cache_dir: Path | None = OUTFIT_CODE_CACHE_DIR,
     force_refresh: bool = False,
     timeout: float = 10.0,
-) -> tuple[str, str, Any, bool]:
-    """根据搭配码拉取官方 OSS 数据（带本地缓存），返回 (obj_id, raw_text, parsed_data, from_cache)。"""
+) -> tuple[str, str, Any, bool, str]:
+    """根据搭配码并发竞速拉取官方 4 区服 OSS 数据（带本地缓存），返回 (obj_id, raw_text, parsed_data, from_cache, code_server)。"""
     obj_id = decode_share_code_id(code)
 
-    primary_cache = cache_dir / f"{code}.json" if cache_dir is not None else None
+    if not force_refresh:
+        cached_path, cached_srv = _find_cached_outfit_file(cache_dir, code)
+        if cached_path is not None:
+            try:
+                raw_text = cached_path.read_text(encoding="utf-8")
+                parsed = parse_native_outfit_payload(raw_text)
+                return obj_id, raw_text, parsed, True, cached_srv
+            except Exception:
+                pass
 
-    if not force_refresh and primary_cache is not None and primary_cache.is_file():
-        try:
-            raw_text = primary_cache.read_text(encoding="utf-8")
-            parsed = parse_native_outfit_payload(raw_text)
-            return obj_id, raw_text, parsed, True
-        except Exception:
-            pass
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+    }
 
-    url = f"{UPSTREAM_BASE_URL}{obj_id}.json"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
-        },
-        method="GET",
-    )
-
-    try:
+    def _probe_endpoint(srv: str, base_url: str) -> tuple[str, str, Any]:
+        url = f"{base_url}{obj_id}.json"
+        req = urllib.request.Request(url, headers=headers, method="GET")
         raw_bytes = _open_url_smart(req, timeout=timeout)
-    except urllib.error.HTTPError as exc:
-        if exc.code in (400, 404):
-            raise RuntimeError(f"未找到搭配码 {code} 对应的云端数据（HTTP {exc.code}），请核对搭配码是否正确或是否已失效。") from exc
-        raise RuntimeError(f"云端接口返回异常（HTTP {exc.code}）。") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"网络连接失败：{exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError("请求官方搭配数据超时，请检查网络后重试。") from exc
-    except OSError as exc:
-        raise RuntimeError(f"网络连接失败：{exc}") from exc
-
-    try:
         raw_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise RuntimeError("云端返回内容不是有效的 UTF-8 文本。") from exc
+        parsed = parse_native_outfit_payload(raw_text)
+        return srv, raw_text, parsed
 
-    parsed = parse_native_outfit_payload(raw_text)
+    winner: tuple[str, str, Any] | None = None
+    errors: list[str] = []
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=len(UPSTREAM_ENDPOINTS))
+    try:
+        fut_map = {
+            ex.submit(_probe_endpoint, srv, base_url): srv
+            for srv, base_url in UPSTREAM_ENDPOINTS
+        }
+        for fut in concurrent.futures.as_completed(fut_map):
+            srv = fut_map[fut]
+            try:
+                winner = fut.result()
+                break
+            except urllib.error.HTTPError as exc:
+                errors.append(f"{srv}:HTTP {exc.code}")
+            except Exception as exc:
+                errors.append(f"{srv}:{type(exc).__name__}")
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
 
-    if primary_cache is not None:
+    if winner is None:
+        detail = " / ".join(errors) if errors else "无可用线路"
+        raise RuntimeError(
+            f"未找到搭配码 {code} 对应的云端数据（已并发检查全服均未命中或已失效：{detail}）。"
+        )
+
+    code_server, raw_text, parsed = winner
+
+    if cache_dir is not None:
+        target_cache = cache_dir / f"{code_server}_{code}.json"
         try:
-            primary_cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = primary_cache.with_suffix(".tmp")
+            target_cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target_cache.with_suffix(".tmp")
             tmp.write_text(raw_text, encoding="utf-8")
-            tmp.replace(primary_cache)
-            _enforce_cache_size_limit(primary_cache.parent, keep_file=primary_cache)
+            tmp.replace(target_cache)
+            _enforce_cache_size_limit(target_cache.parent, keep_file=target_cache)
         except OSError:
             pass
 
-    return obj_id, raw_text, parsed, False
+    return obj_id, raw_text, parsed, False, code_server
 
 
 def _enforce_cache_size_limit(
@@ -787,14 +820,24 @@ class OutfitCodeAnalyzer:
         wardrobe_store: Any,
         makeup_store: Any,
         cache_dir: Path | None = OUTFIT_CODE_CACHE_DIR,
+        lang_getter: Any = None,
     ) -> None:
         self.wardrobe_store = wardrobe_store
         self.makeup_store = makeup_store
         self.cache_dir = cache_dir
+        self._lang_getter = lang_getter
         self._icon_index: dict[str, dict[str, Any]] = {}
         self._palettes_by_id: dict[int, dict[str, Any]] = {}
         self._static_loaded = False
         self._lock = threading.Lock()
+
+    def _cur_lang(self) -> str:
+        if callable(self._lang_getter):
+            try:
+                return normalize_lang_code(self._lang_getter(), "zh")
+            except Exception:
+                pass
+        return "zh"
 
     def reload_static(self) -> None:
         with self._lock:
@@ -856,23 +899,35 @@ class OutfitCodeAnalyzer:
         if not code:
             raise ValueError("未识别到有效搭配码")
 
-        obj_id, _raw, parsed, from_cache = fetch_outfit_payload(
+        obj_id, _raw, parsed, from_cache, code_server = fetch_outfit_payload(
             code, cache_dir=self.cache_dir, force_refresh=force_refresh
         )
-        return self.analyze_payload(code=code, obj_id=obj_id, data=parsed, from_cache=from_cache)
+        return self.analyze_payload(
+            code=code,
+            obj_id=obj_id,
+            data=parsed,
+            from_cache=from_cache,
+            code_server=code_server,
+        )
 
     def analyze_from_cache_only(self, code: str) -> dict[str, Any] | None:
         """仅从本地缓存分析（供仓库列表展示实时匹配摘要，不发起网络请求）。"""
         norm = extract_share_code(code)
         if not norm or self.cache_dir is None:
             return None
-        cp = self.cache_dir / f"{norm}.json"
-        if cp.is_file():
+        cp, srv = _find_cached_outfit_file(self.cache_dir, norm)
+        if cp is not None and cp.is_file():
             try:
                 raw = cp.read_text(encoding="utf-8")
                 parsed = parse_native_outfit_payload(raw)
                 obj_id = decode_share_code_id(norm)
-                return self.analyze_payload(code=norm, obj_id=obj_id, data=parsed, from_cache=True)
+                return self.analyze_payload(
+                    code=norm,
+                    obj_id=obj_id,
+                    data=parsed,
+                    from_cache=True,
+                    code_server=srv,
+                )
             except Exception:
                 pass
         return None
@@ -883,6 +938,7 @@ class OutfitCodeAnalyzer:
         obj_id: str,
         data: Any,
         from_cache: bool = True,
+        code_server: str = "cn",
     ) -> dict[str, Any]:
         self._ensure_static()
         self.wardrobe_store.reload(force=False)
@@ -957,12 +1013,22 @@ class OutfitCodeAnalyzer:
         }
 
         suggested_title = self._suggest_title(code, clothes_items)
+        srv_norm = str(code_server or "cn").strip().lower()
+        code_cluster = "cn" if srv_norm == "cn" else "global"
+        acc_region = get_active_account_region()
+        acc_cluster = region_to_cluster(acc_region)
+        is_cross_region = code_cluster != acc_cluster
 
         return {
             "ok": True,
             "code": code,
             "object_id": obj_id,
             "from_cache": from_cache,
+            "code_server": srv_norm,
+            "code_cluster": code_cluster,
+            "account_region": acc_region,
+            "account_cluster": acc_cluster,
+            "is_cross_region": is_cross_region,
             "suggested_title": suggested_title,
             "clothes_items": clothes_items,
             "makeup_items": makeup_items,
@@ -986,12 +1052,15 @@ class OutfitCodeAnalyzer:
     ) -> dict[str, Any]:
         sid = str(item_id)
         owned = sid in self.makeup_store.my_by_id
+        loc = get_item_locale_manager()
+        lang = self._cur_lang()
         if mk_entry:
-            name = mk_entry.get("name", sid)
+            name = loc.makeup_name(sid, lang, mk_entry.get("name", sid))
             cat_name = mk_entry.get("category_name") or CLOTH_TYPE_LABELS.get(cloth_type or 0, "妆容")
-            rarity_str = format_rarity(mk_entry.get("rarity")) or ""
+            rarity_str = loc.rarity_label(mk_entry.get("rarity"), lang) or ""
             style_zh = str(mk_entry.get("style_zh") or "")
-            set_name = mk_entry.get("set_name") or ""
+            set_id_m = mk_entry.get("set_id") or ""
+            set_name = loc.makeup_name(set_id_m, lang, mk_entry.get("set_name") or "") if set_id_m else (mk_entry.get("set_name") or "")
             if has_image("makeups", f"{sid}.webp"):
                 thumb_url = f"/images/makeups/{sid}.webp"
             else:
@@ -1005,6 +1074,8 @@ class OutfitCodeAnalyzer:
             set_name = ""
             thumb_url = ""
             found = False
+
+        cat_short_loc = loc.category_name(cat_name, lang) if lang != "zh" else cat_name
 
         status = "ok" if owned else "red"
         status_label = "已拥有" if owned else "未拥有"
@@ -1025,7 +1096,7 @@ class OutfitCodeAnalyzer:
             "name": name,
             "base_name": name,
             "category_name": f"妆容/{cat_name}" if not cat_name.startswith("妆容") else cat_name,
-            "category_short": cat_name,
+            "category_short": cat_short_loc,
             "rarity_str": rarity_str,
             "style_zh": style_zh,
             "tags_zh": [],
@@ -1081,13 +1152,24 @@ class OutfitCodeAnalyzer:
             cat_name = full.get("category_name") or cat_name
         found = full is not None or idx_entry is not None
 
-        base_name = (full.get("name") if full else "") or (idx_entry.get("base_name") if idx_entry else "") or f"未知部件 #{sid}"
-        display_name = variant_name or base_name
-        rarity_str = format_rarity(full.get("version") or full.get("rarity")) if full else ""
+        loc = get_item_locale_manager()
+        lang = self._cur_lang()
+        base_name_zh = (full.get("name") if full else "") or (idx_entry.get("base_name") if idx_entry else "") or f"未知部件 #{sid}"
+        base_name = loc.item_name(base_id, lang, base_name_zh)
+        loc_variant = loc.item_name(sid, lang, variant_name or base_name_zh) if (variant_name or sid != base_id) else base_name
+        display_name = loc_variant or base_name
+        rarity_str = loc.rarity_label(full.get("version") or full.get("rarity"), lang) if full else ""
         style_zh = str(full.get("style_zh") or "") if full else ""
-        tags_zh = list(full.get("tags_zh") or format_tags(full.get("tag_ids"))) if full else []
+        if full and full.get("tag_ids") and lang != "zh":
+            tags_zh = [loc.tag_name(tid, lang) for tid in full["tag_ids"]]
+        else:
+            tags_zh = list(full.get("tags_zh") or format_tags(full.get("tag_ids"))) if full else []
         suit_obj = full.get("suit") if full else None
-        suit_name = suit_obj.get("name", "") if isinstance(suit_obj, dict) else ""
+        suit_name = (
+            loc.suit_name(suit_obj.get("id", ""), lang, suit_obj.get("name", ""))
+            if isinstance(suit_obj, dict)
+            else ""
+        )
         suit_completed = bool(isinstance(suit_obj, dict) and str(suit_obj.get("id", "")) in self.wardrobe_store.completed_suit_ids)
 
         # 确认本地衣柜拥有状态
@@ -1640,6 +1722,8 @@ class _WarehouseStore:
                 rec = {
                     "id": old.get("id") or norm,
                     "code": norm,
+                    "code_server": str(analysis.get("code_server") or old.get("code_server") or "cn"),
+                    "code_cluster": str(analysis.get("code_cluster") or old.get("code_cluster") or "cn"),
                     "title": title.strip() if title.strip() else (old.get("title") or analysis.get("suggested_title") or f"搭配 {norm}"),
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
@@ -1659,6 +1743,8 @@ class _WarehouseStore:
                 rec = {
                     "id": norm,
                     "code": norm,
+                    "code_server": str(analysis.get("code_server") or "cn"),
+                    "code_cluster": str(analysis.get("code_cluster") or "cn"),
                     "title": title.strip() or analysis.get("suggested_title") or f"搭配 {norm}",
                     "note": note.strip(),
                     "created_at": now,
@@ -1896,6 +1982,8 @@ class _WarehouseStore:
                 rec = {
                     "id": old["id"],
                     "code": norm,
+                    "code_server": str(analysis.get("code_server") or old.get("code_server") or "cn"),
+                    "code_cluster": str(analysis.get("code_cluster") or old.get("code_cluster") or "cn"),
                     "title": title.strip() if title.strip() else (old.get("title") or default_title),
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
@@ -1918,6 +2006,8 @@ class _WarehouseStore:
                 rec = {
                     "id": new_id,
                     "code": norm,
+                    "code_server": str(analysis.get("code_server") or "cn"),
+                    "code_cluster": str(analysis.get("code_cluster") or "cn"),
                     "title": title.strip() or default_title,
                     "note": note.strip(),
                     "created_at": now,

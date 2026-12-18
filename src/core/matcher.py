@@ -2309,7 +2309,8 @@ class StreamingMatcher:
 
             page_matches.append((matched_iid, best_score, accept_variant))
 
-        hit_existing = (len(strong_owned_hits) >= 1) or (len(mid_owned_hits) >= 2)
+        total_owned_hits = len(strong_owned_hits | mid_owned_hits)
+        hit_existing = (total_owned_hits >= 2) or (scanned == 1 and len(strong_owned_hits) >= 1)
 
         self._inc_prev_vecs[cat_name] = cur_vecs
         with self._lock:
@@ -2346,7 +2347,26 @@ class StreamingMatcher:
                 self._review_pool.shutdown(wait=False)
             raise self._load_error
 
-        folder_results: list[dict[str, Any]] = list(inc_results)
+        folder_results: list[dict[str, Any]] = []
+        for inc_fres in inc_results:
+            out_inc, rstats = _review_and_repair_folder_result(
+                inc_fres,
+                self._ids,
+                self._icon_index,
+                self._family_map,
+                self._f_dark,
+                self._f_gold,
+                self._f_edge,
+                self._cat_masks_np,
+                existing_base_ids=self._existing_base_ids,
+                existing_owned_icon_ids=self._existing_owned_icon_ids,
+                variant_threshold=self.variant_threshold,
+                all_rgb=self._all_rgb,
+                all_alpha=self._all_alpha,
+            )
+            folder_results.append(out_inc)
+            for k in self._review_stats_total:
+                self._review_stats_total[k] += int(rstats.get(k, 0))
         if rfuts:
             for _name, rfut in rfuts:
                 folder_results.append(rfut.result())

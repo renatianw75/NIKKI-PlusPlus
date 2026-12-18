@@ -42,6 +42,13 @@
 
   const state = {
     nav: 'manage',
+    hasAccounts: true,
+    i18n: {
+      lang: 'zh',
+      itemLang: 'follow',
+      strings: {},
+      supportedLanguages: [],
+    },
     source: 'my',
     cat: '全部',
     rarities: [],
@@ -158,6 +165,7 @@
     },
     service: {
       tutorials: [],
+      tutorialGuideImg: '',
       tutorialIndex: 0,
       privacy: '',
       privacyExpanded: false,
@@ -189,8 +197,190 @@
     state.toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
   }
 
+  function t(key, params) {
+    let txt = (state.i18n && state.i18n.strings && state.i18n.strings[key]) || key;
+    if (params && typeof params === 'object') {
+      Object.keys(params).forEach((k) => {
+        txt = txt.replace(new RegExp(`\\{${k}\\}`, 'g'), String(params[k] ?? ''));
+      });
+    }
+    return txt;
+  }
+
+  function tCat(zhCat) {
+    if (!zhCat || zhCat === '全部') return t('common.all');
+    const meta = (state.i18n && state.i18n.meta && state.i18n.meta.categories) || {};
+    if (meta[zhCat]) return meta[zhCat];
+    if (zhCat.includes('/')) {
+      const sub = zhCat.split('/').pop();
+      if (meta[sub]) return meta[sub];
+    }
+    return zhCat;
+  }
+
+  function tTag(zhTag) {
+    const meta = (state.i18n && state.i18n.meta && state.i18n.meta.tags_by_zh) || {};
+    return meta[zhTag] || zhTag;
+  }
+
+  function tStyle(zhStyle) {
+    const meta = (state.i18n && state.i18n.meta && state.i18n.meta.styles) || {};
+    return meta[zhStyle] || zhStyle;
+  }
+
+  function tRarity(raw) {
+    if (raw === '星冕' || raw === '奇迹(8)') {
+      return (state.i18n && state.i18n.meta && state.i18n.meta.quality8) || raw;
+    }
+    const lang = (state.i18n && state.i18n.lang) || 'zh';
+    if (lang !== 'zh' && lang !== 'tw' && typeof raw === 'string' && raw.endsWith('星')) {
+      return '★' + raw.slice(0, -1);
+    }
+    return raw;
+  }
+
+  function tVariantTag(tag) {
+    const s = String(tag || '');
+    if (s === '原色') return t('variant.base');
+    if (s === '焕新') return t('variant.glow');
+    if (s.startsWith('进化')) return t(`variant.evo${s.replace('进化', '')}`) || s;
+    return s;
+  }
+
+  function tSourceGroup(sg) {
+    const k = `src.${sg}`;
+    const v = t(k);
+    return v !== k ? v : sg;
+  }
+
+  function renderFilterCategorySelects() {
+    const rawC = (state.filterOptions && state.filterOptions.rawCategories) || [];
+    const rawM = (state.filterOptions && state.filterOptions.rawMkCategories) || [];
+    if (rawC.length && $('filter-cat')) {
+      const prev = $('filter-cat').value;
+      $('filter-cat').innerHTML = rawC.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
+      if (prev) $('filter-cat').value = prev;
+    }
+    if (rawC.length && $('wh-item-filter-cat')) {
+      const prev = $('wh-item-filter-cat').value;
+      $('wh-item-filter-cat').innerHTML = rawC.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
+      if (prev) $('wh-item-filter-cat').value = prev;
+    }
+    if (rawM.length && $('mk-filter-cat')) {
+      const prev = $('mk-filter-cat').value;
+      $('mk-filter-cat').innerHTML = rawM.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
+      if (prev) $('mk-filter-cat').value = prev;
+    }
+  }
+
+  function applyI18n() {
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const k = el.getAttribute('data-i18n');
+      if (k) {
+        const val = t(k);
+        if (val !== k) el.textContent = val;
+      }
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      const k = el.getAttribute('data-i18n-placeholder');
+      if (k) {
+        const val = t(k);
+        if (val !== k) el.setAttribute('placeholder', val);
+      }
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      const k = el.getAttribute('data-i18n-title');
+      if (k) {
+        const val = t(k);
+        if (val !== k) el.setAttribute('title', val);
+      }
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      const k = el.getAttribute('data-i18n-aria');
+      if (k) {
+        const val = t(k);
+        if (val !== k) el.setAttribute('aria-label', val);
+      }
+    });
+    renderFilterCategorySelects();
+    if (typeof renderUpdateStatus === 'function' && state.updateStatus) {
+      renderUpdateStatus(state.updateStatus);
+    }
+    const ballDot = $('ball-status-dot');
+    const ballTxt = $('ball-toggle-text');
+    if (ballTxt) {
+      const isOn = ballDot ? ballDot.classList.contains('on') : true;
+      ballTxt.textContent = t(isOn ? 'ball.hide' : 'ball.show');
+    }
+  }
+
+  function populateLanguageSelectors() {
+    const langs = (state.i18n && state.i18n.supportedLanguages) || [];
+    const curUi = (state.i18n && state.i18n.lang) || 'zh';
+    const curItem = (state.i18n && state.i18n.itemLang) || 'follow';
+    if (!langs.length) return;
+    const optsHtml = langs.map((l) => `<option value="${escapeHtml(l.code)}">${escapeHtml(l.label)}</option>`).join('');
+    const homeSel = $('home-ui-lang-sel');
+    if (homeSel) {
+      homeSel.innerHTML = optsHtml;
+      homeSel.value = curUi;
+    }
+    const uiSel = $('sel-ui-language');
+    if (uiSel) {
+      uiSel.innerHTML = optsHtml;
+      uiSel.value = curUi;
+    }
+    const itemSel = $('sel-item-language');
+    if (itemSel) {
+      itemSel.innerHTML = `<option value="follow">${escapeHtml(t('settings.item_lang_follow'))}</option>` + optsHtml;
+      itemSel.value = curItem;
+    }
+  }
+
+  async function changeUiLanguage(nextLang) {
+    const a = api();
+    if (!a || typeof a.set_ui_language !== 'function') return;
+    const res = await a.set_ui_language(nextLang);
+    if (res && res.ok) {
+      if (res.bundle && res.bundle.strings) {
+        state.i18n.lang = res.bundle.lang || nextLang;
+        state.i18n.strings = res.bundle.strings;
+        state.i18n.meta = res.bundle.item_meta || state.i18n.meta || {};
+      }
+      if (res.settings && res.settings.supported_languages) {
+        state.i18n.supportedLanguages = res.settings.supported_languages;
+      }
+      populateLanguageSelectors();
+      applyI18n();
+      loadAccounts();
+      loadStats();
+      loadServiceContent();
+      if (typeof loadGallery === 'function' && state.nav === 'wardrobe') loadGallery(false);
+      if (typeof loadMakeupGallery === 'function' && state.nav === 'makeup') loadMakeupGallery(false);
+      if (typeof loadWarehouse === 'function' && state.nav === 'warehouse') loadWarehouse();
+    }
+  }
+
+  async function changeItemLanguage(nextLang) {
+    const a = api();
+    if (!a || typeof a.set_item_language !== 'function') return;
+    const res = await a.set_item_language(nextLang);
+    if (res && res.ok) {
+      state.i18n.itemLang = (res.settings && res.settings.item_language) || nextLang;
+      if (typeof loadGallery === 'function') loadGallery(false);
+      if (typeof loadMakeupGallery === 'function') loadMakeupGallery(false);
+      if (typeof loadWarehouse === 'function') loadWarehouse();
+    }
+  }
+
   // ==================== 导航切换 ====================
+  const ACCOUNT_REQUIRED_NAVS = new Set(['manage', 'wardrobe', 'makeup', 'code-helper', 'warehouse']);
+
   function switchNav(nav) {
+    if (!state.hasAccounts && ACCOUNT_REQUIRED_NAVS.has(nav)) {
+      showToast(t('home.need_account_toast'));
+      nav = 'home';
+    }
     state.nav = nav;
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.nav === nav);
@@ -301,7 +491,7 @@
     const prevIcon = $('icon-preview-img');
     if (prevIcon) prevIcon.src = activeIconUrl;
     const modePill = $('icon-mode-pill');
-    if (modePill) modePill.textContent = a.is_custom_icon ? '已自定义圆角图标' : '跟随程序默认';
+    if (modePill) modePill.textContent = a.is_custom_icon ? t('app.icon_mode_custom') : t('app.icon_mode_default');
   }
 
   let saveTimer = null;
@@ -345,17 +535,20 @@
     if (!s) return;
     const libTotal = s.clothes_total_lib || s.clothes_cnt || 0;
     const myTotal = s.my_variants || s.my_total_bg || 0;
-    if ($('stat-lib-clothes')) $('stat-lib-clothes').textContent = `${libTotal} 件`;
-    if ($('stat-lib-meta')) $('stat-lib-meta').textContent = `原件 ${s.clothes_cnt} · 焕新 ${s.clothes_glow_lib || 0} · 进化 ${s.clothes_evo_lib || 0} · ${s.suits_cnt} 套装`;
-    if ($('stat-lib-makeups')) $('stat-lib-makeups').textContent = `${s.mk_lib_total || 0} 件`;
-    if ($('stat-lib-makeup-meta')) $('stat-lib-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套`;
-    if ($('stat-my-total')) $('stat-my-total').textContent = `${myTotal} 件`;
-    if ($('stat-my-meta')) $('stat-my-meta').textContent = `原件 ${s.my_base} · 焕新 ${s.my_glow} · 进化 ${s.my_evo || 0} · 未匹配 ${s.my_unmatched}`;
+    if ($('stat-lib-clothes')) $('stat-lib-clothes').textContent = t('home.stat_clothes_unit', { n: libTotal });
+    if ($('stat-lib-meta')) $('stat-lib-meta').textContent = t('home.stat_lib_meta', { b: s.clothes_cnt, g: s.clothes_glow_lib || 0, e: s.clothes_evo_lib || 0, s: s.suits_cnt });
+    if ($('stat-lib-makeups')) $('stat-lib-makeups').textContent = t('home.stat_clothes_unit', { n: s.mk_lib_total || 0 });
+    if ($('stat-lib-makeup-meta')) $('stat-lib-makeup-meta').textContent = t('home.stat_mk_sets', { n: s.mk_sets_cnt || 0 });
+    if ($('stat-my-total')) $('stat-my-total').textContent = t('home.stat_clothes_unit', { n: myTotal });
+    if ($('stat-my-meta')) $('stat-my-meta').textContent = t('home.stat_my_meta', { b: s.my_base, g: s.my_glow, e: s.my_evo || 0, u: s.my_unmatched });
     if ($('stat-makeup-total')) $('stat-makeup-total').textContent = `${s.mk_my_total || 0} / ${s.mk_lib_total || 0}`;
-    if ($('stat-makeup-meta')) $('stat-makeup-meta').textContent = `${s.mk_sets_cnt || 0} 妆容套 · 未匹配 ${s.mk_unmatched || 0} 张`;
-    if ($('stat-grand-pill')) $('stat-grand-pill').textContent = `服装+妆容合计：${s.game_grand_total || myTotal} / ${s.game_lib_grand_total || libTotal} 件`;
-    if ($('stat-latest-pill')) $('stat-latest-pill').textContent = `最新录入：${s.latest_cap}（${s.captures_count} 份）`;
-    if ($('stat-mk-latest-pill')) $('stat-mk-latest-pill').textContent = `最新录入：${s.mk_latest_cap || '暂无'}（${s.mk_captures_count || 0} 份）`;
+    if ($('stat-makeup-meta')) $('stat-makeup-meta').textContent = t('home.stat_mk_meta', { s: s.mk_sets_cnt || 0, u: s.mk_unmatched || 0 });
+    if ($('stat-grand-pill')) $('stat-grand-pill').textContent = t('home.stat_grand_total', { my: s.game_grand_total || myTotal, lib: s.game_lib_grand_total || libTotal });
+    const noDataTxt = t('manage.no_data');
+    const latestTxt = (s.latest_cap && s.latest_cap !== t('common.none')) ? s.latest_cap : noDataTxt;
+    const mkLatestTxt = (s.mk_latest_cap && s.mk_latest_cap !== t('common.none')) ? s.mk_latest_cap : noDataTxt;
+    if ($('stat-latest-pill')) $('stat-latest-pill').textContent = `${t('manage.latest_prefix')}${latestTxt}`;
+    if ($('stat-mk-latest-pill')) $('stat-mk-latest-pill').textContent = `${t('manage.latest_prefix')}${mkLatestTxt}`;
     loadAccounts();
   }
 
@@ -374,38 +567,75 @@
     }
   }
 
+  function openCreateAccountModal() {
+    const ov = $('create-account-overlay');
+    if (!ov) return;
+    const inp = $('create-acc-name-input');
+    if (inp) inp.value = '';
+    const radios = document.querySelectorAll('input[name="create-acc-region"]');
+    radios.forEach((r) => {
+      r.checked = r.value === 'cn';
+      const card = r.closest('.region-radio-card');
+      if (card) card.classList.toggle('is-selected', r.checked);
+    });
+    ov.classList.remove('hidden');
+    if (inp) setTimeout(() => inp.focus(), 40);
+  }
+
+  function closeCreateAccountModal() {
+    const ov = $('create-account-overlay');
+    if (ov) ov.classList.add('hidden');
+  }
+
   function renderAccounts(payload) {
     const grid = $('accounts-grid');
     if (!grid) return;
     const accs = (payload && payload.accounts) || [];
+    state.hasAccounts = accs.length > 0;
+
+    if (!accs.length) {
+      grid.innerHTML = `
+        <div class="atelier-card account-empty-card">
+          <div class="account-empty-icon">✦</div>
+          <h2 class="account-empty-title">${escapeHtml(t('home.empty_title'))}</h2>
+          <p class="account-empty-desc">${escapeHtml(t('home.empty_desc'))}</p>
+          <button class="btn btn-primary" id="btn-empty-create-account" type="button">${escapeHtml(t('home.empty_cta'))}</button>
+        </div>
+      `;
+      const ctaBtn = $('btn-empty-create-account');
+      if (ctaBtn) ctaBtn.addEventListener('click', openCreateAccountModal);
+      return;
+    }
+
     const cardsHtml = accs.map((acc) => {
       const activeCls = acc.active ? ' is-active' : '';
-      const delBtn = accs.length > 1 && acc.id !== 'acc_1'
-        ? `<button class="account-icon-btn is-danger" type="button" data-acc-del="${escapeHtml(acc.id)}" title="删除该账号">删除</button>`
-        : '';
+      const regCode = String(acc.region || 'cn').toLowerCase();
+      const regLabel = t(`region.${regCode}`);
+      const delBtn = `<button class="account-icon-btn is-danger" type="button" data-acc-del="${escapeHtml(acc.id)}" title="${escapeHtml(t('home.delete'))}">${escapeHtml(t('home.delete'))}</button>`;
       return `
         <div class="account-card${activeCls}" data-acc-id="${escapeHtml(acc.id)}" role="button" tabindex="0">
           <div class="account-card-head">
             <div class="account-card-title-wrap">
-              <span class="account-card-name is-renamable" data-acc-inline-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="点击修改账号名称">${escapeHtml(acc.name)}</span>
-              ${acc.active ? '<span class="account-active-badge">当前账号</span>' : ''}
+              <span class="account-card-name is-renamable" data-acc-inline-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="${escapeHtml(t('home.acc_rename_title'))}">${escapeHtml(acc.name)}</span>
+              <span class="account-region-badge" data-region="${escapeHtml(regCode)}">${escapeHtml(regLabel)}</span>
+              ${acc.active ? `<span class="account-active-badge">${escapeHtml(t('home.current_account'))}</span>` : ''}
             </div>
             <div class="account-card-actions">
-              <button class="account-icon-btn" type="button" data-acc-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="重命名">改名</button>
+              <button class="account-icon-btn" type="button" data-acc-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="${escapeHtml(t('home.rename'))}">${escapeHtml(t('home.rename'))}</button>
               ${delBtn}
             </div>
           </div>
           <div class="account-stats-row">
             <div class="account-stat-item">
-              <span class="account-stat-label">服装全形态</span>
+              <span class="account-stat-label">${escapeHtml(t('home.clothes_full'))}</span>
               <span class="account-stat-val mono accent">${Number(acc.clothes_full || 0)}</span>
             </div>
             <div class="account-stat-item">
-              <span class="account-stat-label">妆容数</span>
+              <span class="account-stat-label">${escapeHtml(t('home.makeup_count'))}</span>
               <span class="account-stat-val mono">${Number(acc.makeup_count || 0)}</span>
             </div>
             <div class="account-stat-item">
-              <span class="account-stat-label">仓库数</span>
+              <span class="account-stat-label">${escapeHtml(t('home.warehouse_count'))}</span>
               <span class="account-stat-val mono">${Number(acc.warehouse_count || 0)}</span>
             </div>
           </div>
@@ -414,9 +644,9 @@
     }).join('');
 
     const addCardHtml = `
-      <div class="account-card is-add-card" id="btn-create-account-card" role="button" tabindex="0" title="新建本地账号">
+      <div class="account-card is-add-card" id="btn-create-account-card" role="button" tabindex="0" title="${escapeHtml(t('home.create_account'))}">
         <span class="account-add-plus">+</span>
-        <span class="account-add-hint">新建本地账号</span>
+        <span class="account-add-hint">${escapeHtml(t('home.create_account'))}</span>
       </div>
     `;
     grid.innerHTML = cardsHtml + addCardHtml;
@@ -445,9 +675,9 @@
             const res = await a.rename_account(aid, trimmed);
             if (res && res.ok) {
               renderAccounts(res);
-              showToast('已更新账号名称');
+              showToast(t('home.acc_rename_ok'));
             } else {
-              showToast((res && res.error) || '重命名失败');
+              showToast((res && res.error) || t('home.acc_rename_fail'));
             }
           },
         });
@@ -459,11 +689,11 @@
         e.stopPropagation();
         const aid = btn.dataset.accRen;
         const oldName = btn.dataset.accName || '';
-        const newName = window.prompt('请输入新的账号名称：', oldName);
+        const newName = window.prompt(t('home.rename_prompt'), oldName);
         if (newName === null) return;
         const trimmed = newName.trim();
         if (!trimmed) {
-          showToast('账号名称不能为空');
+          showToast(t('home.acc_name_empty'));
           return;
         }
         const a = api();
@@ -471,9 +701,9 @@
         const res = await a.rename_account(aid, trimmed);
         if (res && res.ok) {
           renderAccounts(res);
-          showToast('已更新账号名称');
+          showToast(t('home.acc_rename_ok'));
         } else {
-          showToast((res && res.error) || '重命名失败');
+          showToast((res && res.error) || t('home.acc_rename_fail'));
         }
       });
     });
@@ -484,9 +714,9 @@
         const aid = btn.dataset.accDel;
         const target = accs.find((x) => x.id === aid);
         const ok = await window.__nikki_confirm(
-          '删除本地账号',
-          `确定要删除本地账号 <strong>${escapeHtml((target && target.name) || aid)}</strong> 吗？该账号下的衣柜、妆容、仓库与录入截图将被永久移除（不影响其他账号与全局设置）。`,
-          '确认删除'
+          t('home.delete_confirm_title'),
+          escapeHtml(t('home.delete_confirm_body', { name: (target && target.name) || aid })),
+          t('home.delete_confirm_btn')
         );
         if (!ok) return;
         const a = api();
@@ -498,32 +728,16 @@
           if (typeof loadGallery === 'function') loadGallery(true);
           if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
           if (typeof loadWarehouse === 'function') loadWarehouse();
-          showToast('已删除该本地账号');
+          showToast(t('home.acc_delete_ok'));
         } else {
-          showToast((res && res.error) || '删除失败');
+          showToast((res && res.error) || t('home.acc_delete_fail'));
         }
       });
     });
 
     const addCard = $('btn-create-account-card');
     if (addCard) {
-      addCard.addEventListener('click', async () => {
-        const ok = await window.__nikki_confirm(
-          '新建本地账号',
-          '确定创建一个新的独立本地账号吗？新账号将拥有独立的衣柜、妆容、仓库和录入数据，外观、设置与引导提示与全局共享。',
-          '确认创建'
-        );
-        if (!ok) return;
-        const a = api();
-        if (!a || typeof a.create_account !== 'function') return;
-        const res = await a.create_account('');
-        if (res && res.ok) {
-          renderAccounts(res);
-          showToast('已创建新的本地账号');
-        } else {
-          showToast((res && res.error) || '创建失败');
-        }
-      });
+      addCard.addEventListener('click', openCreateAccountModal);
     }
   }
 
@@ -539,9 +753,9 @@
       if (typeof loadWarehouse === 'function') loadWarehouse();
       if ($('outfit-result-wrap')) $('outfit-result-wrap').classList.add('hidden');
       const cur = (res.accounts || []).find((x) => x.id === accountId);
-      showToast(`已切换至「${(cur && cur.name) || accountId}」`);
+      showToast(t('home.acc_switch_ok', { name: (cur && cur.name) || accountId }));
     } else {
-      showToast((res && res.error) || '切换账号失败');
+      showToast((res && res.error) || t('home.acc_switch_fail'));
     }
   }
 
@@ -555,7 +769,7 @@
     if (typeof busy === 'boolean') {
       const btn = $('btn-start-match');
       btn.disabled = busy;
-      btn.textContent = busy ? '匹配处理中...' : '开始匹配 / 重新匹配';
+      btn.textContent = busy ? t('home.matching_clothes') : t('manage.start_match');
     }
   }
 
@@ -569,7 +783,7 @@
     if (typeof busy === 'boolean') {
       const btn = $('btn-start-mk-match');
       btn.disabled = busy;
-      btn.textContent = busy ? '妆容匹配中...' : '开始妆容匹配 / 重新匹配';
+      btn.textContent = busy ? t('home.matching_makeup') : t('manage.start_mk_match');
     }
   }
 
@@ -581,20 +795,17 @@
       a.get_filter_options(),
       a.get_makeup_filter_options(),
     ]);
-    const catSel = $('filter-cat');
-    catSel.innerHTML = opts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
+    state.filterOptions.rawCategories = opts.categories || ['全部'];
     state.filterOptions.rarities = (opts.rarities || []).filter((r) => r !== '全部星级');
     state.filterOptions.tags = (opts.tags || []).filter((t) => t !== '全部标签');
     state.filterOptions.sourceGroups = opts.source_groups || [];
-    if ($('wh-item-filter-cat')) {
-      $('wh-item-filter-cat').innerHTML = (opts.categories || ['全部']).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-    }
     if (mkOpts) {
-      $('mk-filter-cat').innerHTML = mkOpts.categories.map((c) => `<option value="${c}">${c}</option>`).join('');
+      state.filterOptions.rawMkCategories = mkOpts.categories || ['全部'];
       state.filterOptions.mkRarities = (mkOpts.rarities || []).filter((r) => r !== '全部星级');
       state.filterOptions.mkStyles = (mkOpts.styles || []).filter((s) => s !== '全部风格');
       state.filterOptions.mkSourceGroups = mkOpts.source_groups || state.filterOptions.sourceGroups;
     }
+    renderFilterCategorySelects();
     renderActiveFilterBar('wardrobe');
     renderActiveFilterBar('makeup');
   }
@@ -606,7 +817,7 @@
     input.type = 'text';
     input.className = 'inline-rename-input';
     input.value = currentValue || '';
-    input.placeholder = opts.placeholder || '输入新名称（留空恢复默认）';
+    input.placeholder = opts.placeholder || t('rename.inline_ph');
     input.maxLength = opts.maxLength || 64;
     let done = false;
     const finish = async (save) => {
@@ -639,13 +850,13 @@
 
   function buildFavCornerBtn(kind, id, favorited) {
     const isFav = !!favorited;
-    return `<button class="fav-corner-btn${isFav ? ' is-fav' : ''}" type="button" data-fav-kind="${escapeHtml(kind)}" data-fav-id="${escapeHtml(id)}" title="${isFav ? '取消收藏' : '收藏到仓库'}">${isFav ? '★' : '☆'}</button>`;
+    return `<button class="fav-corner-btn${isFav ? ' is-fav' : ''}" type="button" data-fav-kind="${escapeHtml(kind)}" data-fav-id="${escapeHtml(id)}" title="${escapeHtml(t(isFav ? 'fav.removed_toast' : 'fav.saved_toast'))}">${isFav ? '★' : '☆'}</button>`;
   }
 
   function buildContainerSelect(kind, id) {
     const cons = state.warehouse.containers || [];
     if (!cons.length) {
-      return `<select class="wh-container-select" disabled title="请先在「集装箱」中新建分组"><option value="">暂无集装箱</option></select>`;
+      return `<select class="wh-container-select" disabled title="${escapeHtml(t('wh.box_need_first'))}"><option value="">${escapeHtml(t('wh.no_container_opt'))}</option></select>`;
     }
     const opts = cons.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
     return `<select class="wh-container-select" data-add-box-kind="${escapeHtml(kind)}" data-add-box-id="${escapeHtml(id)}" title="加入集装箱分组"><option value="">加入集装箱</option>${opts}</select>`;
@@ -698,13 +909,13 @@
     const opts3 = isMk ? (state.filterOptions.mkSourceGroups || []) : (state.filterOptions.sourceGroups || []);
     const showSec3 = !isWhItem && !isMan && ((isMk && state.mkSource === 'unowned') || (!isMk && state.source === 'unowned'));
 
-    $('filter-modal-title').textContent = isMk ? '星级与风格筛选' : '星级与标签筛选';
-    $('filter-sec2-title').textContent = isMk ? '风格' : '标签';
+    $('filter-modal-title').textContent = t(isMk ? 'filter.modal_mk_title' : 'modal.filter_title');
+    $('filter-sec2-title').textContent = t(isMk ? 'filter.style_label' : 'modal.filter_tag');
 
-    $('filter-sec1-meta').textContent = fm.draftSec1.length ? `已选 ${fm.draftSec1.length} 项` : '不限（可多选）';
+    $('filter-sec1-meta').textContent = fm.draftSec1.length ? t('common.selected_n', { n: fm.draftSec1.length }) : t('modal.filter_multi_hint');
     $('btn-clear-sec1').classList.toggle('hidden', fm.draftSec1.length === 0);
 
-    $('filter-sec2-meta').textContent = fm.draftSec2.length ? `已选 ${fm.draftSec2.length} 项` : '不限（可多选）';
+    $('filter-sec2-meta').textContent = fm.draftSec2.length ? t('common.selected_n', { n: fm.draftSec2.length }) : t('modal.filter_multi_hint');
     $('btn-clear-sec2').classList.toggle('hidden', fm.draftSec2.length === 0);
 
     const modeWrap = $('filter-tag-mode-wrap');
@@ -728,7 +939,7 @@
       sec3Wrap.classList.toggle('hidden', !showSec3);
       if (showSec3) {
         const d3 = fm.draftSec3 || [];
-        $('filter-sec3-meta').textContent = d3.length ? `已选 ${d3.length} 项` : '不限（可多选）';
+        $('filter-sec3-meta').textContent = d3.length ? t('common.selected_n', { n: d3.length }) : t('modal.filter_multi_hint');
         $('btn-clear-sec3').classList.toggle('hidden', d3.length === 0);
         $('filter-sec3-grid').innerHTML = opts3.map((val) => {
           const sel = d3.includes(val);
@@ -738,7 +949,7 @@
     }
 
     const cnt = fm.draftSec1.length + fm.draftSec2.length + (showSec3 ? (fm.draftSec3 || []).length : 0);
-    $('btn-modal-apply-filter').textContent = cnt > 0 ? `确定筛选 (${cnt})` : '显示全部';
+    $('btn-modal-apply-filter').textContent = cnt > 0 ? t('common.apply_n', { n: cnt }) : t('common.show_all');
   }
 
   function openFilterModal(scope) {
@@ -799,16 +1010,16 @@
     }
     const varTotal = res.total_variants !== undefined ? res.total_variants : res.total;
     $('filter-summary').textContent = res.source === 'unmatched'
-      ? `共 ${res.total} 张`
-      : (res.source === 'unowned' ? `共 ${res.total} 款未获取` : `共 ${varTotal} 件（${res.total} 款）`);
+      ? t('common.total_pages', { n: res.total })
+      : (res.source === 'unowned' ? t('common.total_unowned', { n: res.total }) : t('filter.summary_clothes', { vars: varTotal, base: res.total }));
 
     state.page = res.page;
     state.totalPages = Math.max(1, res.total_pages);
     $('pager-info').textContent = res.source === 'unmatched'
-      ? `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${res.total} 张）`
+      ? t('common.pager_captures', { cur: res.total ? state.page + 1 : 0, total: res.total ? state.totalPages : 0, count: res.total })
       : (res.source === 'unowned'
-        ? `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${res.total} 款）`
-        : `第 ${res.total ? state.page + 1 : 0} / ${res.total ? state.totalPages : 0} 页（共 ${varTotal} 件 / ${res.total} 款）`);
+        ? t('pager.info_clothes', { cur: res.total ? state.page + 1 : 0, total: res.total ? state.totalPages : 0, count: res.total })
+        : t('common.pager_vars', { cur: res.total ? state.page + 1 : 0, total: res.total ? state.totalPages : 0, vars: varTotal, base: res.total }));
     $('btn-prev-page').disabled = state.page <= 0;
     $('btn-next-page').disabled = !res.total || state.page >= state.totalPages - 1;
     updateJumpControls($('wardrobe-page-jump'), $('btn-wardrobe-page-jump'), res.total, state.totalPages);
@@ -861,12 +1072,12 @@
       mkUmBtn.disabled = !res.counts.unmatched;
     }
     $('mk-filter-summary').textContent = res.source === 'unmatched'
-      ? `共 ${res.total} 张`
-      : (res.source === 'unowned' ? `共 ${res.total} 件未获取` : `共 ${res.total} 件`);
+      ? t('common.total_pages', { n: res.total })
+      : (res.source === 'unowned' ? t('common.total_mk_unowned', { n: res.total }) : t('filter.summary_makeups', { n: res.total }));
 
     state.mkPage = res.page;
     state.mkTotalPages = Math.max(1, res.total_pages);
-    $('mk-pager-info').textContent = `第 ${res.total ? state.mkPage + 1 : 0} / ${res.total ? state.mkTotalPages : 0} 页（共 ${res.total} 件）`;
+    $('mk-pager-info').textContent = t('pager.info_items', { cur: res.total ? state.mkPage + 1 : 0, total: res.total ? state.mkTotalPages : 0, count: res.total });
     $('btn-mk-prev-page').disabled = state.mkPage <= 0;
     $('btn-mk-next-page').disabled = !res.total || state.mkPage >= state.mkTotalPages - 1;
     updateJumpControls($('makeup-page-jump'), $('btn-mk-page-jump'), res.total, state.mkTotalPages);
@@ -878,10 +1089,10 @@
       grid.innerHTML = '';
       empty.classList.remove('hidden');
       $('mk-empty-text').textContent = res.source === 'unmatched'
-        ? '当前没有未匹配的妆容截图'
+        ? t('empty.makeup_unmatched')
         : (res.source === 'unowned'
-          ? '当前筛选条件下没有未获取的妆容'
-          : (res.source === 'my' ? '暂无已录入妆容，可点击悬浮星「妆容录入」或切到「妆容总库」浏览' : '当前筛选条件下暂无妆容'));
+          ? t('makeup.empty_unowned')
+          : (res.source === 'my' ? t('makeup.empty_my_hint') : t('empty.makeup_all')));
       return;
     }
     empty.classList.add('hidden');
@@ -890,22 +1101,23 @@
       grid.innerHTML = res.items.map((it) => {
         const dispName = it.display_name || it.name;
         const srcList = Array.isArray(it.sources) ? it.sources : [];
-        const srcStr = srcList.length ? srcList.join('、') : '获取信息敬请期待';
+        const srcStr = srcList.length ? srcList.join(' / ') : t('unowned.no_source');
         const isLong = srcStr.length > 26;
         const imgInfo = resolveDisplayImg(it.id, it.thumb_url, true);
         return `
           <div class="unowned-row" data-makeup-id="${escapeHtml(it.id)}">
+            <button class="btn btn-secondary btn-sm unowned-edit-btn" type="button" data-quick-edit-kind="makeup" data-quick-edit-id="${escapeHtml(it.id)}">${escapeHtml(t('unowned.edit_status'))}</button>
             <div class="unowned-thumb-wrap">
               ${buildFavCornerBtn('makeup', it.id, it.favorited)}
               <img ${buildImgAttrs(imgInfo, '')} loading="lazy" alt="">
             </div>
             <div class="unowned-main">
-              <div class="unowned-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
-              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}${it.set_name ? ' · ' + escapeHtml(it.set_name) : ''}</div>
+              <div class="unowned-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
+              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_label || tCat(it.category_name))}${it.set_name ? ' · ' + escapeHtml(it.set_name) : ''}</div>
             </div>
             <div class="unowned-source-col">
               <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
-              ${isLong ? '<button class="unowned-expand-btn" type="button" data-expand-source="1">展开</button>' : ''}
+              ${isLong ? `<button class="unowned-expand-btn" type="button" data-expand-source="1">${escapeHtml(t('common.expand'))}</button>` : ''}
             </div>
           </div>
         `;
@@ -928,7 +1140,7 @@
       if (!it.owned) cls.push('unowned');
       if (it.is_evolved) {
         cls.push('tier-evo');
-        stamp = '<span class="card-stamp evo">满进</span>';
+        stamp = `<span class="card-stamp evo">${escapeHtml(t('makeup.stamp_evo'))}</span>`;
       }
       const dispName = it.display_name || it.name;
       const imgInfo = resolveDisplayImg(it.id, it.thumb_url, true);
@@ -937,7 +1149,7 @@
           ${buildFavCornerBtn('makeup', it.id, it.favorited)}
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
-          <div class="cloth-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+          <div class="cloth-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
           <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}</div>
         </div>
       `;
@@ -948,7 +1160,7 @@
     const list = Array.isArray(sources) ? sources.map((s) => String(s || '').trim()).filter(Boolean) : [];
     const body = list.length
       ? `<div class="source-pill-list">${list.map((s) => `<span class="source-pill">${escapeHtml(s)}</span>`).join('')}</div>`
-      : `<div class="source-empty">获取信息敬请期待</div>`;
+      : `<div class="source-empty">${escapeHtml(t('unowned.no_source'))}</div>`;
     return `
       <div class="detail-section">
         <div class="detail-sec-head">
@@ -973,7 +1185,7 @@
           <img ${buildImgAttrs(pImg, '')} alt="">
           <div class="variant-tag">${escapeHtml(p.category_name)}</div>
           <div class="variant-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
-          <span class="variant-state ${p.owned ? 'yes' : 'no'}">${p.owned ? '已拥有' : '未拥有'}</span>
+          <span class="variant-state ${p.owned ? 'yes' : 'no'}">${p.owned ? t('common.owned') : t('common.unowned')}</span>
         </div>
       `;
     }).join('');
@@ -988,11 +1200,11 @@
           <div class="detail-kicker">
             <span>${escapeHtml(d.rarity_str)}</span>
             <span>·</span>
-            <span>妆容 / ${escapeHtml(d.category_name)}</span>
+            <span>${escapeHtml(t('makeup.cat_prefix', { cat: d.category_label || tCat(d.category_name) }))}</span>
             <span>·</span>
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
-          <h2 class="detail-title is-renamable" data-detail-ren-kind="makeup" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(d.display_name || d.name)}</h2>
+          <h2 class="detail-title is-renamable" data-detail-ren-kind="makeup" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: d.name }))}">${escapeHtml(d.display_name || d.name)}</h2>
           <div class="detail-suit">所属妆容套：${escapeHtml(d.set_name)}</div>
           <div class="detail-tags">${badgesHtml}</div>
         </div>
@@ -1027,8 +1239,8 @@
         if (res && res.ok) {
           btn.classList.toggle('is-fav', !!res.favorited);
           btn.textContent = res.favorited ? '★' : '☆';
-          btn.title = res.favorited ? '取消收藏' : '收藏到仓库';
-          showToast(res.favorited ? '已收藏到仓库' : '已取消收藏');
+          btn.title = res.favorited ? t('fav.remove') : t('fav.add');
+          showToast(t(res.favorited ? 'fav.saved_toast' : 'fav.removed_toast'));
           if (state.nav === 'wardrobe') loadGallery(false);
           else if (state.nav === 'makeup') loadMakeupGallery(false);
           else if (state.nav === 'warehouse') loadWarehouse();
@@ -1042,11 +1254,11 @@
         const id = titleEl.dataset.detailRenId;
         const curCustom = titleEl.dataset.detailRenVal || '';
         startInlineRename(titleEl, curCustom || titleEl.textContent || '', {
-          placeholder: '输入自定义名称（留空恢复默认）',
+          placeholder: t('rename.custom_ph'),
           onSave: async (val) => {
             const res = await api()?.set_item_custom_name(kind, id, val);
             if (res && res.ok) {
-              showToast(res.custom_name ? '已保存自定义名称' : '已恢复默认名称');
+              showToast(t(res.custom_name ? 'rename.saved' : 'rename.restored'));
               if (kind === 'makeup') openMakeupDetail(id);
               else openClothDetail(id);
               if (state.nav === 'wardrobe') loadGallery(false);
@@ -1077,11 +1289,11 @@
       const overlay = $('account-confirm-overlay');
       const chk = $('account-confirm-dont-show');
       if (!overlay) {
-        resolve(window.confirm(message || title || '确认执行此操作？'));
+        resolve(window.confirm(message || title || t('modal.account_confirm_msg_default')));
         return;
       }
-      $('account-confirm-title').textContent = title || '操作确认';
-      $('account-confirm-msg').textContent = message || '请查明后再确认本操作。';
+      $('account-confirm-title').textContent = title || t('modal.confirm_op');
+      $('account-confirm-msg').textContent = message || t('modal.account_confirm_msg_default');
       if (chk) chk.checked = false;
       overlay.classList.remove('hidden');
 
@@ -1183,7 +1395,7 @@
       <div class="detail-hero">
         <div class="detail-meta">
           <div class="detail-kicker">妆容未匹配 · ${escapeHtml(u.id)}</div>
-          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || '未知')}</h2>
+          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || t('common.unknown'))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
@@ -1195,19 +1407,19 @@
         <div class="unmatched-box">
           <div class="detail-sec-title">妆容库最接近候选</div>
           ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
-          <div class="cloth-name">${escapeHtml(u.best_guess_name || '无候选')}</div>
+          <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
           <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
         </div>
       </div>
       <div class="unmatched-repair-actions">
-        ${hasGuess ? `<button id="btn-um-mk-adopt" class="btn btn-primary btn-sm" type="button">采纳此候选</button>` : ''}
+        ${hasGuess ? `<button id="btn-um-mk-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
         <button id="btn-um-mk-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
         <button id="btn-um-mk-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
       </div>
       <div id="um-mk-picker-panel" class="unmatched-picker-panel hidden">
         <div class="um-picker-filters">
           <select id="um-mk-cat-sel" class="um-select"></select>
-          <input id="um-mk-search" class="um-input" type="text" placeholder="搜索妆容名或套装名…">
+          <input id="um-mk-search" class="um-input" type="text" placeholder="${escapeHtml(t('unmatched.search_mk_ph'))}">
           <button id="btn-um-mk-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
         </div>
         <div id="um-mk-results" class="um-picker-grid"></div>
@@ -1217,7 +1429,7 @@
     $('detail-overlay').classList.remove('hidden');
 
     const finishRefresh = async (msg) => {
-      showToast(msg || '操作完成');
+      showToast(msg || t('common.op_done'));
       $('detail-overlay').classList.add('hidden');
       await loadStats();
       if (typeof loadMakeupGallery === 'function') loadMakeupGallery();
@@ -1228,26 +1440,26 @@
       adoptBtn.addEventListener('click', async () => {
         const ok = await confirmWithAccountPref(
           'unmatched_remove_ack',
-          '确认移出未匹配区域',
-          '本操作将把该妆容移出未匹配区域并采纳右侧候选入库，请查明后再确认。'
+          t('unmatched.rm_title'),
+          t('unmatched.rm_mk_adopt')
         );
         if (!ok) return;
         const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: u.best_guess_id });
         if (res && res.ok) await finishRefresh(res.message);
-        else showToast((res && res.error) || '操作失败');
+        else showToast((res && res.error) || t('common.op_fail'));
       });
     }
 
     $('btn-um-mk-ignore').addEventListener('click', async () => {
       const ok = await confirmWithAccountPref(
         'unmatched_remove_ack',
-        '确认移出未匹配区域',
-        '本操作将把该截图从妆容未匹配区域忽略并移除，请查明后再确认。'
+        t('unmatched.rm_title'),
+        t('unmatched.rm_mk_ignore')
       );
       if (!ok) return;
       const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'ignore' });
       if (res && res.ok) await finishRefresh(res.message);
-      else showToast((res && res.error) || '操作失败');
+      else showToast((res && res.error) || t('common.op_fail'));
     });
 
     $('btn-um-mk-toggle-pick').addEventListener('click', async () => {
@@ -1257,8 +1469,8 @@
         const meta = await getManualMeta();
         const sel = $('um-mk-cat-sel');
         if (!sel.options.length) {
-          sel.innerHTML = `<option value="">全部分区</option>` +
-            (meta.makeup_categories || []).map((c) => `<option value="妆容/${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+          sel.innerHTML = `<option value="">${escapeHtml(t('unmatched.all_cats'))}</option>` +
+            (meta.makeup_categories || []).map((c) => `<option value="妆容/${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
           if (u.detected_category) sel.value = `妆容/${u.detected_category}`;
         }
         runMkSearch();
@@ -1278,7 +1490,7 @@
       });
       const box = $('um-mk-results');
       if (!res || !res.ok || !res.items.length) {
-        box.innerHTML = `<div class="um-empty">未找到匹配妆容</div>`;
+        box.innerHTML = `<div class="um-empty">${escapeHtml(t('unmatched.not_found_mk'))}</div>`;
         return;
       }
       box.innerHTML = res.items.map((it) => `
@@ -1295,19 +1507,19 @@
           const bar = $('um-mk-selected-bar');
           bar.classList.remove('hidden');
           bar.innerHTML = `
-            <span>已选：<b>${escapeHtml(pickedMk.name)}</b></span>
+            <span>${escapeHtml(t('common.selected_prefix'))}<b>${escapeHtml(pickedMk.name)}</b></span>
             <button id="btn-um-mk-confirm-pick" class="btn btn-primary btn-xs" type="button">确认指定匹配</button>
           `;
           $('btn-um-mk-confirm-pick').addEventListener('click', async () => {
             const ok = await confirmWithAccountPref(
               'unmatched_remove_ack',
-              '确认移出未匹配区域',
-              `本操作将把该截图指定为「${pickedMk.name}」并移出未匹配区域，请查明后再确认。`
+              t('unmatched.rm_title'),
+              t('unmatched.rm_mk_assign', { name: pickedMk.name })
             );
             if (!ok) return;
             const sr = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: pickedMk.id });
             if (sr && sr.ok) await finishRefresh(sr.message);
-            else showToast((sr && sr.error) || '操作失败');
+            else showToast((sr && sr.error) || t('common.op_fail'));
           });
         });
       });
@@ -1325,8 +1537,8 @@
       grid.innerHTML = '';
       empty.classList.remove('hidden');
       $('empty-text').textContent = source === 'unmatched'
-        ? '太棒了，当前没有未匹配的截图'
-        : (source === 'unowned' ? '当前筛选条件下没有未获取的服装' : '当前筛选条件下暂无服装');
+        ? t('cloth.empty_unmatched_great')
+        : (source === 'unowned' ? t('empty.clothes_unowned') : t('empty.clothes_all'));
       return;
     }
     empty.classList.add('hidden');
@@ -1335,22 +1547,23 @@
       grid.innerHTML = items.map((it) => {
         const dispName = it.display_name || it.name;
         const srcList = Array.isArray(it.sources) ? it.sources : [];
-        const srcStr = srcList.length ? srcList.join('、') : '获取信息敬请期待';
+        const srcStr = srcList.length ? srcList.join(' / ') : t('unowned.no_source');
         const isLong = srcStr.length > 26;
         const imgInfo = resolveDisplayImg(it.id, it.thumb_url, false);
         return `
           <div class="unowned-row" data-cloth-id="${escapeHtml(it.id)}">
+            <button class="btn btn-secondary btn-sm unowned-edit-btn" type="button" data-quick-edit-kind="cloth" data-quick-edit-id="${escapeHtml(it.id)}">${escapeHtml(t('unowned.edit_status'))}</button>
             <div class="unowned-thumb-wrap">
               ${buildFavCornerBtn('cloth', it.id, it.favorited)}
               <img ${buildImgAttrs(imgInfo, '')} loading="lazy" alt="">
             </div>
             <div class="unowned-main">
-              <div class="unowned-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+              <div class="unowned-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
               <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${it.suit_name ? ' · ' + escapeHtml(it.suit_name) : ''}</div>
             </div>
             <div class="unowned-source-col">
               <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
-              ${isLong ? '<button class="unowned-expand-btn" type="button" data-expand-source="1">展开</button>' : ''}
+              ${isLong ? `<button class="unowned-expand-btn" type="button" data-expand-source="1">${escapeHtml(t('common.expand'))}</button>` : ''}
             </div>
           </div>
         `;
@@ -1374,10 +1587,10 @@
         cls.push('unowned');
       } else if (it.evolution_stage > 0) {
         cls.push('tier-evo');
-        stamp = `<span class="card-stamp evo">${it.evolution_stage}进</span>`;
+        stamp = `<span class="card-stamp evo">${escapeHtml(t('cloth.stamp_evo', { n: it.evolution_stage }))}</span>`;
       } else if (it.glowed_up) {
         cls.push('tier-glow');
-        stamp = `<span class="card-stamp glow">焕新</span>`;
+        stamp = `<span class="card-stamp glow">${escapeHtml(t('cloth.stamp_glow'))}</span>`;
       }
       const dispName = it.display_name || it.name;
       const imgInfo = resolveDisplayImg(it.id, it.thumb_url, false);
@@ -1386,7 +1599,7 @@
           ${buildFavCornerBtn('cloth', it.id, it.favorited)}
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
-          <div class="cloth-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）">${escapeHtml(dispName)}</div>
+          <div class="cloth-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
           <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
         </div>
       `;
@@ -1430,15 +1643,15 @@
       : `X ${Math.round(sc.x)}% · Y ${Math.round(sc.y)}% · Z ${Math.round(sc.z)}%`;
     const transText = (tr.x || tr.y || tr.z)
       ? `X ${Number(tr.x) >= 0 ? '+' : ''}${tr.x} · Y ${Number(tr.y) >= 0 ? '+' : ''}${tr.y} · Z ${Number(tr.z) >= 0 ? '+' : ''}${tr.z}`
-      : '默认 (0)';
+      : t('wh.default_zero');
     const rotText = (rt.x || rt.y || rt.z)
       ? `X ${Number(rt.x) >= 0 ? '+' : ''}${rt.x}° · Y ${Number(rt.y) >= 0 ? '+' : ''}${rt.y}° · Z ${Number(rt.z) >= 0 ? '+' : ''}${rt.z}°`
-      : '默认 (0°)';
+      : t('wh.default_deg');
     return {
       pattern_variant: null,
       effect_hidden: false,
       regions: [{
-        label: cp.note ? `记录参数 · ${cp.note}` : '记录参数',
+        label: cp.note ? `${escapeHtml(t('wh.param_note_lbl', { note: cp.note }))}` : t('code_helper.custom_params'),
         hidden: !!cp.hidden,
         cloth_match: typeof cp.cloth_match === 'boolean' ? cp.cloth_match : null,
         scale_text: scaleText,
@@ -1471,14 +1684,14 @@
     });
     const reasons = {};
     if (occupied.has('连衣裙')) {
-      reasons['上衣'] = '与已有连衣裙互斥';
-      reasons['下装'] = '与已有连衣裙互斥';
+      reasons['上衣'] = t('wh.conflict_dress');
+      reasons['下装'] = t('wh.conflict_dress');
     }
     if (occupied.has('上衣') || occupied.has('下装')) {
-      reasons['连衣裙'] = '与已有上衣/下装互斥';
+      reasons['连衣裙'] = t('wh.conflict_top_bottom');
     }
     occupied.forEach((c) => {
-      if (!reasons[c]) reasons[c] = '该部位已有部件';
+      if (!reasons[c]) reasons[c] = t('wh.picker_cat_conflict');
     });
     return { excluded: Object.keys(reasons), reasons };
   }
@@ -1505,7 +1718,7 @@
         <label class="picker-owned-chk"><input type="checkbox" data-p-flag="hidden"${p.hidden ? ' checked' : ''}> 隐藏</label>
         <label class="picker-owned-chk"><input type="checkbox" data-p-flag="cloth_match"${p.cloth_match ? ' checked' : ''}> 自动贴合</label>
       </div>
-      <input type="text" class="param-note-input" data-p-note maxlength="120" value="${escapeHtml(p.note)}" placeholder="参数备注（选填）">
+      <input type="text" class="param-note-input" data-p-note maxlength="120" value="${escapeHtml(p.note)}" placeholder="${escapeHtml(t('wh.param_note_ph'))}">
     `;
   }
 
@@ -1599,7 +1812,7 @@
           <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
         </div>
         <div class="picker-controls">
-          <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
+          <input id="detail-picker-search" type="text" placeholder="${escapeHtml(t('wh.picker_search_ph'))}">
           <select id="detail-picker-cat">${catOpts}</select>
           <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
         </div>
@@ -1651,15 +1864,15 @@
         const items = (res && res.ok && res.items) ? res.items : [];
         snapshotCache = {};
         if (!items.length) {
-          gridEl.innerHTML = '<div class="source-empty" style="grid-column:1/-1;">暂无符合条件且不互斥的快照部件（可先在「部件自定义 & 收藏」保存状态）</div>';
+          gridEl.innerHTML = `<div class="source-empty" style="grid-column:1/-1;">${escapeHtml(t('wh.picker_empty_snap'))}</div>`;
           return;
         }
         items.forEach((it) => { snapshotCache[String(it.state_id)] = it; });
         gridEl.innerHTML = items.map((it) => {
           const palCnt = Array.isArray(it.highlighted_palettes) ? it.highlighted_palettes.length : 0;
           const badges = [];
-          if (palCnt > 0) badges.push(`<span class="picker-mini-badge dye">染${palCnt}</span>`);
-          if (it.custom_params) badges.push('<span class="picker-mini-badge custom">自</span>');
+          if (palCnt > 0) badges.push(`<span class="picker-mini-badge dye">${escapeHtml(t('code.badge_dye'))}${palCnt}</span>`);
+          if (it.custom_params) badges.push(`<span class="picker-mini-badge custom">${escapeHtml(t('code.badge_custom'))}</span>`);
           return `
             <div class="picker-item" data-pick-snapshot-id="${escapeHtml(it.state_id)}" data-pick-cloth-id="${escapeHtml(it.cloth_id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
               <img src="${it.thumb_url}" loading="lazy" alt="">
@@ -1681,7 +1894,7 @@
       });
       const items = (res && res.ok && res.items) ? res.items : [];
       if (!items.length) {
-        gridEl.innerHTML = '<div class="source-empty" style="grid-column:1/-1;">未找到符合条件且不互斥的部件</div>';
+        gridEl.innerHTML = `<div class="source-empty" style="grid-column:1/-1;">${escapeHtml(t('wh.picker_empty'))}</div>`;
         return;
       }
       gridEl.innerHTML = items.map((it) => `
@@ -1765,11 +1978,11 @@
 
     const variantsHtml = (d.variants || []).map((v, idx) => `
       <div class="variant-card ${v.owned ? 'owned' : 'unowned'} ${idx === 0 ? 'selected' : ''}"
-           data-variant-img="${v.img_url}" data-variant-label="${escapeHtml(v.tag)}">
+           data-variant-img="${v.img_url}" data-variant-label="${escapeHtml(tVariantTag(v.tag))}">
         <img src="${v.img_url}" alt="">
-        <div class="variant-tag">${escapeHtml(v.tag)}</div>
+        <div class="variant-tag">${escapeHtml(tVariantTag(v.tag))}</div>
         <div class="variant-name" title="${escapeHtml(v.name)}">${escapeHtml(v.name)}</div>
-        <span class="variant-state ${v.owned ? 'yes' : 'no'}">${v.owned ? '已拥有' : '未拥有'}</span>
+        <span class="variant-state ${v.owned ? 'yes' : 'no'}">${v.owned ? t('common.owned') : t('common.unowned')}</span>
       </div>
     `).join('');
 
@@ -1782,7 +1995,7 @@
       if (isHl) cls.push('is-highlighted');
       return `
         <div class="${cls.join(' ')}" data-pal-id="${escapeHtml(p.id)}">
-          <span class="palette-name" title="${escapeHtml(p.name)}">${locked ? '🔒 ' : ''}${escapeHtml(p.name)}${isHl ? '<span class="palette-hl-tag">已选</span>' : ''}</span>
+          <span class="palette-name" title="${escapeHtml(p.name)}">${locked ? '🔒 ' : ''}${escapeHtml(p.name)}${isHl ? `<span class="palette-hl-tag">${escapeHtml(t('wh.pal_selected'))}</span>` : ''}</span>
           <span class="palette-tier ${locked ? 'locked' : 'unlocked'}">${escapeHtml(p.tier_label)}</span>
           <div class="swatch-strip">
             ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
@@ -1798,12 +2011,12 @@
       ? `<button id="btn-detail-pencil" class="icon-pencil-btn sm${isEditing ? ' active' : ''}" type="button" title="${isEditing ? '完成/收起编辑' : (isWhCode ? '编辑部件（更换/色盘高亮/配饰参数）' : '编辑并保存为新状态副本')}">${PENCIL_SVG}</button>`
       : '';
     const subBtnHtml = (isWhCode && c.canSub && c.subItem)
-      ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">${c.adoptedInfo ? '更换平替' : '查看平替推荐'}</button>`
+      ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t(c.adoptedInfo ? 'wh.detail_change_sub' : 'wh.detail_open_sub'))}</button>`
       : '';
     const adoptedBannerHtml = (isWhCode && c.adoptedInfo)
       ? `<div class="detail-adopted-banner">
           <div><strong>已采纳平替方案</strong> · 原搭配部件：${escapeHtml(c.origName || c.adoptedInfo.target_name || '')}</div>
-          ${c.adoptedInfo.sub_dye_advice_text ? `<div class="detail-adopted-dye">染色参考：${escapeHtml(c.adoptedInfo.sub_dye_advice_text)}</div>` : ''}
+          ${c.adoptedInfo.sub_dye_advice_text ? `<div class="detail-adopted-dye">${escapeHtml(t('wh.detail_dye_advice', { text: c.adoptedInfo.sub_dye_advice_text }))}</div>` : ''}
         </div>`
       : '';
 
@@ -1825,7 +2038,7 @@
             <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
           </div>
           <div class="picker-controls">
-            <input id="detail-picker-search" type="text" placeholder="搜索部件名称 / 套装 / ID">
+            <input id="detail-picker-search" type="text" placeholder="${escapeHtml(t('wh.picker_search_ph'))}">
             <select id="detail-picker-cat">${catOpts}</select>
             <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
           </div>
@@ -1834,8 +2047,8 @@
       }
       const accBlock = d.is_accessory
         ? buildCustomParamsEditorHtml(c.customParams)
-        : '<div class="source-empty">当前部件非饰品，无需记录位移/旋转/缩放参数</div>';
-      const saveLabel = isWhCode ? '保存修改' : '保存为新状态副本（自动追加序号）';
+        : `<div class="source-empty">${escapeHtml(t('wh.non_acc_no_param'))}</div>`;
+      const saveLabel = isWhCode ? t('wh.view_save_edits') : t('wh.save_as_copy');
       editPanelHtml = `
         <div id="detail-edit-panel" class="detail-edit-panel">
           ${pickerBlock}
@@ -1854,11 +2067,11 @@
           <div class="detail-section">
             <div class="detail-sec-head"><h3 class="detail-sec-title">已记录的配饰参数</h3></div>
             <div class="hover-param-card">
-              <div class="hover-param-title"><span>${escapeHtml(rg.label)}</span><span>${rg.hidden ? '已隐藏' : '显示'}</span></div>
+              <div class="hover-param-title"><span>${escapeHtml(rg.label)}</span><span>${rg.hidden ? t('common.hidden') : t('common.shown')}</span></div>
               <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
               <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
               <div class="hover-param-kv"><span>旋转</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
-              ${rg.cloth_match === null ? '' : `<div class="hover-param-kv"><span>自动贴合</span><span>${rg.cloth_match ? '开启' : '关闭'}</span></div>`}
+              ${rg.cloth_match === null ? '' : `<div class="hover-param-kv"><span>${escapeHtml(t('code_helper.auto_fit'))}</span><span>${escapeHtml(t(rg.cloth_match ? 'common.on' : 'common.off'))}</span></div>`}
             </div>
           </div>
         `;
@@ -1885,7 +2098,7 @@
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
           <div class="detail-title-row">
-            <h2 class="detail-title is-renamable" ${renAttr} title="点击自定义命名（原名：${escapeHtml(d.name)}）">${escapeHtml(titleDisplay)}</h2>
+            <h2 class="detail-title is-renamable" ${renAttr} title="${escapeHtml(t('rename.title_hint', { name: d.name }))}">${escapeHtml(titleDisplay)}</h2>
             ${pencilBtnHtml}
             ${subBtnHtml}
           </div>
@@ -1910,8 +2123,8 @@
       ${hasPalettes ? `
         <div class="detail-section">
           <div class="detail-sec-head">
-            <h3 class="detail-sec-title">染色色盘</h3>
-            <span class="detail-sec-sub mono">${isEditing ? '点击色盘行可多选高亮 · ' : ''}已解锁 ${d.unlocked_palettes.length} 组 · 未解锁 ${d.locked_palettes.length} 组</span>
+            <h3 class="detail-sec-title">${escapeHtml(t('detail.palettes_title'))}</h3>
+            <span class="detail-sec-sub mono">${isEditing ? escapeHtml(t('wh.click_pal_hint')) + ' ' : ''}${escapeHtml(t('common.unlocked_n', { u: d.unlocked_palettes.length, l: d.locked_palettes.length }))}</span>
           </div>
           <div class="palette-list">
             ${unlockedHtml}
@@ -1930,12 +2143,12 @@
         const sid = el.dataset.pstateRenId;
         const oldVal = el.dataset.pstateRenVal || el.textContent || '';
         startInlineRename(el, oldVal, {
-          placeholder: '输入副本名称',
+          placeholder: t('wh.pstate_rename_prompt'),
           onSave: async (val) => {
             if (!val || val === oldVal) return;
             const res = await api()?.rename_warehouse_part_state(sid, val);
             if (res && res.ok) {
-              showToast('已更新副本名称');
+              showToast(t('wh.pstate_rename_ok'));
               openClothDetail(d.id, Object.assign({}, c, { startEditing: false }));
               loadWarehouse();
             }
@@ -1981,7 +2194,7 @@
           const nameEl = row.querySelector('.palette-name');
           const oldTag = nameEl && nameEl.querySelector('.palette-hl-tag');
           if (selected && nameEl && !oldTag) {
-            nameEl.insertAdjacentHTML('beforeend', '<span class="palette-hl-tag">已选</span>');
+            nameEl.insertAdjacentHTML('beforeend', `<span class="palette-hl-tag">${escapeHtml(t('wh.pal_selected'))}</span>`);
           } else if (!selected && oldTag) {
             oldTag.remove();
           }
@@ -2016,7 +2229,7 @@
             }
             const ok = await persistWarehouseOutfitEdits();
             if (ok) {
-              showToast('已保存搭配码部件修改');
+              showToast(t('wh.code_part_saved'));
               c.editing = false;
               refreshOutfitGridByScope('wh');
               renderClothDetailSheet(c.clothDetail || d);
@@ -2029,11 +2242,11 @@
               custom_params: cp,
             });
             if (res && res.ok && res.item) {
-              showToast(`已生成状态副本「${res.item.display_name}」`);
+              showToast(t('wh.pstate_saved', { name: res.item.display_name }));
               $('detail-overlay').classList.add('hidden');
               loadWarehouse();
             } else {
-              showToast((res && res.error) || '保存失败');
+              showToast((res && res.error) || t('common.save_failed'));
             }
           }
         });
@@ -2052,7 +2265,7 @@
       <div class="detail-hero">
         <div class="detail-meta">
           <div class="detail-kicker">未匹配记录 · ${escapeHtml(u.id)}</div>
-          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || '未知')}</h2>
+          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || t('common.unknown'))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
@@ -2064,19 +2277,19 @@
         <div class="unmatched-box">
           <div class="detail-sec-title">总库最接近候选</div>
           ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
-          <div class="cloth-name">${escapeHtml(u.best_guess_name || '无候选')}</div>
+          <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
           <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
         </div>
       </div>
       <div class="unmatched-repair-actions">
-        ${hasGuess ? `<button id="btn-um-adopt" class="btn btn-primary btn-sm" type="button">采纳此候选</button>` : ''}
+        ${hasGuess ? `<button id="btn-um-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
         <button id="btn-um-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
         <button id="btn-um-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
       </div>
       <div id="um-picker-panel" class="unmatched-picker-panel hidden">
         <div class="um-picker-filters">
           <select id="um-cat-sel" class="um-select"></select>
-          <input id="um-search" class="um-input" type="text" placeholder="搜索服装名、套装名或 ID…">
+          <input id="um-search" class="um-input" type="text" placeholder="${escapeHtml(t('unmatched.search_cloth_ph'))}">
           <button id="btn-um-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
         </div>
         <div id="um-tag-chips" class="manual-chips-wrap manual-chips-scroll um-tag-row"></div>
@@ -2087,7 +2300,7 @@
     $('detail-overlay').classList.remove('hidden');
 
     const finishRefresh = async (msg) => {
-      showToast(msg || '操作完成');
+      showToast(msg || t('common.op_done'));
       $('detail-overlay').classList.add('hidden');
       await loadStats();
       loadGallery();
@@ -2098,8 +2311,8 @@
       adoptBtn.addEventListener('click', async () => {
         const ok = await confirmWithAccountPref(
           'unmatched_remove_ack',
-          '确认移出未匹配区域',
-          '本操作将把该部件移出未匹配区域并采纳右侧候选入库，请查明后再确认。'
+          t('unmatched.rm_title'),
+          t('unmatched.rm_cloth_adopt')
         );
         if (!ok) return;
         const res = await a.resolve_unmatched_cloth({
@@ -2110,20 +2323,20 @@
           evolution_stage: Number(u.best_guess_evo_stage || 0),
         });
         if (res && res.ok) await finishRefresh(res.message);
-        else showToast((res && res.error) || '操作失败');
+        else showToast((res && res.error) || t('common.op_fail'));
       });
     }
 
     $('btn-um-ignore').addEventListener('click', async () => {
       const ok = await confirmWithAccountPref(
         'unmatched_remove_ack',
-        '确认移出未匹配区域',
-        '本操作将把该部件移出未匹配区域，请查明后再确认。'
+        t('unmatched.rm_title'),
+        t('unmatched.rm_cloth_ignore')
       );
       if (!ok) return;
       const res = await a.resolve_unmatched_cloth({ uid: u.id, action: 'ignore' });
       if (res && res.ok) await finishRefresh(res.message);
-      else showToast((res && res.error) || '操作失败');
+      else showToast((res && res.error) || t('common.op_fail'));
     });
 
     const selectedTags = new Set();
@@ -2142,7 +2355,7 @@
       });
       const box = $('um-results');
       if (!res || !res.ok || !res.items.length) {
-        box.innerHTML = `<div class="um-empty">未找到匹配服装</div>`;
+        box.innerHTML = `<div class="um-empty">${escapeHtml(t('unmatched.not_found_cloth'))}</div>`;
         return;
       }
       box.innerHTML = res.items.map((it) => `
@@ -2161,14 +2374,14 @@
           bar.classList.remove('hidden');
           const evoChecks = [];
           for (let st = 1; st <= (pickedItem.max_evo || 0); st += 1) {
-            evoChecks.push(`<label class="um-var-chk"><input type="checkbox" data-var-chk="evo_${st}" data-stage="${st}"><span>进化${st}</span></label>`);
+            evoChecks.push(`<label class="um-var-chk"><input type="checkbox" data-var-chk="evo_${st}" data-stage="${st}"><span>${escapeHtml(tVariantTag('进化' + st))}</span></label>`);
           }
           bar.innerHTML = `
             <div class="um-sel-info">
-              <span>已选：<b>${escapeHtml(pickedItem.name)}</b></span>
+              <span>${escapeHtml(t('common.selected_prefix'))}<b>${escapeHtml(pickedItem.name)}</b></span>
               <div class="um-var-row">
                 <label class="um-var-chk"><input type="checkbox" data-var-chk="base" checked><span>原色</span></label>
-                ${pickedItem.has_glow_up ? `<label class="um-var-chk"><input type="checkbox" data-var-chk="glow"><span>焕新</span></label>` : ''}
+                ${pickedItem.has_glow_up ? `<label class="um-var-chk"><input type="checkbox" data-var-chk="glow"><span>${escapeHtml(t('variant.glow'))}</span></label>` : ''}
                 ${evoChecks.join('')}
               </div>
             </div>
@@ -2178,13 +2391,13 @@
           $('btn-um-confirm-pick').addEventListener('click', async () => {
             const v = getVals();
             if (!v.owned) {
-              showToast('指定匹配至少需保留原色');
+              showToast(t('unmatched.need_base'));
               return;
             }
             const ok = await confirmWithAccountPref(
               'unmatched_remove_ack',
-              '确认移出未匹配区域',
-              `本操作将把该截图指定为「${pickedItem.name}」并移出未匹配区域，请查明后再确认。`
+              t('unmatched.rm_title'),
+              t('unmatched.rm_cloth_assign', { name: pickedItem.name })
             );
             if (!ok) return;
             const sr = await a.resolve_unmatched_cloth({
@@ -2195,7 +2408,7 @@
               evolution_stage: v.evolution_stage,
             });
             if (sr && sr.ok) await finishRefresh(sr.message);
-            else showToast((sr && sr.error) || '操作失败');
+            else showToast((sr && sr.error) || t('common.op_fail'));
           });
         });
       });
@@ -2208,8 +2421,8 @@
         const meta = await getManualMeta();
         const sel = $('um-cat-sel');
         if (!sel.options.length) {
-          sel.innerHTML = `<option value="">全部服装分区</option>` +
-            (meta.cloth_categories || []).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+          sel.innerHTML = `<option value="">${escapeHtml(t('unmatched.all_cloth_cats'))}</option>` +
+            (meta.cloth_categories || []).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
           if (u.detected_category && (meta.cloth_categories || []).includes(u.detected_category)) {
             sel.value = u.detected_category;
           }
@@ -2270,7 +2483,7 @@
       }
       document.body.removeChild(ta);
     }
-    showToast(copied ? (okMsg || `已复制：${val}`) : `复制失败，请手动复制：${val}`);
+    showToast(copied ? (okMsg || t('ctx.copied_val', { val })) : t('ctx.copy_fail_manual', { val }));
   }
 
   // ==================== 页面 2.7：搭配码辅助 ====================
@@ -2309,11 +2522,11 @@
     );
     btn.disabled = !ready;
     if (!ready) {
-      btn.textContent = '保存到仓库';
+      btn.textContent = t('code_helper.save_to_wh');
     } else if (ch.analysis.saved_in_warehouse) {
-      btn.textContent = '已存 · 更新';
+      btn.textContent = t('code_helper.saved_update');
     } else {
-      btn.textContent = '保存到仓库';
+      btn.textContent = t('code_helper.save_to_wh');
     }
   }
 
@@ -2338,7 +2551,7 @@
       body.innerHTML = `
         <div class="code-empty-hint">
           <span class="title-star">✦</span>
-          <p>${escapeHtml(msg || '输入搭配码后点击解析')}</p>
+          <p>${escapeHtml(msg || t('code_helper.empty_state'))}</p>
         </div>
       `;
     }
@@ -2352,13 +2565,13 @@
     const btnMain = $('btn-custom-save-code');
     if (btnMain) {
       btnMain.classList.toggle('hidden', chCnt === 0 || !state.codeHelper.analysis);
-      btnMain.textContent = chCnt > 0 ? `自定义保存 (${chCnt})` : '自定义保存';
+      btnMain.textContent = chCnt > 0 ? t('code_helper.custom_save_cnt', { n: chCnt }) : t('code_helper.custom_save');
     }
     const whCnt = Object.keys(state.warehouse.viewAdoptions || {}).length;
     const btnWh = $('btn-wh-custom-save');
     if (btnWh) {
       btnWh.classList.toggle('hidden', whCnt === 0 || !state.warehouse.viewAnalysis);
-      btnWh.textContent = whCnt > 0 ? `自定义保存 (${whCnt})` : '自定义保存';
+      btnWh.textContent = whCnt > 0 ? t('code_helper.custom_save_cnt', { n: whCnt }) : t('code_helper.custom_save');
     }
   }
 
@@ -2399,7 +2612,7 @@
       loadWarehouse();
       return true;
     }
-    showToast((res && res.error) || '保存失败');
+    showToast((res && res.error) || t('common.save_failed'));
     return false;
   }
 
@@ -2423,16 +2636,16 @@
       ? `<span class="tile-variant-stamp ${stampCls}">${escapeHtml(it.variant_stamp)}</span>`
       : '';
     const cornerDye = it.is_dyed
-      ? '<span class="tile-badge-dye" title="已染色/已高亮色盘">染</span>'
+      ? `<span class="tile-badge-dye" title="${escapeHtml(t('code_helper.badge_dye_title'))}">${escapeHtml(t('code.badge_dye'))}</span>`
       : '';
     const cornerCustom = it.is_customized
-      ? '<span class="tile-badge-custom" title="含自定义调整">自</span>'
+      ? `<span class="tile-badge-custom" title="${escapeHtml(t('code_helper.badge_custom_title'))}">${escapeHtml(t('code.badge_custom'))}</span>`
       : '';
     const cornerAdopted = adopted
-      ? `<span class="tile-badge-adopted" title="已采纳平替：${escapeHtml(adopted.sub_name || '')}">替</span>`
+      ? `<span class="tile-badge-adopted" title="${escapeHtml(t('code_helper.badge_adopted_title', { name: adopted.sub_name || '' }))}">${escapeHtml(t('code_helper.badge_adopted_char'))}</span>`
       : '';
     const delBtnHtml = isWhEdit
-      ? `<button class="tile-del-btn" type="button" data-wh-del-slot="${escapeHtml(key)}" title="移除此部件位置">×</button>`
+      ? `<button class="tile-del-btn" type="button" data-wh-del-slot="${escapeHtml(key)}" title="${escapeHtml(t('code_helper.del_slot_title'))}">×</button>`
       : '';
     const imgInfo = isEmpty
       ? { src: '' }
@@ -2461,8 +2674,8 @@
           ${thumbHtml}
           ${stampHtml}
         </div>
-        <div class="tile-name">${escapeHtml(it.name || '空部件位置')}</div>
-        <div class="tile-cat">${escapeHtml(it.category_short || '点击选择')}</div>
+        <div class="tile-name">${escapeHtml(it.name || t('code_helper.empty_slot'))}</div>
+        <div class="tile-cat">${escapeHtml(it.category_short || t('code_helper.click_pick'))}</div>
       </div>
     `;
   }
@@ -2497,7 +2710,7 @@
           it.variant_label = adopted.sub_variant_label || '原色';
           it.variant_stamp = adopted.sub_variant_stamp || '';
           it.match_status = 'ok';
-          it.match_label = '已采纳平替';
+          it.match_label = t('code.adopted_tag');
           it.found = true;
         }
         if (ed) {
@@ -2512,7 +2725,7 @@
             }
             it.thumb_url = ed._replaced_thumb || `/images/clothes/${ed.replaced_cloth_id}.webp`;
             it.match_status = 'ok';
-            it.match_label = '已手动更换';
+            it.match_label = t('code_helper.manual_replaced');
           }
           if (Array.isArray(ed.highlighted_palettes) && ed.highlighted_palettes.length) {
             it.is_dyed = true;
@@ -2538,9 +2751,9 @@
             _orig_cloth_id: '',
             id_str: '',
             base_id: '',
-            name: '空部件位置',
+            name: t('code_helper.empty_slot'),
             category_name: '',
-            category_short: '点击选择',
+            category_short: t('code_helper.click_pick'),
             is_makeup: false,
             found: false,
             match_status: 'ok',
@@ -2562,7 +2775,7 @@
             is_makeup: false,
             found: true,
             match_status: 'ok',
-            match_label: '已手动添加',
+            match_label: t('code_helper.manual_added'),
             is_dyed: Array.isArray(ed.highlighted_palettes) && ed.highlighted_palettes.length > 0,
             _highlighted_palettes: ed.highlighted_palettes || [],
             is_customized: !!ed.custom_params,
@@ -2587,7 +2800,7 @@
           it.name = adopted.sub_name || it.name;
           it.thumb_url = adopted.sub_thumb_url || `/images/makeup/${it.id_str}.webp`;
           it.match_status = 'ok';
-          it.match_label = '已采纳平替';
+          it.match_label = t('code.adopted_tag');
           it.found = true;
         }
         makeups.push(it);
@@ -2613,7 +2826,7 @@
       blocks.push(`
         <div class="code-section-block">
           <div class="code-section-title">
-            <span>服装部件</span>
+            <span>${escapeHtml(t('code_helper.clothes_sec'))}</span>
             <span class="mono">${clothes.length} 件</span>
           </div>
           <div class="code-tile-grid">
@@ -2626,7 +2839,7 @@
       blocks.push(`
         <div class="code-section-block">
           <div class="code-section-title">
-            <span>妆容</span>
+            <span>${escapeHtml(t('code_helper.makeup_sec'))}</span>
             <span class="mono">${makeups.length} 件</span>
           </div>
           <div class="code-tile-grid">
@@ -2635,7 +2848,17 @@
         </div>
       `);
     }
-    return { html: blocks.join(''), itemMap };
+    let crossBannerHtml = '';
+    if (res && res.is_cross_region) {
+      const cSrv = String(res.code_server || 'cn').toLowerCase();
+      const aReg = String(res.account_region || 'cn').toLowerCase();
+      const msg = t('code.cross_region_banner', {
+        codeRegion: t(`region.${cSrv}`),
+        accRegion: t(`region.${aReg}`),
+      });
+      crossBannerHtml = `<div class="cross-region-banner"><span class="title-star">✦</span><span>${escapeHtml(msg)}</span></div>`;
+    }
+    return { html: crossBannerHtml + blocks.join(''), itemMap };
   }
 
   function renderCodeHelperResult(res) {
@@ -2648,7 +2871,7 @@
     $('match-cnt-green').textContent = String(sum.green_count || 0);
 
     if (!html) {
-      renderCodeHelperEmpty('该搭配码中未包含可识别的穿戴部件。');
+      renderCodeHelperEmpty(t('code_helper.no_parts'));
       return;
     }
 
@@ -2677,7 +2900,7 @@
         const { html, itemMap } = buildOutfitSectionsHtml(state.warehouse.viewAnalysis, 'wh');
         state.warehouse.viewItemMap = itemMap;
         updateWarehouseMatchCounters(itemMap);
-        $('wh-view-body').innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
+        $('wh-view-body').innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
       }
     } else if (state.codeHelper.analysis) {
       renderCodeHelperResult(state.codeHelper.analysis);
@@ -2688,7 +2911,7 @@
   async function parseOutfitCode(rawText, forceRefresh) {
     const a = api();
     if (!a || typeof a.parse_outfit_code !== 'function') {
-      setCodeStatus('解析接口未就绪，请重启程序后再试。', true);
+      setCodeStatus(t('code_helper.api_not_ready'), true);
       return;
     }
     const code = extractShareCodeLocal(rawText);
@@ -2698,7 +2921,7 @@
       state.codeHelper.itemMap = {};
       setCodeLoading(false);
       syncSaveCodeButton();
-      setCodeStatus('未识别到有效搭配码', true);
+      setCodeStatus(t('code_helper.no_valid_code'), true);
       renderCodeHelperEmpty();
       return;
     }
@@ -2724,26 +2947,29 @@
         state.codeHelper.currentCode = '';
         state.codeHelper.itemMap = {};
         syncSaveCodeButton();
-        setCodeStatus(escapeHtml((res && res.error) || '解析失败，请稍后重试。'), true);
-        renderCodeHelperEmpty('解析未成功');
+        setCodeStatus(escapeHtml((res && res.error) || t('code_helper.parse_fail')), true);
+        renderCodeHelperEmpty(t('code_helper.parse_fail'));
         return;
       }
 
       state.codeHelper.analysis = res;
       state.codeHelper.currentCode = res.code;
       const sum = res.summary || {};
-      const srcTxt = res.from_cache ? '本地缓存' : '官方云端';
+      const srcTxt = res.from_cache ? t('code.from_cache') : t('code.from_cloud');
+      const srvCode = String(res.code_server || 'cn').toLowerCase();
+      const srvBadge = `<span class="code-server-badge" data-server="${escapeHtml(srvCode)}">${escapeHtml(t('code.server_badge', { region: t(`region.${srvCode}`) }))}</span>`;
       const issueParts = [];
-      if (sum.red_count) issueParts.push(`未拥有 ${sum.red_count}`);
-      if (sum.yellow_count) issueParts.push(`缺染色 ${sum.yellow_count}`);
-      if (sum.green_count) issueParts.push(`缺形态 ${sum.green_count}`);
-      const matchSummaryTxt = issueParts.length ? issueParts.join(' · ') : '全套已齐';
+      if (sum.red_count) issueParts.push(t('code.summary_missing', { n: sum.red_count }));
+      if (sum.yellow_count) issueParts.push(t('code_helper.missing_dye') + ' ' + sum.yellow_count);
+      if (sum.green_count) issueParts.push(t('code_helper.missing_tier') + ' ' + sum.green_count);
+      const matchSummaryTxt = issueParts.length ? issueParts.join(' · ') : t('code.all_owned');
 
       setCodeStatus(
-        `<button class="code-chip-copy" type="button" data-copy-code="${escapeHtml(res.code)}" title="点击复制搭配码">${escapeHtml(res.code)}</button>` +
-        `<span>${srcTxt}</span>` +
+        `<button class="code-chip-copy" type="button" data-copy-code="${escapeHtml(res.code)}" title="${escapeHtml(t('wh.copy_code_title'))}">${escapeHtml(res.code)}</button>` +
+        srvBadge +
+        `<span>${escapeHtml(srcTxt)}</span>` +
         `<span>·</span>` +
-        `<span class="mono">服装 ${sum.clothes_count || 0} · 妆容 ${sum.makeup_count || 0} · 染色 ${sum.dyed_count || 0} · 自定义 ${sum.customized_count || 0}</span>` +
+        `<span class="mono">${escapeHtml(t('wh.card_meta', { c: sum.clothes_count || 0, m: sum.makeup_count || 0, d: sum.dyed_count || 0, cu: sum.customized_count || 0 }))}</span>` +
         `<span>·</span>` +
         `<span>${escapeHtml(matchSummaryTxt)}</span>`,
         false
@@ -2757,7 +2983,7 @@
       state.codeHelper.analysis = null;
       state.codeHelper.currentCode = '';
       syncSaveCodeButton();
-      setCodeStatus(`解析异常：${escapeHtml(err && err.message ? err.message : err)}`, true);
+      setCodeStatus(t('code_helper.parse_err', { err: err && err.message ? err.message : err }), true);
     }
   }
 
@@ -2780,7 +3006,7 @@
       : '';
     const matchHtml = `
       <div class="hover-match-box ${escapeHtml(it.match_status || 'ok')}">
-        <div class="hover-match-title">匹配结果：${escapeHtml(it.match_label || '已拥有')}</div>
+        <div class="hover-match-title">匹配结果：${escapeHtml(it.match_label || t('common.owned'))}</div>
         ${reasonsHtml}
       </div>
     `;
@@ -2788,14 +3014,14 @@
     let dyeHtml = '';
     if (it.is_dyed) {
       const palTxt = it.palette_count
-        ? `共 ${it.palette_count} 个色盘 · ${it.dye_area_count || 0} 处染色`
-        : '含染色/特效设置';
+        ? `${escapeHtml(t('code_helper.palette_stats', { p: it.palette_count, a: it.dye_area_count || 0 }))}`
+        : t('code_helper.has_dye_fx');
       const groupsHtml = (it.dye_groups || []).map((g) => {
         const tierBadge = g.tier_label
           ? `<span class="hover-dye-tier ${g.unlocked === true ? 'is-ok' : (g.unlocked === false ? 'is-lock' : '')}">${escapeHtml(g.tier_label)}</span>`
           : '';
         const swatchesHtml = (g.swatches || []).map((sw) => {
-          const slotTxt = sw.slot !== null && sw.slot !== undefined ? `${sw.slot}号` : '自选';
+          const slotTxt = sw.slot !== null && sw.slot !== undefined ? `${escapeHtml(t('code_helper.slot_num', { n: sw.slot }))}` : t('code_helper.customized');
           const rolePrefix = sw.role ? `${sw.role} ` : '';
           return `
             <span class="hover-swatch-item">
@@ -2818,7 +3044,7 @@
       dyeHtml = `
         <div class="hover-sec">
           <div class="hover-sec-head">
-            <span>染色与色盘</span>
+            <span>${escapeHtml(t('code_helper.dye_and_pal'))}</span>
             <span class="hover-sec-sub">${escapeHtml(palTxt)}</span>
           </div>
           ${groupsHtml}
@@ -2832,20 +3058,20 @@
       const cs = it.custom_summary;
       const flags = [];
       if (cs.pattern_variant !== null && cs.pattern_variant !== undefined) {
-        flags.push(`版型切换：形态 ${cs.pattern_variant}`);
+        flags.push(`${escapeHtml(t('code_helper.pattern_var', { v: cs.pattern_variant }))}`);
       }
       if (cs.effect_hidden) {
-        flags.push('已隐藏服装自带特效');
+        flags.push(t('code_helper.fx_hidden'));
       }
       const regionsHtml = (cs.regions || []).map((rg) => {
         const clothMatchTxt = rg.cloth_match === null || rg.cloth_match === undefined
           ? ''
-          : `<div class="hover-param-kv"><span>自动贴合</span><span>${rg.cloth_match ? '开启' : '关闭'}</span></div>`;
+          : `<div class="hover-param-kv"><span>${escapeHtml(t('code_helper.auto_fit'))}</span><span>${escapeHtml(t(rg.cloth_match ? 'common.on' : 'common.off'))}</span></div>`;
         return `
           <div class="hover-param-card">
             <div class="hover-param-title">
               <span>${escapeHtml(rg.label)}</span>
-              <span>${rg.hidden ? '已隐藏' : '显示'}</span>
+              <span>${rg.hidden ? t('common.hidden') : t('common.shown')}</span>
             </div>
             <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
             <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
@@ -2857,8 +3083,8 @@
       customHtml = `
         <div class="hover-sec">
           <div class="hover-sec-head">
-            <span>自定义调整参数</span>
-            <span class="hover-sec-sub">${cs.regions && cs.regions.length ? `${cs.regions.length} 组微调` : '外观开关'}</span>
+            <span>${escapeHtml(t('code_helper.custom_adj'))}</span>
+            <span class="hover-sec-sub">${cs.regions && cs.regions.length ? `${escapeHtml(t('code_helper.regions_cnt', { n: cs.regions.length }))}` : t('code_helper.custom_adj')}</span>
           </div>
           ${flags.map((f) => `<div class="hover-note-line">• ${escapeHtml(f)}</div>`).join('')}
           ${regionsHtml ? `<div class="hover-param-grid">${regionsHtml}</div>` : ''}
@@ -2880,18 +3106,18 @@
       : '';
 
     const baseInfoNote = !it.is_makeup && !it.is_dyed && !it.is_customized
-      ? '<div class="hover-note-line">原色</div>'
+      ? `<div class="hover-note-line">${escapeHtml(t('variant.base'))}</div>`
       : '';
 
     const adoptedHtml = it._adopted
-      ? `<div class="hover-adopted-box">平替自原件：${escapeHtml(it._orig_name || it._adopted.target_name || '')}（${escapeHtml(it._adopted.sub_variant_label || '原色')}）${it._dye_advice_text ? `<br>染色建议：${escapeHtml(it._dye_advice_text)}` : ''}</div>`
+      ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.sub_from', { name: it._orig_name || it._adopted.target_name || '', v: it._adopted.sub_variant_label || t('variant.base') }))}${it._dye_advice_text ? `<br>${escapeHtml(t('wh.detail_dye_advice', { text: it._dye_advice_text }))}` : ''}</div>`
       : (adopted
-        ? `<div class="hover-adopted-box">已采纳平替：${escapeHtml(adopted.sub_name || '')}（${escapeHtml(adopted.sub_variant_label || '原色')}）</div>`
+        ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.adopted_box', { name: adopted.sub_name || '', v: adopted.sub_variant_label || t('variant.base') }))}</div>`
         : '');
 
     const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
     const subCtaHtml = canSub
-      ? `<div class="hover-sub-cta"><span>${adopted ? '点击更换或取消已采纳平替' : (it.is_makeup ? '点击查看妆容平替推荐' : '点击查看衣柜平替推荐')}</span><span>→</span></div>`
+      ? `<div class="hover-sub-cta"><span>${escapeHtml(t(adopted ? 'code_helper.cta_change_sub' : (it.is_makeup ? 'code_helper.cta_mk_sub' : 'code_helper.cta_cloth_sub')))}</span><span>→</span></div>`
       : '';
 
     return `
@@ -3036,14 +3262,14 @@
       const q = (state.warehouse.search || '').toLowerCase();
       const cons = (state.warehouse.containers || []).filter((c) => !q || String(c.name || '').toLowerCase().includes(q));
       const infoEl = $('wh-pager-info');
-      if (infoEl) infoEl.textContent = `共 ${cons.length} 个集装箱`;
+      if (infoEl) infoEl.textContent = t('pager.info_boxes', { count: cons.length });
       if ($('btn-wh-prev-page')) $('btn-wh-prev-page').disabled = true;
       if ($('btn-wh-next-page')) $('btn-wh-next-page').disabled = true;
       if (!cons.length) {
         listEl.className = 'wh-container-grid';
         listEl.innerHTML = '';
         emptyEl.classList.remove('hidden');
-        $('wh-empty-text').textContent = '暂无集装箱分组，点击右上角「+ 新建集装箱」创建一个吧';
+        $('wh-empty-text').textContent = t('wh.empty_boxes');
         return;
       }
       emptyEl.classList.add('hidden');
@@ -3067,21 +3293,21 @@
                   </div>
                   <button class="btn btn-danger-ghost btn-sm" type="button" data-box-rm-cid="${escapeHtml(con.id)}" data-box-rm-kind="${escapeHtml(it.kind)}" data-box-rm-id="${escapeHtml(it.id)}">移出</button>
                 </div>
-              `).join('') : '<div class="source-empty">集装箱暂无内容，可在搭配码或「部件自定义&收藏」卡片中选择加入</div>'}
+              `).join('') : `<div class="source-empty">${escapeHtml(t('wh.box_empty_rows'))}</div>`}
             </div>`
           : '';
         return `
           <article class="atelier-card wh-container-card" data-container-id="${escapeHtml(con.id)}">
             <div class="wh-container-head">
-              <div class="wh-container-name is-renamable" data-box-ren-id="${escapeHtml(con.id)}" data-box-ren-name="${escapeHtml(con.name)}" title="点击重命名集装箱">${escapeHtml(con.name)}</div>
+              <div class="wh-container-name is-renamable" data-box-ren-id="${escapeHtml(con.id)}" data-box-ren-name="${escapeHtml(con.name)}" title="${escapeHtml(t('wh.rename_container_prompt'))}">${escapeHtml(con.name)}</div>
               <div class="wh-container-head-right">
-                <button class="icon-pencil-btn sm${con.note ? ' has-note' : ''}" type="button" data-box-note-id="${escapeHtml(con.id)}" data-box-note-name="${escapeHtml(con.name)}" title="${con.note ? '查看/编辑集装箱记事本（已有备注）' : '打开集装箱记事本'}">${PENCIL_SVG}</button>
+                <button class="icon-pencil-btn sm${con.note ? ' has-note' : ''}" type="button" data-box-note-id="${escapeHtml(con.id)}" data-box-note-name="${escapeHtml(con.name)}" title="${escapeHtml(t('wh.box_notepad_title'))}">${PENCIL_SVG}</button>
                 <span class="wh-pill adopted mono">${con.item_count || 0} 项</span>
               </div>
             </div>
             <div class="wh-preview-strip">${prevs}${extra > 0 ? `<span class="wh-preview-more mono">+${extra}</span>` : ''}</div>
             <div class="wh-card-actions">
-              <button class="btn btn-primary btn-sm" type="button" data-box-toggle="${escapeHtml(con.id)}">${expanded ? '收起内容' : '查看内容'}</button>
+              <button class="btn btn-primary btn-sm" type="button" data-box-toggle="${escapeHtml(con.id)}">${escapeHtml(t(expanded ? 'wh.box_collapse' : 'wh.box_view'))}</button>
               <button class="btn btn-danger-ghost btn-sm" type="button" data-box-del="${escapeHtml(con.id)}" data-box-name="${escapeHtml(con.name)}">删除集装箱</button>
             </div>
             ${rowsHtml}
@@ -3099,7 +3325,7 @@
       state.warehouse.totalPages = Math.max(1, totalPages);
       state.warehouse.page = totalPages ? Math.min(Math.max(0, state.warehouse.page), totalPages - 1) : 0;
       const infoEl = $('wh-pager-info');
-      if (infoEl) infoEl.textContent = `第 ${total ? state.warehouse.page + 1 : 0} / ${totalPages} 页（共 ${total} 件）`;
+      if (infoEl) infoEl.textContent = t('pager.info_items', { cur: total ? state.warehouse.page + 1 : 0, total: totalPages, count: total });
       if ($('btn-wh-prev-page')) $('btn-wh-prev-page').disabled = !total || state.warehouse.page <= 0;
       if ($('btn-wh-next-page')) $('btn-wh-next-page').disabled = !total || state.warehouse.page >= totalPages - 1;
       updateJumpControls($('warehouse-page-jump'), $('btn-wh-page-jump'), total, totalPages);
@@ -3108,7 +3334,7 @@
         listEl.className = 'wardrobe-grid';
         listEl.innerHTML = '';
         emptyEl.classList.remove('hidden');
-        $('wh-empty-text').textContent = '暂无已自定义命名或收藏的部件（点击衣柜/妆容室图标右上角 ☆ 收藏或点击名称即可加入）';
+        $('wh-empty-text').textContent = t('wh.empty_items');
         return;
       }
       emptyEl.classList.add('hidden');
@@ -3124,21 +3350,21 @@
         else if (it.glowed_up) cls.push('tier-glow');
         const dispName = it.display_name || it.name;
         const stateBadges = isPs && (it.has_dye_highlight || it.has_custom_params)
-          ? `<div class="card-state-badges">${it.has_dye_highlight ? '<span class="mini-corner-dot dye" title="含高亮色盘">染</span>' : ''}${it.has_custom_params ? '<span class="mini-corner-dot custom" title="含配饰参数">自</span>' : ''}</div>`
+          ? `<div class="card-state-badges">${it.has_dye_highlight ? `<span class="mini-corner-dot dye" title="${escapeHtml(t('wh.pstate_dye_title'))}">${escapeHtml(t('code.badge_dye'))}</span>` : ''}${it.has_custom_params ? `<span class="mini-corner-dot custom" title="${escapeHtml(t('wh.pstate_param_title'))}">${escapeHtml(t('code.badge_custom'))}</span>` : ''}</div>`
           : '';
         const cornerBtn = isPs
-          ? `<button class="pstate-del-btn" type="button" data-pstate-del-id="${escapeHtml(it.state_id || it.id)}" data-pstate-del-name="${escapeHtml(dispName)}" title="删除此状态副本">×</button>`
+          ? `<button class="pstate-del-btn" type="button" data-pstate-del-id="${escapeHtml(it.state_id || it.id)}" data-pstate-del-name="${escapeHtml(dispName)}" title="${escapeHtml(t('wh.pstate_del_title'))}">×</button>`
           : buildFavCornerBtn(it.kind, it.id, it.favorited);
         const nameAttr = isPs
-          ? `data-pstate-ren-id="${escapeHtml(it.state_id || it.id)}" data-pstate-ren-val="${escapeHtml(dispName)}" title="点击单独重命名此副本（原名：${escapeHtml(it.name)}）"`
-          : `data-rename-kind="${escapeHtml(it.kind)}" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="点击自定义命名（原名：${escapeHtml(it.name)}）"`;
+          ? `data-pstate-ren-id="${escapeHtml(it.state_id || it.id)}" data-pstate-ren-val="${escapeHtml(dispName)}" title="${escapeHtml(t('wh.pstate_rename_title', { name: it.name }))}"`
+          : `data-rename-kind="${escapeHtml(it.kind)}" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}"`;
         return `
           <div class="${cls.join(' ')}" data-wh-item-kind="${escapeHtml(it.kind)}" data-wh-item-id="${escapeHtml(it.id)}" data-wh-cloth-id="${escapeHtml(it.cloth_id || it.id)}">
             ${stateBadges}
             ${cornerBtn}
             <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
             <div class="cloth-name is-renamable" ${nameAttr}>${escapeHtml(dispName)}</div>
-            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${isPs ? ' · 副本' : ''}</div>
+            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${isPs ? escapeHtml(t('wh.copy_suffix')) : ''}</div>
             <div class="wh-item-card-foot">${buildContainerSelect(it.kind, it.id)}</div>
           </div>
         `;
@@ -3156,7 +3382,7 @@
 
     const infoEl = $('wh-pager-info');
     if (infoEl) {
-      infoEl.textContent = `第 ${total ? state.warehouse.page + 1 : 0} / ${totalPages} 页（共 ${total} 条）`;
+      infoEl.textContent = t('pager.info_records', { cur: total ? state.warehouse.page + 1 : 0, total: totalPages, count: total });
     }
     const prevBtn = $('btn-wh-prev-page');
     const nextBtn = $('btn-wh-next-page');
@@ -3170,12 +3396,12 @@
       emptyEl.classList.remove('hidden');
       if (state.warehouse.search) {
         $('wh-empty-text').textContent = isCustom
-          ? '没有符合搜索条件的自定义搭配码'
-          : '没有符合搜索条件的外部搭配码';
+          ? t('wh.empty_custom_search')
+          : t('wh.empty_codes_search');
       } else {
         $('wh-empty-text').textContent = isCustom
-          ? '暂无自定义搭配码（采纳平替后点击「自定义保存」即可收录）'
-          : '暂无已保存的外部搭配码';
+          ? t('wh.empty_custom')
+          : t('wh.empty_codes');
       }
       return;
     }
@@ -3198,13 +3424,13 @@
       const live = rec.live_summary;
       let matchPills = '';
       if (isCustom) {
-        matchPills = `<div class="wh-match-pills"><span class="wh-pill adopted">已替换 ${rec.replaced_count || 0} 件</span></div>`;
+        matchPills = `<div class="wh-match-pills"><span class="wh-pill adopted">${escapeHtml(t('wh.replaced_pill', { n: rec.replaced_count || 0 }))}</span></div>`;
       } else if (live) {
         const pills = [];
-        if (live.red_count) pills.push(`<span class="wh-pill red">未拥有 ${live.red_count}</span>`);
-        if (live.yellow_count) pills.push(`<span class="wh-pill yellow">缺染色 ${live.yellow_count}</span>`);
-        if (live.green_count) pills.push(`<span class="wh-pill green">缺形态 ${live.green_count}</span>`);
-        if (!pills.length) pills.push('<span class="wh-pill ok">已齐</span>');
+        if (live.red_count) pills.push(`<span class="wh-pill red">${escapeHtml(t('common.unowned'))} ${live.red_count}</span>`);
+        if (live.yellow_count) pills.push(`<span class="wh-pill yellow">${escapeHtml(t('code_helper.missing_dye'))} ${live.yellow_count}</span>`);
+        if (live.green_count) pills.push(`<span class="wh-pill green">${escapeHtml(t('code_helper.missing_tier'))} ${live.green_count}</span>`);
+        if (!pills.length) pills.push(`<span class="wh-pill ok">${escapeHtml(t('code.all_owned'))}</span>`);
         matchPills = `<div class="wh-match-pills">${pills.join('')}</div>`;
       }
 
@@ -3217,21 +3443,22 @@
         <article class="atelier-card wh-code-card" data-wh-id="${escapeHtml(recKey)}" data-wh-code="${escapeHtml(rec.code)}" data-wh-kind="${isCustom ? 'custom' : 'codes'}">
           <div class="wh-card-top">
             <div style="min-width:0;flex:1;">
-              <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="点击修改搭配码名称">${escapeHtml(rec.title || rec.code)}</div>
+              <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="${escapeHtml(t('wh.code_rename_title'))}">${escapeHtml(rec.title || rec.code)}</div>
               ${noteHtml}
             </div>
             <div class="wh-card-top-actions">
-              <button class="icon-pencil-btn sm" type="button" data-wh-action="editview" title="编辑搭配码（增删槽位/复制/更换部件/记录参数）">${PENCIL_SVG}</button>
-              <button class="code-chip-copy" type="button" data-wh-action="copy" title="点击复制原搭配码">${escapeHtml(rec.code)}</button>
+              <span class="code-server-badge wh-srv-badge">${escapeHtml(regionLabel(rec.code_server || 'cn'))}</span>
+              <button class="icon-pencil-btn sm" type="button" data-wh-action="editview" title="${escapeHtml(t('wh.edit_code_btn_title'))}">${PENCIL_SVG}</button>
+              <button class="code-chip-copy" type="button" data-wh-action="copy" title="${escapeHtml(t('wh.copy_code_title'))}">${escapeHtml(rec.code)}</button>
             </div>
           </div>
           <div class="wh-preview-strip">${previewHtml}</div>
           <div class="wh-card-meta">
-            <span>服装 ${rec.cloth_count || 0} · 妆容 ${rec.makeup_count || 0} · 染 ${rec.dyed_count || 0} · 自 ${rec.customized_count || 0}</span>
+            <span>${escapeHtml(t('wh.card_meta', { c: rec.cloth_count || 0, m: rec.makeup_count || 0, d: rec.dyed_count || 0, cu: rec.customized_count || 0 }))}</span>
             ${matchPills}
           </div>
           <div class="wh-card-meta">
-            <span class="mono">保存于 ${escapeHtml(timeStr)}</span>
+            <span class="mono">${escapeHtml(t('wh.saved_at', { t: timeStr }))}</span>
           </div>
           <div class="wh-card-actions">
             <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">查看</button>
@@ -3290,6 +3517,12 @@
     syncWarehouseEditBar();
 
     $('wh-view-title').textContent = rec.title || rec.code;
+    const srvBadge = $('wh-view-server-badge');
+    if (srvBadge) {
+      const initSrv = String(rec.code_server || 'cn').toLowerCase();
+      srvBadge.textContent = regionLabel(initSrv);
+      srvBadge.classList.remove('hidden');
+    }
     const codeBtn = $('wh-view-code-btn');
     codeBtn.textContent = rec.code;
     codeBtn.dataset.copyCode = rec.code;
@@ -3303,7 +3536,7 @@
     const a = api();
     if (!a || typeof a.parse_outfit_code !== 'function') {
       if (loadingBar) loadingBar.classList.add('hidden');
-      bodyEl.innerHTML = '<div class="code-empty-hint"><p>解析接口未就绪，请重启程序后再试。</p></div>';
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.api_not_ready'))}</p></div>`;
       return;
     }
 
@@ -3313,20 +3546,26 @@
       if (loadingBar) loadingBar.classList.add('hidden');
 
       if (!res || !res.ok) {
-        bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || '解析失败，请稍后重试。')}</p></div>`;
+        bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || t('code_helper.parse_fail'))}</p></div>`;
         return;
       }
 
       state.warehouse.viewAnalysis = res;
+      const srvBadgeDone = $('wh-view-server-badge');
+      if (srvBadgeDone) {
+        const srv = String(res.code_server || rec.code_server || 'cn').toLowerCase();
+        srvBadgeDone.textContent = regionLabel(srv);
+        srvBadgeDone.classList.remove('hidden');
+      }
       const { html, itemMap } = buildOutfitSectionsHtml(res, 'wh');
       state.warehouse.viewItemMap = itemMap;
       updateWarehouseMatchCounters(itemMap);
-      bodyEl.innerHTML = html || '<div class="code-empty-hint"><p>该搭配码中未包含可识别的穿戴部件。</p></div>';
+      bodyEl.innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
       syncCustomSaveButtons();
     } catch (err) {
       if (seq !== state.warehouse.viewSeq) return;
       if (loadingBar) loadingBar.classList.add('hidden');
-      bodyEl.innerHTML = `<div class="code-empty-hint"><p>解析异常：${escapeHtml(err && err.message ? err.message : err)}</p></div>`;
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.parse_err', { err: err && err.message ? err.message : err }))}</p></div>`;
     }
   }
 
@@ -3555,7 +3794,7 @@
       });
     }
     const swatchesHtml = targetDots.length
-      ? `<div class="sub-target-swatches"><span>目标染色</span>${targetDots.join('')}</div>`
+      ? `<div class="sub-target-swatches"><span>${escapeHtml(t('sub.target_dye'))}</span>${targetDots.join('')}</div>`
       : '';
 
     bar.innerHTML = `
@@ -3563,7 +3802,7 @@
       <div class="sub-target-info">
         <div class="sub-target-top">
           <span class="sub-target-name">${escapeHtml(it.name || '')}</span>
-          <span class="sub-status-pill ${statusCls}">${escapeHtml(it.match_label || (statusCls === 'yellow' ? '缺染色' : '未拥有'))}</span>
+          <span class="sub-status-pill ${statusCls}">${escapeHtml(it.match_label || (statusCls === 'yellow' ? t('code_helper.missing_dye') : t('common.unowned')))}</span>
         </div>
         <div class="sub-target-meta">${metaParts.filter(Boolean).join(' · ')}</div>
         ${tagPills.length ? `<div class="hover-tags-row" style="margin-top:1px;">${tagPills.join('')}</div>` : ''}
@@ -3580,7 +3819,7 @@
 
     if (!res || !res.ok) {
       if (poolMeta) poolMeta.textContent = '';
-      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || '暂无法获取平替推荐')}</p></div>`;
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml((res && res.error) || t('sub.fail'))}</p></div>`;
       return;
     }
 
@@ -3589,8 +3828,8 @@
     const totalCand = Number(res.total_candidates || 0);
     if (poolMeta) {
       poolMeta.textContent = totalCand > 0
-        ? `${isMk ? '妆容室同部位' : '衣柜同部位'} ${totalCand} 件 · 推荐前 ${rawItems.length} 件`
-        : (isMk ? '妆容室暂无同部位备选' : '衣柜暂无同部位备选');
+        ? `${escapeHtml(t('sub.pool_meta', { pool: t(isMk ? 'sub.pool_mk' : 'sub.pool_cloth'), total: totalCand, top: rawItems.length }))}`
+        : (isMk ? t('sub.empty_mk') : t('sub.empty_cloth'));
     }
 
     const scope = state.subModal.scope || 'helper';
@@ -3634,7 +3873,7 @@
       blocks.push(`
         <div class="code-empty-hint">
           <span class="title-star">✦</span>
-          <p>${escapeHtml(res.message || '衣柜中暂无可替代的同部位部件')}</p>
+          <p>${escapeHtml(res.message || t('sub.empty_cloth'))}</p>
         </div>
       `);
       bodyEl.innerHTML = blocks.join('');
@@ -3677,7 +3916,7 @@
         : '';
 
       const reasonsHtml = (sub.reasons || []).map((r) => `<span class="sub-reason-chip">${escapeHtml(r)}</span>`).join('');
-      const adoptedTagHtml = isAdopted ? '<span class="sub-adopted-tag">已采纳</span>' : '';
+      const adoptedTagHtml = isAdopted ? `<span class="sub-adopted-tag">${escapeHtml(t('sub.adopted'))}</span>` : '';
 
       return `
         <div class="sub-card${isAdopted ? ' is-adopted' : ''}" data-sub-base-id="${escapeHtml(sub.base_id)}" data-sub-is-makeup="${isMk ? '1' : '0'}" data-sub-idx="${listIdx}">
@@ -3695,7 +3934,7 @@
           </div>
           <div class="sub-score-col">
             ${sub.match_pct ? `<span class="${scoreCls}">${sub.match_pct}%</span>` : ''}
-            <button class="sub-adopt-btn${isAdopted ? ' is-adopted' : ''}" type="button" data-sub-adopt="${escapeHtml(sub.base_id)}">${isAdopted ? '已采纳' : '采纳'}</button>
+            <button class="sub-adopt-btn${isAdopted ? ' is-adopted' : ''}" type="button" data-sub-adopt="${escapeHtml(sub.base_id)}">${isAdopted ? t('sub.adopted') : t('sub.adopt')}</button>
           </div>
         </div>
       `;
@@ -3723,7 +3962,7 @@
 
     const isMk = !!targetItem.is_makeup;
     const titleEl = $('sub-modal-title');
-    if (titleEl) titleEl.textContent = isMk ? '妆容平替推荐' : '衣柜平替推荐';
+    if (titleEl) titleEl.textContent = isMk ? t('sub.mk_title') : t('sub.title');
     if (poolMeta) poolMeta.textContent = '';
     renderSubTargetBar(targetItem);
     bodyEl.innerHTML = '';
@@ -3733,7 +3972,7 @@
     const a = api();
     if (!a || typeof a.recommend_substitutes !== 'function') {
       if (loadingBar) loadingBar.classList.add('hidden');
-      bodyEl.innerHTML = '<div class="code-empty-hint"><p>平替接口未就绪，请重启程序后再试。</p></div>';
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('sub.api_err'))}</p></div>`;
       return;
     }
 
@@ -3747,7 +3986,7 @@
     } catch (err) {
       if (seq !== state.subModal.seq) return;
       if (loadingBar) loadingBar.classList.add('hidden');
-      bodyEl.innerHTML = `<div class="code-empty-hint"><p>平替计算异常：${escapeHtml(err && err.message ? err.message : err)}</p></div>`;
+      bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('sub.calc_err', { err: err && err.message ? err.message : err }))}</p></div>`;
     }
   }
 
@@ -3765,7 +4004,7 @@
   async function saveCustomOutfitFromScope(scope) {
     const a = api();
     if (!a || typeof a.save_custom_warehouse_outfit_code !== 'function') {
-      showToast('自定义保存接口未就绪，请重启程序');
+      showToast(t('wh.custom_api_err'));
       return;
     }
     const isWh = scope === 'wh';
@@ -3786,10 +4025,10 @@
       if (isWh && res.item && res.item.id) {
         state.warehouse.viewCustomId = res.item.id;
       }
-      showToast(res.updated ? `已更新自定义搭配码（替换 ${repCnt} 件）` : `已保存到仓库 · 自定义搭配码（替换 ${repCnt} 件）`);
+      showToast(res.updated ? t('wh.custom_saved_cnt', { n: repCnt }) : t('wh.custom_saved_new', { n: repCnt }));
       loadWarehouse();
     } else {
-      showToast((res && res.error) || '自定义保存失败');
+      showToast((res && res.error) || t('wh.custom_save_fail'));
     }
   }
 
@@ -3801,7 +4040,7 @@
   window.__nikki_on_nav = (nav) => switchNav(nav);
   window.__nikki_on_ball_state = (visible) => {
     $('ball-status-dot').classList.toggle('on', !!visible);
-    $('ball-toggle-text').textContent = visible ? '隐藏悬浮星' : '显示悬浮星';
+    $('ball-toggle-text').textContent = visible ? t('ball.hide') : t('ball.show');
   };
   window.__nikki_reload_gallery = (source) => {
     if (source) {
@@ -3841,7 +4080,7 @@
     function openConfirmModal(title, htmlBody, okText) {
       $('confirm-title').textContent = title;
       $('confirm-body').innerHTML = htmlBody;
-      $('btn-confirm-ok').textContent = okText || '确定';
+      $('btn-confirm-ok').textContent = okText || t('common.confirm_ok');
       $('confirm-overlay').classList.remove('hidden');
       return new Promise((resolve) => {
         confirmResolve = resolve;
@@ -3932,20 +4171,20 @@
         btn.disabled = true;
         btn.dataset.running = '1';
         const oldText = btn.textContent;
-        btn.textContent = '重新匹配中...';
-        showToast('正在针对未匹配妆容重新匹配...');
+        btn.textContent = t('unmatched.rematching');
+        showToast(t('unmatched.rematch_mk_run'));
         try {
           const res = await a.rematch_unmatched_makeups();
           if (res && res.ok) {
-            showToast(res.message || '妆容重新匹配完成');
+            showToast(res.message || t('unmatched.rematch_mk_done'));
             await loadMakeupGallery(true);
             loadStats();
             if (typeof loadAccounts === 'function') loadAccounts();
           } else {
-            showToast((res && res.error) || '妆容重新匹配失败');
+            showToast((res && res.error) || t('unmatched.rematch_mk_fail'));
           }
         } catch (err) {
-          showToast(`妆容重新匹配异常：${err}`);
+          showToast(t('unmatched.rematch_mk_err', { err }));
         } finally {
           delete btn.dataset.running;
           btn.textContent = oldText;
@@ -3994,6 +4233,12 @@
       });
     }
     const handleSharedCardInteraction = async (e, reloadFn) => {
+      const qEditBtn = e.target.closest('[data-quick-edit-id]');
+      if (qEditBtn) {
+        e.stopPropagation();
+        openManualItemEditor(qEditBtn.dataset.quickEditKind || 'cloth', qEditBtn.dataset.quickEditId);
+        return true;
+      }
       const favBtn = e.target.closest('[data-fav-kind]');
       if (favBtn) {
         e.stopPropagation();
@@ -4001,8 +4246,8 @@
         if (res && res.ok) {
           favBtn.classList.toggle('is-fav', !!res.favorited);
           favBtn.textContent = res.favorited ? '★' : '☆';
-          favBtn.title = res.favorited ? '取消收藏' : '收藏到仓库';
-          showToast(res.favorited ? '已收藏到仓库' : '已取消收藏');
+          favBtn.title = t(res.favorited ? 'fav.remove' : 'fav.add');
+          showToast(t(res.favorited ? 'fav.saved_toast' : 'fav.removed_toast'));
         }
         return true;
       }
@@ -4012,7 +4257,7 @@
         const txtEl = expBtn.parentElement && expBtn.parentElement.querySelector('.unowned-source-text');
         if (txtEl) {
           const isExp = txtEl.classList.toggle('is-expanded');
-          expBtn.textContent = isExp ? '收起' : '展开';
+          expBtn.textContent = t(isExp ? 'common.collapse' : 'common.expand');
         }
         return true;
       }
@@ -4023,11 +4268,11 @@
         const id = renEl.dataset.renameId;
         const curCustom = renEl.dataset.renameVal || '';
         startInlineRename(renEl, curCustom || renEl.textContent || '', {
-          placeholder: '输入自定义名称（留空恢复默认）',
+          placeholder: t('rename.custom_ph'),
           onSave: async (val) => {
             const res = await api()?.set_item_custom_name(kind, id, val);
             if (res && res.ok) {
-              showToast(res.custom_name ? '已保存自定义名称' : '已恢复默认名称');
+              showToast(t(res.custom_name ? 'rename.saved' : 'rename.restored'));
               if (typeof reloadFn === 'function') reloadFn();
             }
           },
@@ -4228,20 +4473,20 @@
         btn.disabled = true;
         btn.dataset.running = '1';
         const oldText = btn.textContent;
-        btn.textContent = '重新匹配中...';
-        showToast('正在针对未匹配服装重新匹配...');
+        btn.textContent = t('unmatched.rematching');
+        showToast(t('unmatched.rematch_cloth_run'));
         try {
           const res = await a.rematch_unmatched_clothes();
           if (res && res.ok) {
-            showToast(res.message || '重新匹配完成');
+            showToast(res.message || t('unmatched.rematch_cloth_done'));
             await loadGallery(true);
             loadStats();
             if (typeof loadAccounts === 'function') loadAccounts();
           } else {
-            showToast((res && res.error) || '重新匹配失败');
+            showToast((res && res.error) || t('unmatched.rematch_cloth_fail'));
           }
         } catch (err) {
-          showToast(`重新匹配异常：${err}`);
+          showToast(t('unmatched.rematch_cloth_err', { err }));
         } finally {
           delete btn.dataset.running;
           btn.textContent = oldText;
@@ -4391,15 +4636,15 @@
         ch.analysis.saved_in_warehouse = true;
         ch.analysis.saved_record = res.item;
         syncSaveCodeButton();
-        showToast(res.updated ? `已更新仓库中的搭配码 ${ch.currentCode}` : `已保存到仓库 · 搭配码`);
+        showToast(res.updated ? t('wh.code_updated_toast', { code: ch.currentCode }) : t('code.saved_ok'));
       } else {
-        showToast((res && res.error) || '保存失败，请重试');
+        showToast((res && res.error) || t('wh.save_retry'));
       }
     });
 
     $('code-helper-status').addEventListener('click', (e) => {
       const copyBtn = e.target.closest('[data-copy-code]');
-      if (copyBtn) copyText(copyBtn.dataset.copyCode, `已复制搭配码：${copyBtn.dataset.copyCode}`);
+      if (copyBtn) copyText(copyBtn.dataset.copyCode, t('wh.copy_code_toast', { code: copyBtn.dataset.copyCode }));
     });
 
     ['code-result-body', 'wh-view-body'].forEach((bodyId) => {
@@ -4432,7 +4677,7 @@
           delete state.warehouse.viewEdits[sk];
           refreshOutfitGridByScope('wh');
           await persistWarehouseOutfitEdits();
-          showToast('已移除该部件位置');
+          showToast(t('wh.slot_removed_toast'));
           return;
         }
         const tile = e.target.closest('.outfit-tile');
@@ -4549,19 +4794,19 @@
     }
     if ($('btn-wh-new-container')) {
       $('btn-wh-new-container').addEventListener('click', async () => {
-        const name = window.prompt('请输入新集装箱的名称：', '');
+        const name = window.prompt(t('wh.new_container_prompt'), '');
         if (name === null) return;
         const trimmed = name.trim();
         if (!trimmed) {
-          showToast('集装箱名称不能为空');
+          showToast(t('wh.box_name_empty'));
           return;
         }
         const res = await api()?.create_warehouse_container(trimmed);
         if (res && res.ok) {
-          showToast(`已创建集装箱「${trimmed}」`);
+          showToast(t('wh.box_created_toast', { name: trimmed }));
           loadWarehouse();
         } else {
-          showToast((res && res.error) || '创建失败');
+          showToast((res && res.error) || t('common.create_fail'));
         }
       });
     }
@@ -4635,10 +4880,10 @@
       const res = await api()?.add_to_warehouse_container(boxId, kind, itemId);
       if (res && res.ok) {
         const box = (state.warehouse.containers || []).find((c) => c.id === boxId);
-        showToast(res.added ? `已加入集装箱「${(box && box.name) || ''}」` : '该项已在目标集装箱中');
+        showToast(res.added ? t('wh.box_added_toast', { name: (box && box.name) || '' }) : t('wh.box_already_in'));
         loadWarehouse();
       } else {
-        showToast((res && res.error) || '加入失败');
+        showToast((res && res.error) || t('wh.box_add_fail'));
       }
     });
 
@@ -4661,7 +4906,7 @@
               ? await api()?.update_custom_warehouse_outfit_code(id, val, note)
               : await api()?.update_warehouse_outfit_code(id, val, note);
             if (res && res.ok) {
-              showToast('已更新搭配码名称');
+              showToast(t('wh.code_rename_ok'));
               loadWarehouse();
             }
           },
@@ -4680,7 +4925,7 @@
             if (!val || val === oldName) return;
             const res = await api()?.rename_warehouse_container(cid, val);
             if (res && res.ok) {
-              showToast('已更新集装箱名称');
+              showToast(t('wh.box_renamed_toast'));
               loadWarehouse();
             }
           },
@@ -4698,11 +4943,11 @@
       if (boxDel) {
         const cid = boxDel.dataset.boxDel;
         const name = boxDel.dataset.boxName || cid;
-        const ok = await openConfirmModal('删除集装箱', `确定删除集装箱 <span class="confirm-highlight">${escapeHtml(name)}</span> 吗？（不会删除里面的搭配码或收藏部件本身）`, '确认删除');
+        const ok = await openConfirmModal(t('wh.del_container_title'), escapeHtml(t('wh.del_container_body', { name })), t('home.delete_confirm_btn'));
         if (!ok) return;
         const res = await api()?.delete_warehouse_container(cid);
         if (res && res.ok) {
-          showToast('已删除集装箱');
+          showToast(t('wh.box_deleted_toast'));
           loadWarehouse();
         }
         return;
@@ -4712,7 +4957,7 @@
         e.stopPropagation();
         const res = await api()?.remove_from_warehouse_container(boxRm.dataset.boxRmCid, boxRm.dataset.boxRmKind, boxRm.dataset.boxRmId);
         if (res && res.ok) {
-          showToast('已从集装箱移出');
+          showToast(t('wh.box_removed_toast'));
           loadWarehouse();
         }
         return;
@@ -4723,7 +4968,7 @@
         const cid = boxNoteBtn.dataset.boxNoteId;
         const con = (state.warehouse.containers || []).find((c) => c.id === cid);
         state.warehouse.noteBoxId = cid;
-        $('wh-box-note-title').textContent = `${(con && con.name) || boxNoteBtn.dataset.boxNoteName || '集装箱'} · 记事本`;
+        $('wh-box-note-title').textContent = t('wh.box_notepad_named', { name: (con && con.name) || boxNoteBtn.dataset.boxNoteName || t('wh.box_default_name') });
         $('wh-box-note-text').value = (con && con.note) || '';
         $('wh-box-note-overlay').classList.remove('hidden');
         $('wh-box-note-text').focus();
@@ -4734,11 +4979,11 @@
         e.stopPropagation();
         const sid = pstateDel.dataset.pstateDelId;
         const nm = pstateDel.dataset.pstateDelName || sid;
-        const ok = await openConfirmModal('删除部件状态副本', `确定删除 <span class="confirm-highlight">${escapeHtml(nm)}</span> 吗？`, '确认删除');
+        const ok = await openConfirmModal(t('wh.del_pstate_title'), escapeHtml(t('wh.del_pstate_body', { name: nm })), t('home.delete_confirm_btn'));
         if (!ok) return;
         const res = await api()?.delete_warehouse_part_state(sid);
         if (res && res.ok) {
-          showToast('已删除状态副本');
+          showToast(t('wh.pstate_del_ok'));
           loadWarehouse();
         }
         return;
@@ -4749,12 +4994,12 @@
         const sid = pstateRen.dataset.pstateRenId;
         const oldVal = pstateRen.dataset.pstateRenVal || pstateRen.textContent || '';
         startInlineRename(pstateRen, oldVal, {
-          placeholder: '输入副本名称',
+          placeholder: t('wh.pstate_rename_prompt'),
           onSave: async (val) => {
             if (!val || val === oldVal) return;
             const res = await api()?.rename_warehouse_part_state(sid, val);
             if (res && res.ok) {
-              showToast('已更新副本名称');
+              showToast(t('wh.pstate_rename_ok'));
               loadWarehouse();
             }
           },
@@ -4800,7 +5045,7 @@
       const action = btn.dataset.whAction;
 
       if (action === 'copy') {
-        copyText(code, `已复制搭配码：${code}`);
+        copyText(code, t('wh.copy_code_toast', { code }));
         return;
       }
       const list = isCustom ? state.warehouse.customItems : state.warehouse.items;
@@ -4820,16 +5065,16 @@
       if (action === 'delete') {
         const label = isCustom ? (rec ? rec.title : recId) : (rec ? (rec.title || code) : code);
         const ok = await openConfirmModal(
-          isCustom ? '移除自定义搭配码' : '移除外部搭配码',
-          `确定从仓库移除 <span class="confirm-highlight">${escapeHtml(label)}</span> 吗？`,
-          '确认移除'
+          isCustom ? t('wh.rm_custom_title') : t('wh.rm_ext_title'),
+          escapeHtml(t('wh.rm_custom_body', { name: label })),
+          t('wh.rm_custom_btn')
         );
         if (!ok) return;
         const res = isCustom
           ? await api()?.delete_custom_warehouse_outfit_code(recId)
           : await api()?.delete_warehouse_outfit_code(recId);
         if (res && res.ok) {
-          showToast(isCustom ? '已移除自定义搭配码' : `已移除搭配码 ${code}`);
+          showToast(isCustom ? t('wh.rm_custom_ok') : t('wh.rm_ext_ok', { code }));
           if (!isCustom && state.codeHelper.currentCode === code && state.codeHelper.analysis) {
             state.codeHelper.analysis.saved_in_warehouse = false;
             syncSaveCodeButton();
@@ -4856,7 +5101,7 @@
         state.warehouse.viewAddedSlots.push({ slot_id: sid });
         refreshOutfitGridByScope('wh');
         await persistWarehouseOutfitEdits();
-        showToast('已增加空部件位置，点击即可选择部件');
+        showToast(t('wh.slot_added_toast'));
       });
     }
     if ($('btn-wh-dup-code')) {
@@ -4864,10 +5109,10 @@
         if (!state.warehouse.viewRecId) return;
         const res = await api()?.duplicate_warehouse_outfit_code(state.warehouse.viewKind || 'codes', state.warehouse.viewRecId);
         if (res && res.ok && res.item) {
-          showToast(`已复制到同栏目：「${res.item.title}」`);
+          showToast(t('wh.dup_ok_toast', { title: res.item.title }));
           loadWarehouse();
         } else {
-          showToast((res && res.error) || '复制失败');
+          showToast((res && res.error) || t('wh.dup_fail'));
         }
       });
     }
@@ -4889,17 +5134,17 @@
         const note = $('wh-box-note-text') ? $('wh-box-note-text').value : '';
         const res = await api()?.update_warehouse_container_note(cid, note);
         if (res && res.ok) {
-          showToast('已保存集装箱备注');
+          showToast(t('wh.box_note_saved'));
           closeBoxNote();
           loadWarehouse();
         } else {
-          showToast((res && res.error) || '保存失败');
+          showToast((res && res.error) || t('common.save_failed'));
         }
       });
     }
     $('wh-view-code-btn').addEventListener('click', () => {
       const code = $('wh-view-code-btn').dataset.copyCode;
-      if (code) copyText(code, `已复制搭配码：${code}`);
+      if (code) copyText(code, t('wh.copy_code_toast', { code }));
     });
     $('btn-custom-save-code').addEventListener('click', () => saveCustomOutfitFromScope('helper'));
     $('btn-wh-custom-save').addEventListener('click', () => saveCustomOutfitFromScope('wh'));
@@ -4930,7 +5175,7 @@
         const cur = adoptions[targetKey];
         if (cur && cur.sub_base_id === subBaseId) {
           delete adoptions[targetKey];
-          showToast('已取消采纳');
+          showToast(t('sub.unadopted_toast'));
         } else {
           const picked = (state.subModal.renderedItems || []).find((x) => x.base_id === subBaseId);
           if (!picked) return;
@@ -4948,7 +5193,7 @@
             sub_dye_advice_text: String(picked.dye_advice_text || ''),
             match_pct: Number(picked.match_pct || 0),
           };
-          showToast(`已采纳：${picked.name}`);
+          showToast(t('sub.adopted_toast', { name: picked.name }));
         }
         if (state.subModal.lastRes) {
           renderSubstituteResults(state.subModal.lastRes);
@@ -4987,7 +5232,7 @@
       }
       const cfg = await a.reset_app_settings();
       applyAppSettings(cfg);
-      showToast('已恢复默认设置');
+      showToast(t('settings.reset_ok'));
     });
 
     $('slider-display-mode').addEventListener('input', (e) => {
@@ -5015,7 +5260,7 @@
       }
       const cfg = await a.reset_match_weights();
       applyAppSettings(cfg);
-      showToast('已恢复默认服装匹配因子权重');
+      showToast(t('settings.reset_w_ok'));
     });
 
     // 妆容平替设置交互
@@ -5050,7 +5295,7 @@
       }
       const cfg = await a.reset_makeup_settings();
       applyAppSettings(cfg);
-      showToast('已恢复默认妆容平替设置');
+      showToast(t('settings.reset_mk_ok'));
     });
     document.querySelectorAll('.mk-weight-slider').forEach((slider) => {
       slider.addEventListener('input', () => {
@@ -5067,7 +5312,7 @@
       }
       const cfg = await a.reset_makeup_match_weights();
       applyAppSettings(cfg);
-      showToast('已恢复默认妆容匹配因子权重');
+      showToast(t('settings.reset_mk_w_ok'));
     });
 
     $('btn-wh-edit-cancel').addEventListener('click', closeWarehouseEditModal);
@@ -5084,10 +5329,10 @@
         : await api()?.update_warehouse_outfit_code(key, title, note);
       if (res && res.ok) {
         closeWarehouseEditModal();
-        showToast('已更新备注信息');
+        showToast(t('wh.note_updated'));
         loadWarehouse();
       } else {
-        showToast((res && res.error) || '更新失败');
+        showToast((res && res.error) || t('common.update_fail'));
       }
     });
 
@@ -5098,7 +5343,7 @@
       const res = await a.pick_custom_icon();
       if (res && res.ok) {
         applyAppearance(res.appearance);
-        showToast(res.synced_desktop ? '已应用自定义圆角图标并同步桌面快捷方式' : '已应用自定义圆角图标');
+        showToast(res.synced_desktop ? t('app.icon_applied') : t('app.icon_applied'));
       } else if (res && res.error) {
         showToast(res.error);
       }
@@ -5108,9 +5353,9 @@
       if (!a || typeof a.apply_icon_to_shortcut !== 'function') return;
       const res = await a.apply_icon_to_shortcut('desktop');
       if (res && res.ok) {
-        showToast(res.created ? '已创建桌面快捷方式并应用当前图标' : '已更新桌面快捷方式图标');
+        showToast(res.created ? t('app.shortcut_created') : t('app.shortcut_created'));
       } else {
-        showToast((res && res.error) || '同步桌面快捷方式失败');
+        showToast((res && res.error) || t('app.shortcut_fail'));
       }
     });
     $('btn-pick-shortcut-lnk').addEventListener('click', async () => {
@@ -5118,7 +5363,7 @@
       if (!a || typeof a.apply_icon_to_shortcut !== 'function') return;
       const res = await a.apply_icon_to_shortcut('pick');
       if (res && res.ok) {
-        showToast('已更新所选快捷方式图标');
+        showToast(t('app.shortcut_updated'));
       } else if (res && res.error) {
         showToast(res.error);
       }
@@ -5129,7 +5374,7 @@
       const res = await a.reset_custom_icon();
       if (res && res.ok) {
         applyAppearance(res.appearance);
-        showToast(res.synced_desktop ? '已恢复默认程序图标并同步桌面快捷方式' : '已恢复默认程序图标');
+        showToast(res.synced_desktop ? t('app.icon_reset') : t('app.icon_reset'));
       }
     });
 
@@ -5140,7 +5385,7 @@
       const res = await a.pick_backdrop_image();
       if (res && res.ok) {
         applyAppearance(res.appearance);
-        showToast('已应用自定义底面');
+        showToast(t('app.bg_applied'));
       }
     });
 
@@ -5150,7 +5395,7 @@
       const res = await a.reset_appearance();
       if (res) {
         applyAppearance(res);
-        showToast('已恢复默认手账纸纹底面');
+        showToast(t('app.bg_reset'));
       }
     });
 
@@ -5212,7 +5457,7 @@
       const bodyEl = $('changelog-history-body');
       if (!ov || !bodyEl) return;
       const txt = (state.service && state.service.changelogHistory) || '';
-      bodyEl.textContent = txt || '暂无历次更新记录。';
+      bodyEl.textContent = txt || t('service.no_history');
       ov.classList.remove('hidden');
     };
     const closeChangelogHistory = () => {
@@ -5244,33 +5489,11 @@
         if (e.target === $('tutorial-overlay')) closeTutorialViewer();
       });
     }
-    if ($('btn-tutorial-prev')) {
-      $('btn-tutorial-prev').addEventListener('click', () => {
-        if (state.service.tutorialIndex > 0) {
-          state.service.tutorialIndex--;
-          renderTutorialSlide();
-        }
-      });
-    }
-    if ($('btn-tutorial-next')) {
-      $('btn-tutorial-next').addEventListener('click', () => {
-        if (state.service.tutorialIndex < (state.service.tutorials || []).length - 1) {
-          state.service.tutorialIndex++;
-          renderTutorialSlide();
-        }
-      });
-    }
     document.addEventListener('keydown', (e) => {
       const overlay = $('tutorial-overlay');
       if (!overlay || overlay.classList.contains('hidden')) return;
       if (e.key === 'Escape') {
         closeTutorialViewer();
-      } else if (e.key === 'ArrowLeft' && state.service.tutorialIndex > 0) {
-        state.service.tutorialIndex--;
-        renderTutorialSlide();
-      } else if (e.key === 'ArrowRight' && state.service.tutorialIndex < (state.service.tutorials || []).length - 1) {
-        state.service.tutorialIndex++;
-        renderTutorialSlide();
       }
     });
 
@@ -5293,7 +5516,7 @@
         const idx = Number(btn.dataset.contactIdx);
         const target = (state.service.contacts || []).find((c) => c.index === idx);
         if (target && target.body) {
-          copyText(target.body, `已复制「${target.title}」内容`);
+          copyText(target.body, t('service.copied_contact', { title: target.title }));
         }
       });
     }
@@ -5305,9 +5528,9 @@
         if (!a || typeof a.export_personal_data !== 'function') return;
         const res = await a.export_personal_data();
         if (res && res.ok) {
-          showToast(`已导出 ${res.file_count || 0} 个个人数据文件`);
+          showToast(t('manage.export_ok_cnt', { n: res.file_count || 0 }));
         } else {
-          showToast((res && res.error) || '导出失败');
+          showToast((res && res.error) || t('manage.export_fail'));
         }
       });
     }
@@ -5322,9 +5545,9 @@
           if (res.app_settings) applyAppSettings(res.app_settings);
           await loadStats();
           if (typeof loadWarehouse === 'function') loadWarehouse();
-          showToast(`已导入 ${res.count || 0} 个个人数据文件`);
+          showToast(t('manage.import_ok_cnt', { n: res.count || 0 }));
         } else {
-          showToast((res && res.error) || '导入失败');
+          showToast((res && res.error) || t('manage.import_fail'));
         }
       });
     }
@@ -5335,11 +5558,11 @@
         const btn = $('btn-check-update-manual');
         if (btn.disabled) return;
         btn.disabled = true;
-        btn.textContent = '正在检查...';
+        btn.textContent = t('update.checking_btn');
         try {
           await loadUpdateStatus(true, true);
         } finally {
-          btn.textContent = '点击手动查看更新';
+          btn.textContent = t('home.check_update');
           btn.disabled = false;
         }
       });
@@ -5351,7 +5574,7 @@
       if (!btn || !p) return;
       btn.classList.remove('is-latest', 'is-available');
       btn.classList.add('is-checking');
-      btn.textContent = p.text || '正在更新...';
+      btn.textContent = p.text || t('update.updating_btn');
     };
 
     if ($('btn-update-status')) {
@@ -5366,35 +5589,35 @@
           btn.disabled = true;
           btn.classList.remove('is-latest', 'is-available');
           btn.classList.add('is-checking');
-          btn.textContent = '准备更新...';
-          showToast('正在连接并下载更新包，请稍候...');
+          btn.textContent = t('update.preparing');
+          showToast(t('update.connecting'));
           try {
             const res = await a.perform_update();
             if (res && res.ok) {
               restarting = true;
               btn.classList.remove('is-checking', 'is-available');
               btn.classList.add('is-latest');
-              btn.textContent = '更新完成，重启中...';
-              showToast('更新已完成，即将自动重启 NIKKI++...');
+              btn.textContent = t('update.restarting');
+              showToast(t('update.restarting_toast'));
               if (typeof a.restart_app === 'function') {
                 await new Promise((r) => setTimeout(r, 700));
                 const rres = await a.restart_app();
                 if (!rres || !rres.ok) {
                   restarting = false;
-                  showToast((rres && rres.error) || '更新已完成，请手动重启 NIKKI++ 生效');
-                  btn.textContent = '请重启生效';
+                  showToast((rres && rres.error) || t('update.manual_restart_toast'));
+                  btn.textContent = t('update.manual_restart_btn');
                 }
               } else {
                 restarting = false;
-                showToast(res.message || '更新已完成，请手动重启 NIKKI++ 生效');
-                btn.textContent = '请重启生效';
+                showToast(res.message || t('update.manual_restart_toast'));
+                btn.textContent = t('update.manual_restart_btn');
               }
             } else {
-              showToast((res && res.error) || '更新失败，请检查网络或重试');
+              showToast((res && res.error) || t('update.net_fail'));
               renderUpdateStatus(cur);
             }
           } catch (err) {
-            showToast(`更新异常：${err}`);
+            showToast(t('update.err', { err }));
             renderUpdateStatus(cur);
           } finally {
             if (!restarting) {
@@ -5406,7 +5629,7 @@
         btn.disabled = true;
         btn.classList.remove('is-latest', 'is-available');
         btn.classList.add('is-checking');
-        btn.textContent = '检查中...';
+        btn.textContent = t('update.checking_btn');
         try {
           await loadUpdateStatus(true, true);
         } finally {
@@ -5426,7 +5649,7 @@
           if (cfg) applyAppSettings(cfg);
         }
         await loadUpdateStatus(true, false);
-        showToast(enabled ? '已开启获取更新' : '已关闭获取更新');
+        showToast(enabled ? t('service.auto_on_toast') : t('service.auto_off_toast'));
       });
     }
   }
@@ -5447,23 +5670,21 @@
 
     const fullText = String((isPrivacy ? state.service.privacy : state.service.notice) || '').replace(/\u200b/g, '').trim();
     const expanded = isPrivacy ? state.service.privacyExpanded : state.service.noticeExpanded;
-    const fallback = isPrivacy ? '暂未填写隐私政策内容' : '暂未填写注意事项内容';
+    const fallback = isPrivacy ? t('service.no_privacy') : t('service.no_notice');
 
     textEl.classList.toggle('collapsed', !expanded);
     textEl.textContent = expanded ? (fullText || fallback) : getFirstLine(fullText, fallback);
 
     btnEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     const labelEl = btnEl.querySelector('.service-toggle-label');
-    if (labelEl) labelEl.textContent = expanded ? '收起' : '展开';
+    if (labelEl) labelEl.textContent = t(expanded ? 'service.collapse' : 'service.expand');
   }
 
   function renderServicePage() {
     const tutorials = state.service.tutorials || [];
     const metaEl = $('service-tutorial-meta');
     if (metaEl) {
-      metaEl.textContent = tutorials.length
-        ? `当前共 ${tutorials.length} 张教程图片，点击「查看」后可使用左右箭头依次翻阅。`
-        : '暂未检测到教程图片，请将图片放入 service/tutorial 文件夹后刷新查看。';
+      metaEl.textContent = t('service.tutorial_meta');
     }
 
     renderServiceDoc('privacy');
@@ -5473,13 +5694,13 @@
     if (gridEl) {
       const contacts = state.service.contacts || [];
       gridEl.innerHTML = contacts.map((item) => {
-        const title = escapeHtml(item.title || `联系方式 ${item.index}`);
+        const title = escapeHtml(item.title || t('service.contact_fallback', { n: item.index }));
         const bodyRaw = item.body || '';
         const bodyHtml = bodyRaw
           ? escapeHtml(bodyRaw)
-          : '<span style="opacity:0.6;">暂未填写内容</span>';
+          : `<span style="opacity:0.6;">${escapeHtml(t('service.contact_empty'))}</span>`;
         const copyBtn = bodyRaw
-          ? `<button class="btn btn-secondary btn-sm service-contact-copy" type="button" data-contact-idx="${item.index}">复制</button>`
+          ? `<button class="btn btn-secondary btn-sm service-contact-copy" type="button" data-contact-idx="${item.index}">${escapeHtml(t('common.copy'))}</button>`
           : '';
         return `
           <div class="service-contact-card">
@@ -5510,8 +5731,9 @@
     if (a && typeof a.get_service_content === 'function') {
       try {
         const res = await a.get_service_content();
-        if (res && (res.privacy || res.notice || (res.contacts && res.contacts.length) || (res.tutorials && res.tutorials.length))) {
+        if (res && (res.privacy || res.notice || (res.contacts && res.contacts.length) || (res.tutorials && res.tutorials.length) || res.tutorial_guide_img)) {
           state.service.tutorials = Array.isArray(res.tutorials) ? res.tutorials : [];
+          state.service.tutorialGuideImg = String(res.tutorial_guide_img || '');
           state.service.privacy = String(res.privacy || '');
           state.service.notice = String(res.notice || '');
           state.service.changelog = String(res.changelog || '');
@@ -5544,7 +5766,7 @@
       state.service.appVersion = state.service.appVersion || '1.1.2';
       state.service.contacts = cTexts.map((raw, i) => {
         const lines = String(raw || '').split(/\r?\n/);
-        const title = (lines[0] || '').trim() || `联系方式 ${i + 1}`;
+        const title = (lines[0] || '').trim() || t('service.contact_fallback', { n: i + 1 });
         const body = lines.slice(1).join('\n').trim();
         return { index: i + 1, title, body, file: `service/contacts/contact_${i + 1}.txt` };
       });
@@ -5552,34 +5774,34 @@
     renderServicePage();
   }
 
-  function renderTutorialSlide() {
-    const list = state.service.tutorials || [];
-    if (!list.length) return;
-    const idx = Math.min(Math.max(0, state.service.tutorialIndex), list.length - 1);
-    state.service.tutorialIndex = idx;
-    const cur = list[idx];
-
-    const imgEl = $('tutorial-img');
-    if (imgEl) imgEl.src = cur.url;
-    const cntEl = $('tutorial-counter');
-    if (cntEl) cntEl.textContent = `${idx + 1} / ${list.length}`;
-    const capEl = $('tutorial-caption');
-    if (capEl) capEl.textContent = cur.name || '';
-    const prevBtn = $('btn-tutorial-prev');
-    const nextBtn = $('btn-tutorial-next');
-    if (prevBtn) prevBtn.disabled = idx <= 0;
-    if (nextBtn) nextBtn.disabled = idx >= list.length - 1;
+  function renderTutorialDocHtml() {
+    const imgUrl = state.service.tutorialGuideImg || '/service/tutorial/box_guide.png';
+    const imgBlock = imgUrl
+      ? `<div class="tutorial-doc-img-wrap"><img class="tutorial-doc-img" src="${escapeHtml(imgUrl)}" alt=""><div class="tutorial-doc-caption">${escapeHtml(t('tut.s1_caption'))}</div></div>`
+      : '';
+    const sections = [
+      { title: t('tut.s1_title'), body: t('tut.s1_body'), extra: imgBlock },
+      { title: t('tut.s2_title'), body: t('tut.s2_body'), extra: '' },
+      { title: t('tut.s3_title'), body: t('tut.s3_body'), extra: '' },
+      { title: t('tut.s4_title'), body: t('tut.s4_body'), extra: '' },
+      { title: t('tut.s5_title'), body: t('tut.s5_body'), extra: '' },
+    ];
+    return sections.map((s) => `
+      <div class="tutorial-doc-sec">
+        <h4 class="tutorial-doc-sec-title">${escapeHtml(s.title)}</h4>
+        <div class="tutorial-doc-sec-text">${escapeHtml(s.body)}</div>
+        ${s.extra}
+      </div>
+    `).join('');
   }
 
   async function openTutorialViewer() {
     await loadServiceContent();
-    const list = state.service.tutorials || [];
-    if (!list.length) {
-      showToast('教程文件夹中暂无图片，请先将图片放入 service/tutorial/');
-      return;
+    const docBody = $('tutorial-doc-body');
+    if (docBody) {
+      docBody.innerHTML = renderTutorialDocHtml();
+      docBody.scrollTop = 0;
     }
-    state.service.tutorialIndex = 0;
-    renderTutorialSlide();
     const overlay = $('tutorial-overlay');
     if (overlay) overlay.classList.remove('hidden');
   }
@@ -5723,18 +5945,18 @@
         return btn;
       };
 
-      menu.appendChild(makeItem('粘贴', 'Ctrl+V', false, async (el) => {
+      menu.appendChild(makeItem(t('ctx.paste'), 'Ctrl+V', false, async (el) => {
         const txt = await readClipboard();
         if (txt) {
           replaceSelection(el, txt);
         } else {
-          showToast('剪贴板为空');
+          showToast(t('ctx.clip_empty'));
         }
       }));
-      menu.appendChild(makeItem('复制', 'Ctrl+C', !hasSel, async () => {
+      menu.appendChild(makeItem(t('ctx.copy'), 'Ctrl+C', !hasSel, async () => {
         if (selectedText) await writeClipboard(selectedText);
       }));
-      menu.appendChild(makeItem('剪切', 'Ctrl+X', !hasSel, async (el) => {
+      menu.appendChild(makeItem(t('ctx.cut'), 'Ctrl+X', !hasSel, async (el) => {
         if (!selectedText) return;
         await writeClipboard(selectedText);
         replaceSelection(el, '');
@@ -5744,11 +5966,11 @@
       sep.className = 'input-ctx-sep';
       menu.appendChild(sep);
 
-      menu.appendChild(makeItem('全选', 'Ctrl+A', !hasVal, (el) => {
+      menu.appendChild(makeItem(t('ctx.select_all'), 'Ctrl+A', !hasVal, (el) => {
         el.focus();
         try { el.select(); } catch (_) {}
       }));
-      menu.appendChild(makeItem('清空', '', !hasVal, (el) => {
+      menu.appendChild(makeItem(t('ctx.clear'), '', !hasVal, (el) => {
         savedStart = 0;
         savedEnd = String(el.value || '').length;
         replaceSelection(el, '');
@@ -5794,25 +6016,25 @@
       btnEl.classList.remove('is-latest', 'is-available', 'is-checking');
       if (info && info.has_update) {
         btnEl.classList.add('is-available');
-        btnEl.textContent = '需要更新（点击）';
-        const verTip = `最新版本：v${info.latest_version || info.app_version || ''}`;
-        const dataTip = info.latest_data_version ? ` · 数据 ${info.latest_data_version}` : '';
+        btnEl.textContent = t('home.update_available');
+        const verTip = t('update.latest_tip', { v: info.latest_version || info.app_version || '' });
+        const dataTip = info.latest_data_version ? t('update.data_tip', { v: info.latest_data_version }) : '';
         btnEl.title = verTip + dataTip;
       } else {
         btnEl.classList.add('is-latest');
-        btnEl.textContent = '已是最新';
-        btnEl.title = (info && info.message) || '点击检查更新';
+        btnEl.textContent = t('home.up_to_date');
+        btnEl.title = (info && info.message) || t('update.click_check');
       }
     }
     if (descEl && info) {
       if (info.enabled === false) {
-        descEl.textContent = '已关闭获取更新，启动时不会自动检查更新';
+        descEl.textContent = t('service.auto_off_desc');
       } else if (info.has_update) {
-        descEl.textContent = `发现新版本 v${info.latest_version || info.app_version}，可前往「首页」右上角点击「需要更新（点击）」升级`;
+        descEl.textContent = t('service.auto_found_desc', { v: info.latest_version || info.app_version || '' });
       } else if (info.configured === false) {
-        descEl.textContent = '已开启获取更新（暂未配置远程更新仓库地址，架构已就绪）';
+        descEl.textContent = t('service.auto_ready_desc');
       } else {
-        descEl.textContent = '开启后启动时自动检查新版本与最新图鉴数据';
+        descEl.textContent = t('service.auto_update_desc');
       }
     }
   }
@@ -5825,7 +6047,7 @@
       if (info) {
         renderUpdateStatus(info);
         if (notify) {
-          showToast(info.has_update ? '发现新版本，可点击「需要更新（点击）」升级' : (info.message || '当前已是最新版本'));
+          showToast(info.has_update ? t('update.found_home_toast') : (info.message || t('home.up_to_date')));
         }
       }
     } catch (e) {
@@ -5835,7 +6057,7 @@
 
   function stripServiceLeadLine(raw) {
     const lines = String(raw || '').replace(/\u200b/g, '').trim().split(/\r?\n/);
-    if (lines.length > 1 && lines[0].trim() === '展开查看详情') {
+    if (lines.length > 1 && lines[0].trim() === t('service.privacy_lead')) {
       lines.shift();
     }
     return lines.join('\n').trim();
@@ -5858,45 +6080,27 @@
       const stepKind = pendingSteps[stepIdx];
       stepEl.textContent = `${stepIdx + 1} / ${pendingSteps.length}`;
       if (stepKind === 'privacy_notice') {
-        titleEl.textContent = '隐私政策与注意事项';
-        ackBtn.textContent = '我已知晓，不再提示';
-        const priv = stripServiceLeadLine(state.service.privacy) || '暂无隐私政策内容。';
-        const notc = stripServiceLeadLine(state.service.notice) || '暂无注意事项内容。';
+        titleEl.textContent = t('startup.privacy_notice');
+        ackBtn.textContent = t('startup.ack_forever');
+        const priv = stripServiceLeadLine(state.service.privacy) || t('service.no_privacy');
+        const notc = stripServiceLeadLine(state.service.notice) || t('service.no_notice');
         bodyEl.innerHTML = `
-          <div class="startup-section-label">隐私政策</div>
+          <div class="startup-section-label">${escapeHtml(t('startup.privacy_sec'))}</div>
           <div class="startup-text">${escapeHtml(priv)}</div>
           <hr class="startup-divider">
-          <div class="startup-section-label">注意事项</div>
+          <div class="startup-section-label">${escapeHtml(t('startup.notice_sec'))}</div>
           <div class="startup-text">${escapeHtml(notc)}</div>
         `;
       } else if (stepKind === 'tutorial') {
-        titleEl.textContent = '使用教程';
-        ackBtn.textContent = '我已知晓，不再提示';
-        if (!tutorials.length) {
-          bodyEl.innerHTML = `<div class="startup-text">暂未放置教程图片（可在「服务」页面查看教程说明）。</div>`;
-        } else {
-          const cur = tutorials[tutIdx] || tutorials[0];
-          bodyEl.innerHTML = `
-            <div class="startup-tutorial-stage">
-              <button id="startup-tut-prev" class="tutorial-nav-btn" type="button" aria-label="上一张" ${tutIdx <= 0 ? 'disabled' : ''}>‹</button>
-              <div class="startup-tutorial-img-wrap">
-                <img class="startup-tutorial-img" src="${escapeHtml(cur.url)}" alt="${escapeHtml(cur.name || '教程')}">
-              </div>
-              <button id="startup-tut-next" class="tutorial-nav-btn" type="button" aria-label="下一张" ${tutIdx >= tutorials.length - 1 ? 'disabled' : ''}>›</button>
-            </div>
-            <div class="startup-tutorial-counter mono">${tutIdx + 1} / ${tutorials.length}${cur.name ? ' · ' + escapeHtml(cur.name) : ''}</div>
-          `;
-          const pBtn = $('startup-tut-prev');
-          const nBtn = $('startup-tut-next');
-          if (pBtn) pBtn.addEventListener('click', () => { if (tutIdx > 0) { tutIdx--; renderStep(); } });
-          if (nBtn) nBtn.addEventListener('click', () => { if (tutIdx < tutorials.length - 1) { tutIdx++; renderStep(); } });
-        }
+        titleEl.textContent = t('tut.title');
+        ackBtn.textContent = t('startup.ack_forever');
+        bodyEl.innerHTML = renderTutorialDocHtml();
       } else {
-        titleEl.textContent = '更新事项';
-        ackBtn.textContent = '我已知晓，本版本不再提示';
-        const chg = String(state.service.changelog || '').trim() || `当前版本 v${currentVersion} 已就绪。`;
+        titleEl.textContent = t('startup.changelog_title');
+        ackBtn.textContent = t('startup.ack_version');
+        const chg = String(state.service.changelog || '').trim() || t('startup.current_ver', { v: currentVersion });
         bodyEl.innerHTML = `
-          <div class="startup-section-label">当前版本 v${escapeHtml(currentVersion)}</div>
+          <div class="startup-section-label">${escapeHtml(t('startup.current_ver', { v: currentVersion }))}</div>
           <div class="startup-text">${escapeHtml(chg)}</div>
         `;
       }
@@ -5936,20 +6140,87 @@
 
   async function bootstrap() {
     bindEvents();
+    bindManualEntryEvents();
     initInputContextMenu();
+
+    // 绑定首页 & 设置语言切换与新建账号弹窗
+    const homeLangSel = $('home-ui-lang-sel');
+    if (homeLangSel) {
+      homeLangSel.addEventListener('change', (e) => changeUiLanguage(e.target.value));
+    }
+    const uiLangSel = $('sel-ui-language');
+    if (uiLangSel) {
+      uiLangSel.addEventListener('change', (e) => changeUiLanguage(e.target.value));
+    }
+    const itemLangSel = $('sel-item-language');
+    if (itemLangSel) {
+      itemLangSel.addEventListener('change', (e) => changeItemLanguage(e.target.value));
+    }
+    const caOverlay = $('create-account-overlay');
+    if (caOverlay) {
+      caOverlay.addEventListener('click', (e) => { if (e.target === caOverlay) closeCreateAccountModal(); });
+      if ($('btn-create-acc-close')) $('btn-create-acc-close').addEventListener('click', closeCreateAccountModal);
+      if ($('btn-create-acc-cancel')) $('btn-create-acc-cancel').addEventListener('click', closeCreateAccountModal);
+      document.querySelectorAll('input[name="create-acc-region"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          document.querySelectorAll('.region-radio-card').forEach((c) => c.classList.remove('is-selected'));
+          const card = r.closest('.region-radio-card');
+          if (card) card.classList.add('is-selected');
+        });
+      });
+      if ($('btn-create-acc-ok')) {
+        $('btn-create-acc-ok').addEventListener('click', async () => {
+          const a = api();
+          if (!a || typeof a.create_account !== 'function') return;
+          const name = ($('create-acc-name-input') && $('create-acc-name-input').value.trim()) || '';
+          const checked = document.querySelector('input[name="create-acc-region"]:checked');
+          const region = checked ? checked.value : 'cn';
+          const res = await a.create_account(name, region);
+          if (res && res.ok) {
+            closeCreateAccountModal();
+            renderAccounts(res);
+            await loadStats();
+            if (typeof loadGallery === 'function') loadGallery(true);
+            if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
+            if (typeof loadWarehouse === 'function') loadWarehouse();
+            showToast(t('home.create_account'));
+          } else {
+            showToast((res && res.error) || t('common.create_fail'));
+          }
+        });
+      }
+    }
+
     const a = api();
     if (!a) return;
     try {
-      const [appearance, appSettings] = await Promise.all([
+      const [appearance, appSettings, i18nBundle] = await Promise.all([
         a.get_appearance(),
         typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 10 }),
+        typeof a.get_i18n_bundle === 'function' ? a.get_i18n_bundle('') : Promise.resolve(null),
         initFilterOptions(),
         loadStats(),
         loadAccounts(),
         loadServiceContent(),
       ]);
+      if (i18nBundle && i18nBundle.strings) {
+        state.i18n.lang = i18nBundle.lang || (appSettings && appSettings.ui_language) || 'zh';
+        state.i18n.strings = i18nBundle.strings;
+        state.i18n.meta = i18nBundle.item_meta || {};
+      }
+      if (appSettings) {
+        state.i18n.itemLang = appSettings.item_language || 'follow';
+        if (Array.isArray(appSettings.supported_languages)) {
+          state.i18n.supportedLanguages = appSettings.supported_languages;
+        }
+      }
+      populateLanguageSelectors();
+      applyI18n();
       applyAppearance(appearance);
       applyAppSettings(appSettings);
+      if (!state.hasAccounts) {
+        switchNav('home');
+      }
       await loadUpdateStatus(false, false);
       const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.2';
       const pendingSteps = [];
@@ -6081,17 +6352,17 @@
       const sel = $('manual-cat-sel');
       if (sel && !sel.options.length) {
         const clothOpts = (meta.cloth_categories || []).map((c) =>
-          `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`
+          `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`
         ).join('');
         const mkOpts = (meta.makeup_categories || []).map((c) =>
-          `<option value="妆容/${escapeHtml(c)}">${escapeHtml(c)}</option>`
+          `<option value="妆容/${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`
         ).join('');
         sel.innerHTML =
-          `<option value="">全部部位（衣柜 + 妆容）</option>` +
-          `<option value="__ALL_CLOTHES__">全部服装</option>` +
-          `<option value="__ALL_MAKEUPS__">全部妆容</option>` +
-          (clothOpts ? `<optgroup label="服装分区">${clothOpts}</optgroup>` : '') +
-          (mkOpts ? `<optgroup label="妆容分区">${mkOpts}</optgroup>` : '');
+          `<option value="">${escapeHtml(t('manual.cat_all_both'))}</option>` +
+          `<option value="__ALL_CLOTHES__">${escapeHtml(t('manual.cat_all_clothes'))}</option>` +
+          `<option value="__ALL_MAKEUPS__">${escapeHtml(t('manual.cat_all_makeups'))}</option>` +
+          (clothOpts ? `<optgroup label="${escapeHtml(t('manual.group_clothes'))}">${clothOpts}</optgroup>` : '') +
+          (mkOpts ? `<optgroup label="${escapeHtml(t('manual.group_makeups'))}">${mkOpts}</optgroup>` : '');
         sel.value = _manualState.cat || '';
       }
     } catch (e) {
@@ -6121,13 +6392,13 @@
       });
     } catch (e) {
       console.error('search_manual_catalog failed:', e);
-      showToast('加载目录失败：' + (e && e.message ? e.message : e));
+      showToast(t('common.load_fail') + (e && e.message ? e.message : e));
     }
     if (!res || !res.ok || !res.items || !res.items.length) {
       if (grid) grid.innerHTML = '';
       if (empty) empty.classList.remove('hidden');
-      if ($('manual-result-count')) $('manual-result-count').textContent = '共 0 件';
-      if ($('manual-page-info')) $('manual-page-info').textContent = '第 1 / 1 页';
+      if ($('manual-result-count')) $('manual-result-count').textContent = t('filter.summary_makeups', { n: 0 });
+      if ($('manual-page-info')) $('manual-page-info').textContent = '1 / 1';
       if ($('btn-manual-prev')) $('btn-manual-prev').disabled = true;
       if ($('btn-manual-next')) $('btn-manual-next').disabled = true;
       _manualState.totalPages = 1;
@@ -6136,19 +6407,19 @@
     empty.classList.add('hidden');
     _manualState.page = res.page;
     _manualState.totalPages = res.total_pages;
-    $('manual-result-count').textContent = `共 ${res.total} 件`;
-    $('manual-page-info').textContent = `第 ${res.page} / ${res.total_pages} 页`;
+    $('manual-result-count').textContent = t('filter.summary_makeups', { n: res.total });
+    $('manual-page-info').textContent = `${res.page} / ${res.total_pages}`;
     $('btn-manual-prev').disabled = res.page <= 1;
     $('btn-manual-next').disabled = res.page >= res.total_pages;
 
     grid.innerHTML = res.items.map((it) => {
       const statusBadges = [];
       if (it.owned) {
-        statusBadges.push(`<span class="manual-badge is-owned">已拥有</span>`);
-        if (it.glowed_up) statusBadges.push(`<span class="manual-badge is-glow">焕新</span>`);
-        if (it.evolution_stage > 0) statusBadges.push(`<span class="manual-badge is-evo">${it.evolution_stage}进</span>`);
+        statusBadges.push(`<span class="manual-badge is-owned">${escapeHtml(t('common.owned'))}</span>`);
+        if (it.glowed_up) statusBadges.push(`<span class="manual-badge is-glow">${escapeHtml(t('cloth.stamp_glow'))}</span>`);
+        if (it.evolution_stage > 0) statusBadges.push(`<span class="manual-badge is-evo">${escapeHtml(t('cloth.stamp_evo', { n: it.evolution_stage }))}</span>`);
       } else {
-        statusBadges.push(`<span class="manual-badge is-unowned">未拥有</span>`);
+        statusBadges.push(`<span class="manual-badge is-unowned">${escapeHtml(t('common.unowned'))}</span>`);
       }
       return `
         <button type="button" class="manual-card ${it.owned ? 'is-owned' : ''}" data-kind="${it.kind}" data-id="${escapeHtml(it.id)}">
@@ -6170,108 +6441,126 @@
   async function openManualItemEditor(kind, id) {
     const a = api();
     if (!a) return;
+    bindManualEntryEvents();
     const overlay = $('manual-item-overlay');
     const body = $('manual-item-body');
     const saveBtn = $('btn-manual-item-save');
 
-    if (kind === 'makeup') {
-      const d = await a.get_makeup_detail(id);
-      if (!d) return;
-      $('manual-item-title').textContent = `手动录入 · ${d.name}`;
+    try {
+      if (kind === 'makeup') {
+        const d = await a.get_makeup_detail(id);
+        if (!d) {
+          showToast(t('common.op_fail'));
+          return;
+        }
+        $('manual-item-title').textContent = t('modal.manual_item_cloth', { name: d.name });
+        body.innerHTML = `
+          <div class="manual-item-hero">
+            <img src="${d.img_url}" alt="">
+            <div class="manual-item-meta">
+              <div class="manual-item-name">${escapeHtml(d.name)}</div>
+              <div class="manual-item-sub">${escapeHtml(d.category_label || tCat(d.category_name))} · ${escapeHtml(d.set_name || t('common.standalone_makeup'))} · ID ${escapeHtml(d.id)}</div>
+              <div class="manual-item-sub">${d.owned ? escapeHtml(t('common.owned')) : escapeHtml(t('common.unowned'))}</div>
+            </div>
+          </div>
+          <label class="manual-mk-toggle">
+            <input id="manual-mk-owned-chk" type="checkbox" ${d.owned ? 'checked' : ''}>
+            <span>${escapeHtml(t('modal.manual_mk_toggle'))}</span>
+          </label>
+        `;
+        saveBtn.onclick = async () => {
+          const owned = Boolean($('manual-mk-owned-chk').checked);
+          const ok = await confirmWithAccountPref(
+            'manual_entry_save_ack',
+            t('modal.manual_confirm_title'),
+            t('modal.manual_confirm_mk')
+          );
+          if (!ok) return;
+          const sr = await a.save_manual_makeup_ownership({ makeup_id: d.id, owned });
+          if (sr && sr.ok) {
+            showToast(sr.message || t('common.save'));
+            overlay.classList.add('hidden');
+            await loadStats();
+            if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
+              loadManualCatalog();
+            }
+            if (typeof loadMakeupGallery === 'function') loadMakeupGallery(false);
+          } else {
+            showToast((sr && sr.error) || t('common.save_failed'));
+          }
+        };
+        overlay.classList.remove('hidden');
+        return;
+      }
+
+      const d = await a.get_cloth_detail(id);
+      if (!d) {
+        showToast(t('common.op_fail'));
+        return;
+      }
+      $('manual-item-title').textContent = t('modal.manual_item_cloth', { name: d.name });
+      const variants = d.variants || [];
+      const varCards = variants.map((v) => {
+        let key = 'base';
+        let stageAttr = '';
+        if (v.tag === '焕新') key = 'glow';
+        else if (String(v.tag).startsWith('进化')) {
+          const st = Number(String(v.tag).replace('进化', '')) || 1;
+          key = `evo_${st}`;
+          stageAttr = `data-stage="${st}"`;
+        }
+        return `
+          <label class="manual-var-card">
+            <input type="checkbox" data-var-chk="${key}" ${stageAttr} ${v.owned ? 'checked' : ''}>
+            <img src="${v.img_url}" alt="">
+            <span class="manual-var-tag">${escapeHtml(tVariantTag(v.tag))}</span>
+            <span class="manual-var-name">${escapeHtml(v.name || '')}</span>
+          </label>
+        `;
+      }).join('');
       body.innerHTML = `
         <div class="manual-item-hero">
           <img src="${d.img_url}" alt="">
           <div class="manual-item-meta">
             <div class="manual-item-name">${escapeHtml(d.name)}</div>
-            <div class="manual-item-sub">${escapeHtml(d.category_name)} · ${escapeHtml(d.set_name || '独立妆容')} · ID ${escapeHtml(d.id)}</div>
-            <div class="manual-item-sub">当前状态：${d.owned ? '已拥有' : '未拥有'}</div>
+            <div class="manual-item-sub">${escapeHtml(d.category_label || tCat(d.category_name))} · ${escapeHtml(d.suit_display || t('common.single_item'))} · ID ${escapeHtml(d.id)}</div>
+            <div class="manual-item-sub">${escapeHtml(t('modal.manual_cloth_tip'))}</div>
           </div>
         </div>
-        <label class="manual-mk-toggle">
-          <input id="manual-mk-owned-chk" type="checkbox" ${d.owned ? 'checked' : ''}>
-          <span>标记为「已拥有」</span>
-        </label>
+        <div class="manual-var-grid">${varCards}</div>
       `;
+      const getVals = _bindClothVariantChecks(body);
       saveBtn.onclick = async () => {
-        const owned = Boolean($('manual-mk-owned-chk').checked);
+        const vals = getVals();
         const ok = await confirmWithAccountPref(
           'manual_entry_save_ack',
-          '确认保存手动录入',
-          '本操作将直接修改当前账号的妆容录入状态，请核对后再确认。'
+          t('modal.manual_confirm_title'),
+          t('modal.manual_confirm_cloth')
         );
         if (!ok) return;
-        const sr = await a.save_manual_makeup_ownership({ makeup_id: d.id, owned });
+        const sr = await a.save_manual_cloth_ownership({
+          cloth_id: d.id,
+          owned: vals.owned,
+          glowed_up: vals.glowed_up,
+          evolution_stage: vals.evolution_stage,
+        });
         if (sr && sr.ok) {
-          showToast(sr.message || '已保存');
+          showToast(sr.message || t('common.save'));
           overlay.classList.add('hidden');
           await loadStats();
-          loadManualCatalog();
+          if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
+            loadManualCatalog();
+          }
+          if (typeof loadGallery === 'function') loadGallery(false);
         } else {
-          showToast((sr && sr.error) || '保存失败');
+          showToast((sr && sr.error) || t('common.save_failed'));
         }
       };
       overlay.classList.remove('hidden');
-      return;
+    } catch (e) {
+      console.error('openManualItemEditor error:', e);
+      showToast(t('common.op_fail'));
     }
-
-    const d = await a.get_cloth_detail(id);
-    if (!d) return;
-    $('manual-item-title').textContent = `手动录入 · ${d.name}`;
-    const variants = d.variants || [];
-    const varCards = variants.map((v) => {
-      let key = 'base';
-      let stageAttr = '';
-      if (v.tag === '焕新') key = 'glow';
-      else if (String(v.tag).startsWith('进化')) {
-        const st = Number(String(v.tag).replace('进化', '')) || 1;
-        key = `evo_${st}`;
-        stageAttr = `data-stage="${st}"`;
-      }
-      return `
-        <label class="manual-var-card">
-          <input type="checkbox" data-var-chk="${key}" ${stageAttr} ${v.owned ? 'checked' : ''}>
-          <img src="${v.img_url}" alt="">
-          <span class="manual-var-tag">${escapeHtml(v.tag)}</span>
-          <span class="manual-var-name">${escapeHtml(v.name || '')}</span>
-        </label>
-      `;
-    }).join('');
-    body.innerHTML = `
-      <div class="manual-item-hero">
-        <img src="${d.img_url}" alt="">
-        <div class="manual-item-meta">
-          <div class="manual-item-name">${escapeHtml(d.name)}</div>
-          <div class="manual-item-sub">${escapeHtml(d.category_name)} · ${escapeHtml(d.suit_display || '单品')} · ID ${escapeHtml(d.id)}</div>
-          <div class="manual-item-sub">勾选焕新/进化将自动勾选原色；取消原色将一并取消全部形态。</div>
-        </div>
-      </div>
-      <div class="manual-var-grid">${varCards}</div>
-    `;
-    const getVals = _bindClothVariantChecks(body);
-    saveBtn.onclick = async () => {
-      const vals = getVals();
-      const ok = await confirmWithAccountPref(
-        'manual_entry_save_ack',
-        '确认保存手动录入',
-        '本操作将直接修改当前账号的衣柜录入状态，请核对后再确认。'
-      );
-      if (!ok) return;
-      const sr = await a.save_manual_cloth_ownership({
-        cloth_id: d.id,
-        owned: vals.owned,
-        glowed_up: vals.glowed_up,
-        evolution_stage: vals.evolution_stage,
-      });
-      if (sr && sr.ok) {
-        showToast(sr.message || '已保存');
-        overlay.classList.add('hidden');
-        await loadStats();
-        loadManualCatalog();
-      } else {
-        showToast((sr && sr.error) || '保存失败');
-      }
-    };
-    overlay.classList.remove('hidden');
   }
 
   let _bootstrapped = false;
