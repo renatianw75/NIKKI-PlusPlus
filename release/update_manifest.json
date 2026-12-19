@@ -1,0 +1,27 @@
+{
+  "app_version": "1.2.3",
+  "data_version": "3.0.2",
+  "notes": "v1.2.3 更新事项：\n1. 强化本地数据保护：损坏数据优先从备份恢复，导入个人数据前自动生成备份。\n2. 补全英文、繁體中文与日本語界面的来源名、录入提示、更新报错、默认账号名与平替星级文案。\n3. 加固本地服务与界面安全，更新流程会校验文件来源并保留个人数据。\n",
+  "notes_i18n": {
+    "zh": "v1.2.3 更新事项：\n1. 强化本地数据保护：损坏数据优先从备份恢复，导入个人数据前自动生成备份。\n2. 补全英文、繁體中文与日本語界面的来源名、录入提示、更新报错、默认账号名与平替星级文案。\n3. 加固本地服务与界面安全，更新流程会校验文件来源并保留个人数据。\n",
+    "tw": "v1.2.3 更新事項：\n1. 強化本機資料保護：損壞資料優先從備份恢復，匯入個人資料前自動建立備份。\n2. 補全 English、繁體中文與日本語介面的來源名稱、錄入提示、更新錯誤、預設帳號名稱與平替星級文案。\n3. 加固本機服務與介面安全，更新流程會驗證檔案來源並保留個人資料。\n",
+    "en": "v1.2.3 Release Notes:\n1. Strengthened local data protection: damaged data is restored from backups when possible, and personal data is backed up before import.\n2. Completed English, Traditional Chinese, and Japanese copy for source names, recording progress, update errors, default account names, and substitute ratings.\n3. Hardened the local service and UI security while preserving personal data during updates.\n",
+    "ja": "v1.2.3 アップデート内容：\n1. ローカルデータ保護を強化し、破損データは可能な場合にバックアップから復元、個人データのインポート前に自動バックアップを作成します。\n2. ソース名、取り込み進捗、更新エラー、既定アカウント名、代替候補のレアリティ表示を英語・繁体字中国語・日本語で補完しました。\n3. ローカルサービスとUIの安全性を強化し、更新時も個人データを保持します。\n"
+  },
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.3/winupdate.zip",
+  "sha256": "95aba5a5a6f84c3eb631eadeb7c9c0cd3be8dbe01b16f3e0776ff256c5458280",
+  "fallback_urls": [
+    {
+      "url": "https://dl.120655.xyz/winupdate.zip?v=1.2.3",
+      "sha256": "95aba5a5a6f84c3eb631eadeb7c9c0cd3be8dbe01b16f3e0776ff256c5458280"
+    },
+    {
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.3/NIKKI++_v1.2.3_Windows.zip",
+      "sha256": "29f76537d27e337a88e8fb75174bfbc466981fc0eadac2da93e8c45bcdda5150"
+    }
+  ],
+  "version": "1.2.3",
+  "latest_version": "1.2.3",
+  "full_sha256": "29f76537d27e337a88e8fb75174bfbc466981fc0eadac2da93e8c45bcdda5150",
+  "updated_at": "2026-12-20T00:00:00+00:00"
+}
