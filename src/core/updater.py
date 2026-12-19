@@ -13,12 +13,15 @@ NIKKI++ 自动更新框架与个人数据导出/导入（本地迁移）工具
 
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import zipfile
@@ -27,7 +30,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -35,19 +38,161 @@ UPDATE_MANIFEST_URL = GITHUB_MANIFEST_URL
 _LAST_MANIFEST_SOURCE = "github"
 
 
+def _download_range_adaptive(
+    url: str,
+    ua: str,
+    opener: urllib.request.OpenerDirector,
+    timeout: float,
+    progress_cb: Callable[[str, int, str], None],
+) -> bytes | None:
+    """支持 HTTP Range 时执行自适应多线程分片并发下载（起步保守，稳定后提速，异常降并发并单分片重试）。"""
+    total = 0
+    supports_range = False
+    try:
+        head_req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": ua})
+        with opener.open(head_req, timeout=min(timeout, 12.0)) as resp:
+            accept = str(resp.headers.get("Accept-Ranges") or "").lower()
+            cl = str(resp.headers.get("Content-Length") or "0").strip()
+            total = int(cl) if cl.isdigit() else 0
+            supports_range = "bytes" in accept
+    except Exception:
+        pass
+
+    if not supports_range or total <= 0:
+        try:
+            probe_req = urllib.request.Request(
+                url, headers={"User-Agent": ua, "Range": "bytes=0-0"}
+            )
+            with opener.open(probe_req, timeout=min(timeout, 12.0)) as resp:
+                if getattr(resp, "status", 0) == 206:
+                    cr = str(resp.headers.get("Content-Range") or "")
+                    if "/" in cr:
+                        tot_s = cr.rsplit("/", 1)[-1].strip()
+                        if tot_s.isdigit():
+                            total = int(tot_s)
+                            supports_range = True
+        except Exception:
+            return None
+
+    if not supports_range or total < 4 * 1024 * 1024:
+        return None
+
+    chunk_bytes = 1024 * 1024  # 1 MB / chunk
+    ranges: list[tuple[int, int, int]] = []
+    idx = 0
+    offset = 0
+    while offset < total:
+        end = min(total - 1, offset + chunk_bytes - 1)
+        ranges.append((idx, offset, end))
+        offset = end + 1
+        idx += 1
+
+    parts: list[bytes] = [b""] * len(ranges)
+    max_workers = min(12, max(4, (os.cpu_count() or 4) * 2))
+    cur_workers = 4
+    lock = threading.Lock()
+    got_bytes = 0
+    t0 = time.monotonic()
+    last_emit = 0.0
+    ok_streak = 0
+    next_q = 0
+    total_chunks = len(ranges)
+    max_retries = 3
+
+    def _fetch_chunk(c_idx: int, start: int, end: int) -> tuple[int, bytes, bool]:
+        expected = end - start + 1
+        had_error = False
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                c_req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": ua,
+                        "Range": f"bytes={start}-{end}",
+                    },
+                )
+                with opener.open(c_req, timeout=timeout) as resp:
+                    status = getattr(resp, "status", 200)
+                    data = resp.read()
+                    if status == 206 and len(data) == expected:
+                        return c_idx, data, had_error
+                    if status == 200 and start == 0 and len(data) == total:
+                        return c_idx, data, had_error
+                    raise IOError(f"chunk {c_idx} incomplete: status={status} len={len(data)}/{expected}")
+            except Exception as exc:
+                had_error = True
+                last_exc = exc
+                time.sleep(0.25 * (attempt + 1))
+        assert last_exc is not None
+        raise last_exc
+
+    total_mb = total / (1024 * 1024)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        pending: set[concurrent.futures.Future] = set()
+        while next_q < total_chunks or pending:
+            while next_q < total_chunks and len(pending) < cur_workers:
+                ci, st, en = ranges[next_q]
+                pending.add(pool.submit(_fetch_chunk, ci, st, en))
+                next_q += 1
+            done, pending = concurrent.futures.wait(
+                pending, return_when=concurrent.futures.FIRST_COMPLETED
+            )
+            for fut in done:
+                ci, data, had_error = fut.result()
+                if len(data) == total and ci == 0 and total_chunks > 1:
+                    # 服务端忽略 Range 返回整包
+                    return data
+                parts[ci] = data
+                with lock:
+                    got_bytes += len(data)
+                    now = time.monotonic()
+                    elapsed = max(0.05, now - t0)
+                    speed_mb = (got_bytes / (1024 * 1024)) / elapsed
+                    if had_error:
+                        ok_streak = 0
+                        cur_workers = max(2, cur_workers - 2)
+                    else:
+                        ok_streak += 1
+                        if ok_streak >= 4 and speed_mb >= 0.5 and cur_workers < max_workers:
+                            cur_workers = min(max_workers, cur_workers + 2)
+                            ok_streak = 0
+                    if now - last_emit >= 0.2 or got_bytes >= total:
+                        last_emit = now
+                        got_mb = got_bytes / (1024 * 1024)
+                        pct = min(99, int(got_bytes * 100 / total))
+                        progress_cb(
+                            "downloading",
+                            pct,
+                            f"多线程下载 {pct}% ({got_mb:.1f}/{total_mb:.1f} MB · {speed_mb:.1f} MB/s)",
+                        )
+    blob = b"".join(parts)
+    if len(blob) != total:
+        return None
+    return blob
+
+
 def _open_url_resilient(
     req: urllib.request.Request,
     timeout: float = 30.0,
     progress_cb: Callable[[str, int, str], None] | None = None,
 ) -> bytes:
-    """依次尝试系统代理与直连两种方式访问远程更新地址，支持流式下载进度回调。"""
+    """依次尝试系统代理与直连两种方式访问远程更新地址，大文件优先自适应多线程分片下载并保留单线程兜底。"""
     last_exc: Exception | None = None
     openers = (
         urllib.request.build_opener(),
         urllib.request.build_opener(urllib.request.ProxyHandler({})),
     )
     chunk_size = 256 * 1024
+    ua = req.get_header("User-agent") or f"NIKKI++/{APP_VERSION}"
     for opener in openers:
+        if progress_cb is not None:
+            try:
+                mt_blob = _download_range_adaptive(req.full_url, ua, opener, timeout, progress_cb)
+                if mt_blob is not None:
+                    return mt_blob
+            except Exception as exc:
+                last_exc = exc
         try:
             with opener.open(req, timeout=timeout) as resp:
                 total_raw = resp.headers.get("Content-Length") or "0"

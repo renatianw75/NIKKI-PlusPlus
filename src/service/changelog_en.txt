@@ -1,4 +1,4 @@
-v1.2.0 Release Notes:
-1. All Servers & 4-Language Support: Added support for CN, HK/TW/MO, Asia, EU, and NA servers with Simplified Chinese, Traditional Chinese, English, and Japanese UI & cross-language item search. Switch languages anytime on Home or Settings (existing accounts auto-upgrade to CN; fresh installs prompt server selection).
-2. Cross-Server Outfit Code Parsing: Decode outfit codes from any server, view dye references, and get local wardrobe substitutes. Saved codes in Vault automatically display their source server tag.
-3. Quality-of-Life & Capture Polish: Added quick "Edit Status" button in Wardrobe/Makeup Unowned lists, replaced image-carousel tutorial with a multilingual doc guide, tightened incremental capture, and removed redundant count labels.
+v1.2.1 Release Notes:
+1. Hardened Capture & Matching Engine: Added first-page visual category verification with automatic cross-category re-matching, language-agnostic accessory/makeup navigation with click retries, tighter scroll stepping, and overshoot recovery to reduce missed or misplaced items.
+2. Suits View & Icon Size Setting: Added a Suits tab in Wardrobe and Suit bulk-entry mode in Manual Entry (batch Base / Glow Up / Max Evo with per-piece tweaks), plus an Item Icon Size setting (Small / Medium / Large).
+3. Adaptive Multi-Thread Updater: Automatically detects HTTP Range support and downloads update packages with adaptive multi-threaded chunking (conservative start, auto scale-up, per-chunk retry, single-stream fallback).

@@ -127,7 +127,7 @@
         <header class="page-header">
           <h1 class="page-title" data-i18n="home.title">首页</h1>
           <div class="version-status-bar">
-            <span id="app-version-badge" class="version-pill mono">v1.2.0</span>
+            <span id="app-version-badge" class="version-pill mono">v1.2.1</span>
             <label class="home-lang-pill" title="System Language">
               <span class="home-lang-globe" aria-hidden="true">🌐</span>
               <select id="home-ui-lang-sel" class="home-lang-select" aria-label="System Language"></select>
@@ -251,6 +251,7 @@
               <button class="seg-btn" data-source="all" type="button"><span data-i18n="tab.full_lib">全量总库</span> <span id="cnt-all" class="mono">0</span></button>
               <button class="seg-btn" data-source="unmatched" type="button"><span data-i18n="tab.unmatched">未匹配</span> <span id="cnt-unmatched" class="mono">0</span></button>
               <button class="seg-btn" data-source="unowned" type="button"><span data-i18n="tab.unowned">查看获取</span> <span id="cnt-unowned" class="mono">0</span></button>
+              <button class="seg-btn" data-source="suits" type="button"><span data-i18n="tab.suits">套装</span> <span id="cnt-suits" class="mono"></span></button>
             </div>
 
             <div class="filter-top-right">
@@ -783,6 +784,20 @@
                 <button class="mode-slider-label" type="button" data-display-mode="onbody" data-i18n="settings.img_onbody">效果图</button>
               </div>
             </div>
+
+            <div class="setting-divider"></div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" data-i18n="settings.icon_size_title">部件图标大小</label>
+                <p class="setting-item-desc" data-i18n="settings.icon_size_desc">调节衣柜管理、套装列表与手动录入中的卡片图标尺寸（默认小）。</p>
+              </div>
+              <div class="segmented" id="seg-icon-size" role="radiogroup">
+                <button class="seg-btn active" type="button" data-icon-size-opt="small" data-i18n="settings.icon_size_small">小</button>
+                <button class="seg-btn" type="button" data-icon-size-opt="medium" data-i18n="settings.icon_size_medium">中</button>
+                <button class="seg-btn" type="button" data-icon-size-opt="large" data-i18n="settings.icon_size_large">大</button>
+              </div>
+            </div>
           </div>
 
           <div class="atelier-card">
@@ -1304,6 +1319,10 @@
 
       <div class="manual-filter-bar">
         <div class="filter-row-top">
+          <div class="segmented manual-mode-seg" role="tablist">
+            <button class="seg-btn active" data-manual-mode="items" type="button" data-i18n="manual.mode_items">按单件</button>
+            <button class="seg-btn" data-manual-mode="suits" type="button" data-i18n="manual.mode_suits">按整套</button>
+          </div>
           <div class="segmented manual-owned-seg" role="tablist">
             <button class="seg-btn active" data-owned="all" type="button" data-i18n="common.all">全部</button>
             <button class="seg-btn" data-owned="owned" type="button" data-i18n="common.owned">已拥有</button>

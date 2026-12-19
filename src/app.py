@@ -197,6 +197,7 @@ def _classify_source_groups(sources: list[str]) -> list[str]:
 DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "substitute_count": 10,
     "display_image_mode": "icon",
+    "icon_size": "small",
     "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
     "makeup_substitute_count": 3,
     "makeup_display_image_mode": "onbody",
@@ -361,6 +362,7 @@ class _WardrobeStore:
             "all_base": len(self.all_clothes),
             "unmatched": len(self.unmatched_items),
             "unowned": len(unowned_clothes),
+            "suits": len(self.suits_list),
         }
 
         if source == "unmatched":
@@ -1728,6 +1730,15 @@ class _WebApi:
     def save_manual_makeup_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_manual_makeup_ownership(payload or {})
 
+    def search_suits_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.search_suits_catalog(params or {})
+
+    def get_suit_detail_for_manual(self, suit_id: str) -> dict[str, Any]:
+        return self._app.get_suit_detail_for_manual(suit_id)
+
+    def save_manual_suit_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_manual_suit_ownership(payload or {})
+
 
 def _prune_old_capture_dirs(cap_dir: Path, keep: int = 1) -> int:
     """自动清理旧的录入会话目录，默认仅保留最新 1 份。"""
@@ -1854,6 +1865,7 @@ class Nikki5App:
         cfg = {
             "substitute_count": DEFAULT_APP_SETTINGS["substitute_count"],
             "display_image_mode": DEFAULT_APP_SETTINGS["display_image_mode"],
+            "icon_size": DEFAULT_APP_SETTINGS["icon_size"],
             "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
             "makeup_substitute_count": DEFAULT_APP_SETTINGS["makeup_substitute_count"],
             "makeup_display_image_mode": DEFAULT_APP_SETTINGS["makeup_display_image_mode"],
@@ -1878,6 +1890,8 @@ class Nikki5App:
                         cfg["substitute_count"] = max(1, min(36, int(loaded["substitute_count"])))
                     if loaded.get("display_image_mode") in ("icon", "onbody"):
                         cfg["display_image_mode"] = loaded["display_image_mode"]
+                    if loaded.get("icon_size") in ("small", "medium", "large"):
+                        cfg["icon_size"] = str(loaded["icon_size"])
                     if "match_weights" in loaded:
                         cfg["match_weights"] = self._normalize_match_weights(loaded["match_weights"])
                     if "makeup_substitute_count" in loaded:
@@ -1945,6 +1959,7 @@ class Nikki5App:
         return {
             "substitute_count": int(self.app_settings.get("substitute_count", 10)),
             "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
+            "icon_size": str(self.app_settings.get("icon_size", "small")) if self.app_settings.get("icon_size") in ("small", "medium", "large") else "small",
             "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
             "makeup_substitute_count": int(self.app_settings.get("makeup_substitute_count", 3)),
             "makeup_display_image_mode": str(self.app_settings.get("makeup_display_image_mode", "onbody")),
@@ -2021,6 +2036,9 @@ class Nikki5App:
                     pass
             if cfg.get("display_image_mode") in ("icon", "onbody"):
                 self.app_settings["display_image_mode"] = cfg["display_image_mode"]
+                changed = True
+            if cfg.get("icon_size") in ("small", "medium", "large"):
+                self.app_settings["icon_size"] = str(cfg["icon_size"])
                 changed = True
             if "match_weights" in cfg:
                 self.app_settings["match_weights"] = self._normalize_match_weights(cfg["match_weights"])
@@ -2267,6 +2285,7 @@ class Nikki5App:
     def reset_app_settings(self) -> dict[str, Any]:
         self.app_settings["substitute_count"] = DEFAULT_APP_SETTINGS["substitute_count"]
         self.app_settings["display_image_mode"] = DEFAULT_APP_SETTINGS["display_image_mode"]
+        self.app_settings["icon_size"] = DEFAULT_APP_SETTINGS["icon_size"]
         self._save_app_settings_file()
         return self.get_app_settings()
 
@@ -4011,6 +4030,206 @@ class Nikki5App:
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc), "items": [], "total": 0, "page": 1, "total_pages": 1}
+
+    def _pick_suit_thumb(self, suit: dict[str, Any], display_mode: str = "icon") -> str:
+        piece_ids = [str(p) for p in (suit.get("piece_ids") or suit.get("cloth_ids") or []) if p]
+        if not piece_ids:
+            return ""
+        priority = {"连衣裙": 0, "上衣": 1, "外套": 2, "发型": 3}
+        best_pid = piece_ids[0]
+        best_rank = 99
+        for pid in piece_ids:
+            info = self.store.all_by_id.get(pid)
+            if not info:
+                continue
+            rk = priority.get(str(info.get("category_name") or ""), 50)
+            if rk < best_rank:
+                best_rank = rk
+                best_pid = pid
+        if display_mode == "onbody" and has_image("details", f"{best_pid}.webp"):
+            return f"/images/details/{best_pid}.webp"
+        return f"/images/clothes/{best_pid}.webp"
+
+    def search_suits_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            kw = str(params.get("search") or "").strip().lower()
+            owned_filter = str(params.get("owned_filter") or "all").strip().lower()
+            display_mode = str(params.get("display_mode") or self.app_settings.get("display_image_mode", "icon"))
+            rarity_set: set[int] = set()
+            for rv in (params.get("rarities") or []):
+                s = str(rv or "").strip()
+                if s and s[0].isdigit():
+                    rarity_set.add(int(s[0]))
+            style_set = {str(x).strip() for x in (params.get("styles") or []) if str(x).strip()}
+            source_set = {str(x).strip() for x in (params.get("sources") or []) if str(x).strip()}
+            page = max(1, int(params.get("page", 1) or 1))
+            page_size = max(12, min(120, int(params.get("page_size", 36) or 36)))
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+
+            results: list[dict[str, Any]] = []
+            for s in self.store.suits_list:
+                sid = str(s.get("id") or "")
+                parts = [str(p) for p in (s.get("piece_ids") or s.get("cloth_ids") or []) if p]
+                if not sid or not parts:
+                    continue
+                owned_cnt = sum(1 for pid in parts if pid in self.store.my_by_id)
+                total_cnt = len(parts)
+                completed = owned_cnt >= total_cnt
+                if owned_filter in ("complete", "owned") and not completed:
+                    continue
+                if owned_filter == "partial" and not (0 < owned_cnt < total_cnt):
+                    continue
+                if owned_filter == "my" and owned_cnt == 0:
+                    continue
+                if owned_filter == "unowned" and owned_cnt > 0:
+                    continue
+                q_val = int(s.get("quality") or 0)
+                first_piece = self.store.all_by_id.get(parts[0]) or {}
+                rar = int(first_piece.get("version") or first_piece.get("rarity") or (5 if q_val >= 8 else (4 if q_val >= 5 else 3)))
+                if rarity_set and rar not in rarity_set:
+                    continue
+                style_zh = str(s.get("style_zh") or "")
+                if style_set and style_zh not in style_set:
+                    continue
+                sources_zh = [str(x) for x in (s.get("sources_zh") or []) if x]
+                if source_set and not (source_set & set(sources_zh)):
+                    continue
+                orig_nm = str(s.get("name") or "")
+                nm = loc.suit_name(sid, lang, orig_nm)
+                if kw:
+                    hit = kw in f"{nm} {orig_nm} {s.get('name_en', '')} {sid}".lower() or loc.suit_matches_query(sid, kw)
+                    if not hit:
+                        hit = any(
+                            kw in str((self.store.all_by_id.get(pid) or {}).get("name", "")).lower()
+                            or loc.item_matches_query(pid, kw)
+                            for pid in parts
+                        )
+                    if not hit:
+                        continue
+                results.append({
+                    "id": sid,
+                    "name": nm,
+                    "rarity": rar,
+                    "style": style_zh,
+                    "sources": sources_zh,
+                    "total_pieces": total_cnt,
+                    "owned_pieces": owned_cnt,
+                    "completed": completed,
+                    "thumb_url": self._pick_suit_thumb(s, display_mode),
+                })
+
+            results.sort(key=lambda x: (-int(x["completed"]), -x["rarity"], -x["owned_pieces"], x["name"]))
+            total = len(results)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            page = min(page, total_pages)
+            start = (page - 1) * page_size
+            return {
+                "ok": True,
+                "items": results[start : start + page_size],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "total": 0, "page": 1, "total_pages": 1}
+
+    def get_suit_detail_for_manual(self, suit_id: str) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            sid = str(suit_id or "").strip()
+            suit = next((s for s in self.store.suits_list if str(s.get("id") or "") == sid), None)
+            if not suit:
+                return {"ok": False, "error": "未找到该套装"}
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            parts = [str(p) for p in (suit.get("piece_ids") or suit.get("cloth_ids") or []) if p]
+            pieces_out: list[dict[str, Any]] = []
+            owned_cnt = 0
+            for pid in parts:
+                info = self.store.all_by_id.get(pid)
+                if not info:
+                    continue
+                my_rec = self.store.my_by_id.get(pid)
+                is_owned = my_rec is not None
+                if is_owned:
+                    owned_cnt += 1
+                cname = str(info.get("category_name") or "")
+                pieces_out.append({
+                    "id": pid,
+                    "name": loc.item_name(pid, lang, str(info.get("name") or pid)),
+                    "category_name": cname,
+                    "category_label": loc.category_name(cname, lang),
+                    "thumb_url": f"/images/clothes/{pid}.webp",
+                    "owned": is_owned,
+                    "glowed_up": bool(my_rec.get("glowed_up")) if my_rec else False,
+                    "evolution_stage": int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0,
+                    "has_glow_up": bool(isinstance(info.get("glow_up"), dict) and info["glow_up"].get("id")),
+                    "max_evo": max((int(ev.get("stage", 0) or 0) for ev in (info.get("evolutions") or [])), default=0),
+                })
+            return {
+                "ok": True,
+                "suit": {
+                    "id": sid,
+                    "name": loc.suit_name(sid, lang, str(suit.get("name") or sid)),
+                    "style": str(suit.get("style_zh") or ""),
+                    "sources": [str(x) for x in (suit.get("sources_zh") or []) if x],
+                    "total_pieces": len(pieces_out),
+                    "owned_pieces": owned_cnt,
+                    "completed": bool(pieces_out) and owned_cnt >= len(pieces_out),
+                    "thumb_url": self._pick_suit_thumb(suit, str(self.app_settings.get("display_image_mode", "icon"))),
+                },
+                "pieces": pieces_out,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_manual_suit_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            sid = str(payload.get("suit_id") or "").strip()
+            pieces_in = payload.get("pieces") or []
+            if not isinstance(pieces_in, list):
+                return {"ok": False, "error": "参数无效"}
+            self.store.reload(force=True)
+            ap = get_account_paths()
+            account_items = self._load_wardrobe_dict(ap)
+            changed = 0
+            for p in pieces_in:
+                if not isinstance(p, dict):
+                    continue
+                cid = str(p.get("cloth_id") or "").strip()
+                base_cloth = self.store.all_by_id.get(cid)
+                if not base_cloth:
+                    continue
+                owned = bool(p.get("owned", False))
+                if not owned:
+                    if cid in account_items:
+                        account_items.pop(cid, None)
+                        changed += 1
+                else:
+                    glow = bool(p.get("glowed_up", False)) and bool(
+                        isinstance(base_cloth.get("glow_up"), dict) and base_cloth["glow_up"].get("id")
+                    )
+                    max_evo = max((int(ev.get("stage", 0) or 0) for ev in (base_cloth.get("evolutions") or [])), default=0)
+                    evo = max(0, min(max_evo, int(p.get("evolution_stage", 0) or 0)))
+                    account_items[cid] = self._normalize_cloth_entry(
+                        base_cloth, account_items.get(cid), glow, evo
+                    )
+                    changed += 1
+            self._write_wardrobe_files(ap, account_items)
+            self.store.reload(force=True)
+            self._push_stats()
+            detail = self.get_suit_detail_for_manual(sid) if sid else {"ok": True}
+            return {
+                "ok": True,
+                "changed": changed,
+                "detail": detail,
+                "message": f"已批量更新套装录入状态（{changed} 件）",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def save_manual_cloth_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:

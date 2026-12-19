@@ -910,6 +910,56 @@ def match_single_card_presliced(
     return best_global, best_score, base_score, fam_second, other_best
 
 
+def _visual_vote_category_from_crops(
+    crops: list[Image.Image],
+    ids: list[str],
+    icon_index: dict[str, dict[str, Any]],
+    f_dark: np.ndarray,
+    f_gold: np.ndarray,
+    f_edge: np.ndarray,
+    all_rgb: np.ndarray,
+    all_alpha: np.ndarray,
+    family_map: dict[str, list[int]],
+    sub_indices: np.ndarray | None = None,
+    max_cards: int = 9,
+) -> tuple[str | None, float, float]:
+    """对卡片列表做全库/饰品库视觉置信度加权投票，返回 (最佳分类, 投票占比, 均分)。"""
+    if not crops:
+        return None, 0.0, 0.0
+    if sub_indices is not None and len(sub_indices) > 0:
+        s_dark = f_dark[sub_indices]
+        s_gold = f_gold[sub_indices]
+        s_edge = f_edge[sub_indices]
+        s_rgb = all_rgb[sub_indices]
+        s_alpha = all_alpha[sub_indices]
+        s_gids = sub_indices
+    else:
+        s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
+
+    votes: dict[str, list[float]] = {}
+    total_voted = 0
+    for crop in crops[:max_cards]:
+        c32 = card_to_32(crop)
+        qv = c32[_MASK_3]
+        qv = qv - qv.mean()
+        qvn = np.linalg.norm(qv)
+        qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+        gidx, sc, _, _, _ = match_single_card_presliced(
+            c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
+            all_rgb, all_alpha, family_map, ids, icon_index, top_k=120,
+        )
+        if sc >= 0.60:
+            cname = icon_index[ids[gidx]]["category_name"]
+            votes.setdefault(cname, []).append(float(sc))
+            total_voted += 1
+    if not votes or total_voted == 0:
+        return None, 0.0, 0.0
+    best_cat, best_scores = max(votes.items(), key=lambda kv: sum(s * s for s in kv[1]))
+    ratio = len(best_scores) / float(max(1, min(len(crops), max_cards)))
+    avg_sc = float(sum(best_scores) / len(best_scores))
+    return best_cat, ratio, avg_sc
+
+
 def detect_folder_true_category(
     imgs: list[Path],
     folder_name: str,
@@ -923,18 +973,22 @@ def detect_folder_true_category(
     all_alpha: np.ndarray,
     family_map: dict[str, list[int]],
     cat_masks_np: dict[str, np.ndarray],
+    force_visual: bool = False,
 ) -> str | None:
-    """基于精确列对齐与 score^2 置信度加权投票，智能辨别饰品子区文件夹的真实游戏部位。"""
+    """基于精确列对齐与 score^2 置信度加权投票，智能辨别饰品子区或错录文件夹的真实游戏部位。"""
     if not imgs:
         return None
-    # 若文件夹本身已经是带精确子区名的格式（如「饰品_胸饰」「饰品_幻形饰物」），0ms 直连无需投票！
-    if folder_name.startswith("饰品_"):
-        mapped = "饰品/" + folder_name.split("_", 1)[1]
-        if mapped in cat_masks_np:
-            return mapped
-    is_acc = folder_name.startswith("饰品")
-    if not is_acc and folder_name in cat_masks_np:
-        return folder_name
+    if not force_visual:
+        # 若文件夹本身已经是带精确子区名的格式（如「饰品_胸饰」「饰品_幻形饰物」），0ms 直连无需投票！
+        if folder_name.startswith("饰品_"):
+            mapped = "饰品/" + folder_name.split("_", 1)[1]
+            if mapped in cat_masks_np:
+                return mapped
+        is_acc = folder_name.startswith("饰品")
+        if not is_acc and folder_name in cat_masks_np:
+            return folder_name
+    else:
+        is_acc = folder_name.startswith("饰品")
 
     sample_pages = [imgs[0]]
     if len(imgs) >= 3:
@@ -2023,12 +2077,15 @@ class StreamingMatcher:
         folder_unmatched: list[dict[str, Any]] = []
         prev_page_vecs: list[np.ndarray] = []
         scanned = 0
+        page1_checked_cat = False
 
-        for p in imgs:
+        for p_idx, p in enumerate(imgs):
             with Image.open(p) as im:
                 crops = slice_cards_from_page(im, col_spans=col_spans, is_only_page=is_only_page)
             cur_page_vecs: list[np.ndarray] = []
             prev_mat = np.vstack(prev_page_vecs) if prev_page_vecs else None
+            page_scores: list[float] = []
+            page_high_hits = 0
 
             for crop in crops:
                 scanned += 1
@@ -2046,6 +2103,9 @@ class StreamingMatcher:
                     c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
                     all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
                 )
+                page_scores.append(float(best_score))
+                if best_score >= 0.72:
+                    page_high_hits += 1
                 in_cat_rescue = (best_score >= 0.56 and (best_score - other_best) >= 0.065)
 
                 if best_score < self.threshold and not in_cat_rescue and s_gids is not None:
@@ -2082,6 +2142,61 @@ class StreamingMatcher:
                     matched_iid, info["base_id"], best_score, base_sc, fam_sec, self.variant_threshold
                 )
                 folder_matches.append((matched_iid, best_score, accept_variant))
+
+            # 首屏真实分区自检：若高置信命中率偏低（疑似录屏点偏串区），立即视觉投票反查真实分区并重匹首屏
+            if p_idx == 0 and not page1_checked_cat and len(page_scores) >= 2:
+                page1_checked_cat = True
+                p1_avg = sum(page_scores) / len(page_scores)
+                p1_hi_ratio = page_high_hits / len(page_scores)
+                if p1_hi_ratio < 0.45 or p1_avg < 0.65:
+                    v_cat, v_ratio, v_avg = _visual_vote_category_from_crops(
+                        crops, ids, icon_index, f_dark, f_gold, f_edge, all_rgb, all_alpha, family_map,
+                        sub_indices=None, max_cards=9,
+                    )
+                    if (
+                        v_cat
+                        and v_cat != detected_cat
+                        and v_cat in cat_masks_np
+                        and v_ratio >= 0.55
+                        and v_avg >= p1_avg + 0.08
+                    ):
+                        detected_cat = v_cat
+                        sub_indices = cat_masks_np[v_cat]
+                        s_dark = np.ascontiguousarray(f_dark[sub_indices])
+                        s_gold = np.ascontiguousarray(f_gold[sub_indices])
+                        s_edge = np.ascontiguousarray(f_edge[sub_indices])
+                        s_rgb = np.ascontiguousarray(all_rgb[sub_indices])
+                        s_alpha = np.ascontiguousarray(all_alpha[sub_indices])
+                        s_gids = sub_indices
+                        folder_matches.clear()
+                        folder_unmatched.clear()
+                        for crop in crops:
+                            c32 = card_to_32(crop)
+                            qv = c32[_MASK_3]
+                            qv = qv - qv.mean()
+                            qvn = np.linalg.norm(qv)
+                            qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+                            bg, bs, bsc, fsec, ob = match_single_card_presliced(
+                                c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
+                                all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
+                            )
+                            rescue = (bs >= 0.56 and (bs - ob) >= 0.065)
+                            miid = ids[bg]
+                            inf = icon_index[miid]
+                            if (bs >= self.threshold) or rescue:
+                                acc_v = _should_accept_variant(
+                                    miid, inf["base_id"], bs, bsc, fsec, self.variant_threshold
+                                )
+                                folder_matches.append((miid, bs, acc_v))
+                            else:
+                                folder_unmatched.append(
+                                    {
+                                        "crop": crop, "q_vec": qv, "source_folder": cat_label,
+                                        "detected_category": detected_cat, "source_page": p.name,
+                                        "best_guess_id": miid, "best_guess_name": inf["variant_name"],
+                                        "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                                    }
+                                )
 
             prev_page_vecs = cur_page_vecs
 
@@ -2225,7 +2340,42 @@ class StreamingMatcher:
         page_unmatched: list[dict[str, Any]] = []
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
+        card_owned_flags: list[bool] = []
         scanned = 0
+
+        # 更新录入首屏跨区自检：若当前屏在预期分区内高置信命中极低，尝试视觉投票切换真实分区
+        eff_cat = cat_name
+        if not prev_vecs and len(crops) >= 2 and s_gids is not None:
+            hi_probe = 0
+            probe_scores: list[float] = []
+            for pcrop in crops[:6]:
+                c32p = card_to_32(pcrop)
+                qvp = c32p[_MASK_3]
+                qvp = qvp - qvp.mean()
+                qvpn = np.linalg.norm(qvp)
+                qvp = (qvp / qvpn).astype(np.float32) if qvpn > 1e-5 else np.zeros_like(qvp, dtype=np.float32)
+                _, psc, _, _, _ = match_single_card_presliced(
+                    c32p, qvp, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
+                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=48, crop_img=pcrop,
+                )
+                probe_scores.append(float(psc))
+                if psc >= 0.72:
+                    hi_probe += 1
+            if hi_probe / len(probe_scores) < 0.40:
+                p_avg = sum(probe_scores) / len(probe_scores)
+                v_cat, v_ratio, v_avg = _visual_vote_category_from_crops(
+                    crops, ids, icon_index, f_dark, f_gold, f_edge, all_rgb, all_alpha, family_map,
+                    sub_indices=None, max_cards=6,
+                )
+                if v_cat and v_cat != eff_cat and v_cat in cat_masks_np and v_ratio >= 0.55 and v_avg >= p_avg + 0.08:
+                    eff_cat = v_cat
+                    sub_indices = cat_masks_np[v_cat]
+                    s_dark = np.ascontiguousarray(f_dark[sub_indices])
+                    s_gold = np.ascontiguousarray(f_gold[sub_indices])
+                    s_edge = np.ascontiguousarray(f_edge[sub_indices])
+                    s_rgb = np.ascontiguousarray(all_rgb[sub_indices])
+                    s_alpha = np.ascontiguousarray(all_alpha[sub_indices])
+                    s_gids = sub_indices
 
         for crop in crops:
             scanned += 1
@@ -2258,12 +2408,13 @@ class StreamingMatcher:
             info = icon_index[matched_iid]
             passed = (best_score >= self.threshold) or in_cat_rescue
             if not passed:
+                card_owned_flags.append(False)
                 page_unmatched.append(
                     {
                         "crop": crop,
                         "q_vec": qv,
                         "source_folder": page_path.parent.name,
-                        "detected_category": cat_name,
+                        "detected_category": eff_cat,
                         "source_page": page_path.name,
                         "best_guess_id": matched_iid,
                         "best_guess_name": info["variant_name"],
@@ -2301,23 +2452,32 @@ class StreamingMatcher:
                     and (best_score - base_sc) >= 0.006
                 )
                 if not ambiguous_new_variant:
+                    card_owned_flags.append(True)
                     if best_score >= 0.72:
                         strong_owned_hits.add(chosen_iid)
                     elif best_score >= 0.64:
                         mid_owned_hits.add(chosen_iid)
+                else:
+                    card_owned_flags.append(False)
                 continue
 
+            card_owned_flags.append(False)
             page_matches.append((matched_iid, best_score, accept_variant))
 
         total_owned_hits = len(strong_owned_hits | mid_owned_hits)
-        hit_existing = (total_owned_hits >= 2) or (scanned == 1 and len(strong_owned_hits) >= 1)
+        tail_both_owned = len(card_owned_flags) >= 2 and card_owned_flags[-1] and card_owned_flags[-2]
+        hit_existing = (
+            (len(strong_owned_hits) >= 2 and (len(strong_owned_hits) >= 3 or tail_both_owned))
+            or (total_owned_hits >= 3 and tail_both_owned)
+            or (scanned == 1 and len(strong_owned_hits) >= 1)
+        )
 
         self._inc_prev_vecs[cat_name] = cur_vecs
         with self._lock:
             self._inc_page_results.append(
                 {
                     "cat_label": page_path.parent.name,
-                    "detected_cat": cat_name,
+                    "detected_cat": eff_cat,
                     "pages": 1,
                     "scanned": scanned,
                     "matches": page_matches,

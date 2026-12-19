@@ -702,11 +702,13 @@ class StreamingMakeupMatcher:
         scanned = 0
         is_only = len(imgs) == 1
 
-        for p in imgs:
+        for p_idx, p in enumerate(imgs):
             with Image.open(p) as im:
                 crops = slice_cards_from_page(im, col_spans=spans, is_only_page=is_only)
             cur_vecs: list[np.ndarray] = []
             prev_mat = np.vstack(prev_vecs) if prev_vecs else None
+            p1_scores: list[float] = []
+            p1_hi = 0
             for crop in crops:
                 scanned += 1
                 c48 = _card_to_48(crop)
@@ -718,6 +720,9 @@ class StreamingMakeupMatcher:
                 if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                     continue
                 bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                p1_scores.append(float(bs))
+                if bs >= 0.72:
+                    p1_hi += 1
                 rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
                 if bs < self.threshold and not rescue and s_gids is not None:
                     fbg, fbs, _ = _match_one_makeup_card(
@@ -738,6 +743,43 @@ class StreamingMakeupMatcher:
                             "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                         }
                     )
+            if p_idx == 0 and len(p1_scores) >= 2 and (p1_hi / len(p1_scores) < 0.45):
+                re_cat = _detect_makeup_folder_cat(
+                    [p], f"probe_{folder.name}", spans, self._ids, self._by_id,
+                    self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha,
+                )
+                if re_cat and re_cat != det and re_cat in self._cat_masks_np:
+                    det = re_cat
+                    sub_idx = self._cat_masks_np[re_cat]
+                    s_dark = np.ascontiguousarray(self._f_dark[sub_idx])
+                    s_gold = np.ascontiguousarray(self._f_gold[sub_idx])
+                    s_edge = np.ascontiguousarray(self._f_edge[sub_idx])
+                    s_rgb = np.ascontiguousarray(self._all_rgb[sub_idx])
+                    s_alpha = np.ascontiguousarray(self._all_alpha[sub_idx])
+                    s_gids = sub_idx
+                    matches.clear()
+                    unmatched.clear()
+                    for crop in crops:
+                        c48 = _card_to_48(crop)
+                        qv = c48[_MM_3]
+                        qv = qv - qv.mean()
+                        qvn = float(np.linalg.norm(qv))
+                        qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+                        bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                        rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
+                        mid = self._ids[bg]
+                        inf = self._by_id[mid]
+                        if bs >= self.threshold or rescue:
+                            matches.append((mid, bs))
+                        else:
+                            unmatched.append(
+                                {
+                                    "crop": crop, "q_vec": qv, "source_folder": folder.name,
+                                    "detected_category": det, "source_page": p.name,
+                                    "best_guess_id": mid, "best_guess_name": inf["name"],
+                                    "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                                }
+                            )
             prev_vecs = cur_vecs
 
         with self._lock:

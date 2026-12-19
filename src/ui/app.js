@@ -983,9 +983,44 @@
     $('filter-overlay').classList.add('hidden');
   }
 
+  function applyIconSize(sz) {
+    const valid = (sz === 'medium' || sz === 'large') ? sz : 'small';
+    document.documentElement.dataset.iconSize = valid;
+    document.querySelectorAll('#seg-icon-size [data-icon-size-opt]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.iconSizeOpt === valid);
+    });
+  }
+
   async function loadGallery(forceReload) {
     const a = api();
     if (!a) return;
+    if (state.source === 'suits') {
+      const catWrap = $('filter-cat')?.closest('.select-wrap');
+      if (catWrap) catWrap.classList.add('hidden');
+      const res = await a.search_suits_catalog({
+        search: state.search,
+        rarities: state.rarities,
+        owned_filter: 'all',
+        display_mode: state.settings.display_image_mode || 'icon',
+        page: state.page + 1,
+        page_size: state.pageSize,
+      });
+      if ($('cnt-suits') && res && res.ok) $('cnt-suits').textContent = res.total;
+      const umBar = $('wardrobe-unmatched-bar');
+      if (umBar) umBar.classList.add('hidden');
+      const total = (res && res.total) || 0;
+      $('filter-summary').textContent = t('suits.summary_total', { n: total });
+      state.page = Math.max(0, ((res && res.page) || 1) - 1);
+      state.totalPages = Math.max(1, (res && res.total_pages) || 1);
+      $('pager-info').textContent = t('pager.info_suits', { cur: total ? state.page + 1 : 0, total: total ? state.totalPages : 0, count: total });
+      $('btn-prev-page').disabled = state.page <= 0;
+      $('btn-next-page').disabled = !total || state.page >= state.totalPages - 1;
+      updateJumpControls($('wardrobe-page-jump'), $('btn-wardrobe-page-jump'), total, state.totalPages);
+      renderGalleryGrid((res && res.items) || [], 'suits');
+      return;
+    }
+    const catWrap = $('filter-cat')?.closest('.select-wrap');
+    if (catWrap) catWrap.classList.remove('hidden');
     const res = await a.query_gallery({
       source: state.source,
       cat: state.cat,
@@ -1002,6 +1037,7 @@
     $('cnt-all').textContent = res.counts.all;
     $('cnt-unmatched').textContent = res.counts.unmatched;
     if ($('cnt-unowned')) $('cnt-unowned').textContent = res.counts.unowned !== undefined ? res.counts.unowned : 0;
+    if ($('cnt-suits') && res.counts && res.counts.suits !== undefined) $('cnt-suits').textContent = res.counts.suits;
     const umBar = $('wardrobe-unmatched-bar');
     const umBtn = $('btn-rematch-unmatched-clothes');
     if (umBar) umBar.classList.toggle('hidden', res.source !== 'unmatched');
@@ -1542,6 +1578,25 @@
       return;
     }
     empty.classList.add('hidden');
+    if (source === 'suits') {
+      grid.className = 'wardrobe-grid';
+      grid.innerHTML = items.map((s) => {
+        const cls = ['suit-card'];
+        if (s.completed) cls.push('is-complete');
+        else if (s.owned_pieces > 0) cls.push('is-partial');
+        const badgeTxt = s.completed ? t('suits.completed_badge') : `${s.owned_pieces}/${s.total_pieces}`;
+        const srcStr = Array.isArray(s.sources) && s.sources.length ? s.sources[0] : '';
+        return `
+          <div class="${cls.join(' ')}" data-suit-id="${escapeHtml(s.id)}">
+            <span class="suit-progress-pill mono">${escapeHtml(badgeTxt)}</span>
+            <img class="cloth-thumb" src="${s.thumb_url}" loading="lazy" alt="">
+            <div class="cloth-name">${escapeHtml(s.name)}</div>
+            <div class="cloth-meta">${escapeHtml(s.rarity ? `${s.rarity}★` : '')}${srcStr ? ' · ' + escapeHtml(srcStr) : ''}</div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
     if (source === 'unowned') {
       grid.className = 'unowned-list';
       grid.innerHTML = items.map((it) => {
@@ -3620,8 +3675,12 @@
       meta: Math.max(0, Math.min(100, Number(rawMW.meta ?? DEFAULT_MAKEUP_WEIGHTS.meta))),
     };
 
+    const iconSz = (cfg && (cfg.icon_size === 'medium' || cfg.icon_size === 'large' || cfg.icon_size === 'small'))
+      ? cfg.icon_size
+      : (state.settings.icon_size || 'small');
     state.settings.substitute_count = val;
     state.settings.display_image_mode = mode;
+    state.settings.icon_size = iconSz;
     state.settings.match_weights = weights;
     state.settings.makeup_substitute_count = mkVal;
     state.settings.makeup_display_image_mode = mkMode;
@@ -3650,6 +3709,7 @@
     document.querySelectorAll('[data-display-mode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.displayMode === mode);
     });
+    applyIconSize(iconSz);
 
     const wSum = weights.shape + weights.struct + weights.color + weights.rarity + weights.style_tag;
     [
@@ -3726,6 +3786,7 @@
         await a.save_app_settings({
           substitute_count: state.settings.substitute_count,
           display_image_mode: state.settings.display_image_mode,
+          icon_size: state.settings.icon_size,
           match_weights: state.settings.match_weights,
           makeup_substitute_count: state.settings.makeup_substitute_count,
           makeup_display_image_mode: state.settings.makeup_display_image_mode,
@@ -4537,9 +4598,11 @@
 
     $('wardrobe-grid').addEventListener('click', async (e) => {
       if (await handleSharedCardInteraction(e, () => loadGallery(false))) return;
-      const card = e.target.closest('.cloth-card, .unowned-row');
+      const card = e.target.closest('.cloth-card, .unowned-row, .suit-card');
       if (!card) return;
-      if (card.dataset.unmatchedId) {
+      if (card.dataset.suitId) {
+        openManualSuitEditor(card.dataset.suitId);
+      } else if (card.dataset.unmatchedId) {
         openUnmatchedDetail(card.dataset.unmatchedId);
       } else if (card.dataset.clothId) {
         openClothDetail(card.dataset.clothId);
@@ -5238,6 +5301,13 @@
     $('slider-display-mode').addEventListener('input', (e) => {
       const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
       commitAppSettings({ display_image_mode: mode }, true);
+    });
+    document.querySelectorAll('#seg-icon-size [data-icon-size-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sz = btn.dataset.iconSizeOpt || 'small';
+        applyIconSize(sz);
+        commitAppSettings({ icon_size: sz }, true);
+      });
     });
     document.querySelectorAll('[data-display-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -6243,6 +6313,7 @@
 
   // ==================== 手动录入（衣柜 + 妆容总和）弹窗 ====================
   const _manualState = {
+    mode: 'items',
     cat: '',
     rarities: [],
     tags: [],
@@ -6303,6 +6374,16 @@
     if ($('btn-open-manual-filter')) {
       $('btn-open-manual-filter').addEventListener('click', () => openFilterModal('manual'));
     }
+    overlay.querySelectorAll('.manual-mode-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        overlay.querySelectorAll('.manual-mode-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        _manualState.mode = btn.dataset.manualMode || 'items';
+        _manualState.page = 1;
+        const catWrap = $('manual-cat-sel')?.closest('.select-wrap');
+        if (catWrap) catWrap.classList.toggle('hidden', _manualState.mode === 'suits');
+        loadManualCatalog();
+      });
+    });
     overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         overlay.querySelectorAll('.manual-owned-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
@@ -6378,6 +6459,58 @@
     const grid = $('manual-catalog-grid');
     const empty = $('manual-catalog-empty');
     let res = null;
+    if (_manualState.mode === 'suits') {
+      try {
+        res = await a.search_suits_catalog({
+          search: _manualState.search,
+          rarities: _manualState.rarities,
+          owned_filter: _manualState.ownedFilter,
+          display_mode: (state.settings && state.settings.display_image_mode) || 'icon',
+          page: _manualState.page,
+          page_size: 36,
+        });
+      } catch (e) {
+        console.error('search_suits_catalog failed:', e);
+        showToast(t('common.load_fail') + (e && e.message ? e.message : e));
+      }
+      if (!res || !res.ok || !res.items || !res.items.length) {
+        if (grid) grid.innerHTML = '';
+        if (empty) empty.classList.remove('hidden');
+        if ($('manual-result-count')) $('manual-result-count').textContent = t('suits.summary_total', { n: 0 });
+        if ($('manual-page-info')) $('manual-page-info').textContent = '1 / 1';
+        if ($('btn-manual-prev')) $('btn-manual-prev').disabled = true;
+        if ($('btn-manual-next')) $('btn-manual-next').disabled = true;
+        _manualState.totalPages = 1;
+        return;
+      }
+      empty.classList.add('hidden');
+      _manualState.page = res.page;
+      _manualState.totalPages = res.total_pages;
+      $('manual-result-count').textContent = t('suits.summary_total', { n: res.total });
+      $('manual-page-info').textContent = `${res.page} / ${res.total_pages}`;
+      $('btn-manual-prev').disabled = res.page <= 1;
+      $('btn-manual-next').disabled = res.page >= res.total_pages;
+      grid.innerHTML = res.items.map((s) => {
+        const cls = ['manual-card'];
+        if (s.completed) cls.push('is-owned');
+        const bCls = s.completed ? 'is-glow' : (s.owned_pieces > 0 ? 'is-owned' : 'is-unowned');
+        const bTxt = s.completed ? t('suits.completed_badge') : `${s.owned_pieces}/${s.total_pieces}`;
+        return `
+          <button type="button" class="${cls.join(' ')}" data-suit-id="${escapeHtml(s.id)}">
+            <div class="manual-card-img-wrap">
+              <img src="${s.thumb_url}" loading="lazy" alt="">
+            </div>
+            <div class="manual-card-name">${escapeHtml(s.name)}</div>
+            <div class="manual-card-cat">${escapeHtml(s.rarity ? `${s.rarity}★` : '')}${s.sources && s.sources[0] ? ' · ' + escapeHtml(s.sources[0]) : ''}</div>
+            <div class="manual-card-badges"><span class="manual-badge ${bCls}">${escapeHtml(bTxt)}</span></div>
+          </button>
+        `;
+      }).join('');
+      grid.querySelectorAll('.manual-card[data-suit-id]').forEach((btn) => {
+        btn.addEventListener('click', () => openManualSuitEditor(btn.dataset.suitId));
+      });
+      return;
+    }
     try {
       res = await a.search_manual_catalog({
         scope: 'all',
@@ -6436,6 +6569,138 @@
     grid.querySelectorAll('.manual-card').forEach((btn) => {
       btn.addEventListener('click', () => openManualItemEditor(btn.dataset.kind, btn.dataset.id));
     });
+  }
+
+  async function openManualSuitEditor(suitId) {
+    const a = api();
+    if (!a) return;
+    bindManualEntryEvents();
+    const overlay = $('manual-item-overlay');
+    const body = $('manual-item-body');
+    const saveBtn = $('btn-manual-item-save');
+    if (!overlay || !body || !saveBtn) return;
+
+    try {
+      const res = await a.get_suit_detail_for_manual(suitId);
+      if (!res || !res.ok || !res.suit) {
+        showToast((res && res.error) || t('common.op_fail'));
+        return;
+      }
+      const s = res.suit;
+      const pieces = res.pieces || [];
+      $('manual-item-title').textContent = t('suits.edit_title', { name: s.name });
+      const rowsHtml = pieces.map((p) => {
+        const evoOpts = [];
+        for (let i = 0; i <= (p.max_evo || 0); i++) {
+          evoOpts.push(`<option value="${i}"${p.evolution_stage === i ? ' selected' : ''}>${i === 0 ? escapeHtml(t('suits.evo_none')) : escapeHtml(t('cloth.stamp_evo', { n: i }))}</option>`);
+        }
+        return `
+          <div class="manual-suit-row" data-cloth-id="${escapeHtml(p.id)}" data-has-glow="${p.has_glow_up ? '1' : '0'}" data-max-evo="${p.max_evo || 0}">
+            <img src="${p.thumb_url}" alt="">
+            <div class="manual-suit-row-info">
+              <div class="manual-suit-row-name">${escapeHtml(p.name)}</div>
+              <div class="manual-suit-row-cat">${escapeHtml(p.category_label || p.category_name)}</div>
+            </div>
+            <div class="manual-suit-row-ctrls">
+              <label><input type="checkbox" class="ms-owned" ${p.owned ? 'checked' : ''}>${escapeHtml(t('common.owned'))}</label>
+              ${p.has_glow_up ? `<label><input type="checkbox" class="ms-glow" ${p.glowed_up ? 'checked' : ''}>${escapeHtml(t('cloth.stamp_glow'))}</label>` : ''}
+              ${p.max_evo > 0 ? `<select class="ms-evo">${evoOpts.join('')}</select>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      body.innerHTML = `
+        <div class="manual-item-hero">
+          <img src="${s.thumb_url}" alt="">
+          <div class="manual-item-meta">
+            <div class="manual-item-name">${escapeHtml(s.name)}</div>
+            <div class="manual-card-cat">${escapeHtml(s.owned_pieces + ' / ' + s.total_pieces)}${s.sources && s.sources[0] ? ' · ' + escapeHtml(s.sources[0]) : ''}</div>
+          </div>
+        </div>
+        <div class="suit-batch-bar">
+          <button type="button" class="btn btn-secondary btn-sm" data-suit-batch="base">${escapeHtml(t('suits.batch_base'))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-suit-batch="glow">${escapeHtml(t('suits.batch_glow'))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-suit-batch="evo_max">${escapeHtml(t('suits.batch_evo_max'))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-suit-batch="clear">${escapeHtml(t('suits.batch_clear'))}</button>
+        </div>
+        <div class="manual-suit-list">${rowsHtml}</div>
+      `;
+      body.querySelectorAll('.manual-suit-row').forEach((row) => {
+        const ownEl = row.querySelector('.ms-owned');
+        const glowEl = row.querySelector('.ms-glow');
+        const evoEl = row.querySelector('.ms-evo');
+        if (ownEl) {
+          ownEl.addEventListener('change', () => {
+            if (!ownEl.checked) {
+              if (glowEl) glowEl.checked = false;
+              if (evoEl) evoEl.value = '0';
+            }
+          });
+        }
+        if (glowEl) {
+          glowEl.addEventListener('change', () => {
+            if (glowEl.checked && ownEl) ownEl.checked = true;
+          });
+        }
+        if (evoEl) {
+          evoEl.addEventListener('change', () => {
+            if (Number(evoEl.value || 0) > 0 && ownEl) ownEl.checked = true;
+          });
+        }
+      });
+      body.querySelectorAll('[data-suit-batch]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.suitBatch;
+          body.querySelectorAll('.manual-suit-row').forEach((row) => {
+            const ownEl = row.querySelector('.ms-owned');
+            const glowEl = row.querySelector('.ms-glow');
+            const evoEl = row.querySelector('.ms-evo');
+            if (act === 'clear') {
+              if (ownEl) ownEl.checked = false;
+              if (glowEl) glowEl.checked = false;
+              if (evoEl) evoEl.value = '0';
+            } else if (act === 'base') {
+              if (ownEl) ownEl.checked = true;
+            } else if (act === 'glow') {
+              if (ownEl) ownEl.checked = true;
+              if (glowEl) glowEl.checked = true;
+            } else if (act === 'evo_max') {
+              if (ownEl) ownEl.checked = true;
+              if (evoEl) evoEl.value = String(row.dataset.maxEvo || '0');
+            }
+          });
+        });
+      });
+      saveBtn.onclick = async () => {
+        const list = [];
+        body.querySelectorAll('.manual-suit-row').forEach((row) => {
+          const ownEl = row.querySelector('.ms-owned');
+          const glowEl = row.querySelector('.ms-glow');
+          const evoEl = row.querySelector('.ms-evo');
+          list.push({
+            cloth_id: row.dataset.clothId,
+            owned: !!(ownEl && ownEl.checked),
+            glowed_up: !!(glowEl && glowEl.checked),
+            evolution_stage: evoEl ? Number(evoEl.value || 0) : 0,
+          });
+        });
+        const sv = await a.save_manual_suit_ownership({ suit_id: suitId, pieces: list });
+        if (sv && sv.ok) {
+          showToast(sv.message || t('common.saved'));
+          overlay.classList.add('hidden');
+          if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
+            await loadManualCatalog();
+          }
+          await loadGallery(true);
+        } else {
+          showToast((sv && sv.error) || t('common.op_fail'));
+        }
+      };
+      overlay.classList.remove('hidden');
+    } catch (e) {
+      console.error('openManualSuitEditor failed:', e);
+      showToast(t('common.op_fail'));
+    }
   }
 
   async function openManualItemEditor(kind, id) {

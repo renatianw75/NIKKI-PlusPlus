@@ -2050,7 +2050,7 @@ class CaptureController:
         row_pitch_est = max(40.0, cw_est * 1.15)
         grid_h = h_box * 0.79
         visible_rows = max(2.2, grid_h / row_pitch_est)
-        target_advance_rows = max(1.0, visible_rows * 0.52)
+        target_advance_rows = max(1.0, visible_rows * 0.50)
         target_advance_px = min(grid_h * 0.58, target_advance_rows * row_pitch_est)
         initial_steps = max(2, min(8, int(round(min(base_steps, 7) * (target_advance_rows / 3.2)))))
         return initial_steps, float(target_advance_px), float(grid_h)
@@ -2319,16 +2319,22 @@ class CaptureController:
                     )
                     if overshot:
                         back_steps = max(1, cur_steps // 2)
-                        self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=abs(scroll_delta), interval=step_interval)
-                        mid_img = self._grab_crisp_page(bbox, grid_rel, min_wait=scroll_delay, max_wait=0.62)
-                        if not self.stop_event.is_set():
-                            if _record_and_check(mid_img):
+                        # 大幅过冲（无重叠）时最多连续回滚 2 次找回漏掉的中间行
+                        max_backs = 2 if dy_px is None else 1
+                        for _b in range(max_backs):
+                            self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=abs(scroll_delta), interval=step_interval)
+                            mid_img = self._grab_crisp_page(bbox, grid_rel, min_wait=scroll_delay, max_wait=0.62)
+                            if not self.stop_event.is_set():
+                                if _record_and_check(mid_img):
+                                    break
+                            mid_dy = self._measure_vertical_scroll_px(prev_grid, mid_img.crop(grid_rel))
+                            if mid_dy is not None and mid_dy <= grid_h * 0.72:
                                 break
                         self._scroll_smooth(sx, sy, steps=back_steps, delta_per_step=scroll_delta, interval=step_interval)
                         self._sleep_interruptible(scroll_delay)
-                        cur_steps = max(2, int(round(cur_steps * 0.68)))
+                        cur_steps = max(2, int(round(cur_steps * 0.65)))
                         self._session_scroll_steps = cur_steps
-                        speedup_cooldown = 4
+                        speedup_cooldown = 6
                         prev_card_vecs = []
                         prev_card_streaks = []
             else:
@@ -2341,12 +2347,13 @@ class CaptureController:
                 cur_streaks = self._update_card_streaks(prev_card_vecs, prev_card_streaks, cur_card_vecs)
                 if speedup_cooldown > 0:
                     speedup_cooldown -= 1
-                if max(cur_streaks, default=0) >= 3 and speedup_cooldown == 0 and cur_steps < max_safe_steps:
-                    cur_steps = min(max_safe_steps, cur_steps + max(1, int(round(cur_steps * 0.25))))
+                # 收敛自动提速：仅在步数低于初始规划时允许温和 +1，杜绝高灵敏滚轮越拉越快漏行
+                if max(cur_streaks, default=0) >= 4 and speedup_cooldown == 0 and cur_steps < initial_steps:
+                    cur_steps = min(initial_steps, cur_steps + 1)
                     self._session_scroll_steps = cur_steps
-                    speedup_cooldown = 2
+                    speedup_cooldown = 4
                     cur_streaks = [1] * len(cur_streaks)
-                    self.status_cb(f"[{cname}] 同件连录 ≥3 次，本次临时小幅提速（步数 {cur_steps}）")
+                    self.status_cb(f"[{cname}] 滚动略慢，温和回调步数至 {cur_steps}")
                 prev_card_vecs = cur_card_vecs
                 prev_card_streaks = cur_streaks
 
@@ -2643,11 +2650,22 @@ class CaptureController:
                     no_move_cats = 0
                     prev_cat_first = None
                     prev_main_title: np.ndarray | None = None
+                    skipped_cats: list[str] = []
 
-                    # ===== 第一阶段：按固定顺序 1→7 精准录入七大主分区（发型 → 鞋子），支持偏位自动重扫校验 =====
-                    for cname in MAIN_CATEGORY_ORDER[:7]:
+                    # ===== 第一阶段：按固定顺序 1→7 精准录入七大主分区（发型 → 鞋子），每次切区前轻量重扫防漂移 =====
+                    for m_idx, cname in enumerate(MAIN_CATEGORY_ORDER[:7]):
                         if self.stop_event.is_set():
                             break
+                        if m_idx > 0 and finder.available():
+                            try:
+                                cur_side = ImageGrab.grab(bbox=bbox, all_screens=True)
+                                raw_live = finder.scan_main_icons(cur_side, bar_cx)
+                                if raw_live:
+                                    cm_live, y0_live, st_live = _fit_main_layout(raw_live)
+                                    if cm_live:
+                                        clean_main, main_y0, main_step = cm_live, y0_live, st_live
+                            except Exception:
+                                pass
                         rel_y = _predict_main_y(clean_main, main_y0, main_step, cname)
                         # 若目标过于贴近底边（极少数超矮屏），先轻滚左侧栏并重扫确认坐标
                         if rel_y > int(h_box * 0.89):
@@ -2667,21 +2685,23 @@ class CaptureController:
                         if self.stop_event.is_set():
                             break
 
-                        # 点击后标题未切换（非首区）：自动重扫侧栏图标精校坐标后重试 1 次
+                        # 点击后标题/网格均未切换（非首区）：最多重试 2 次重扫精校
                         cur_tmask = extract_title_mask(first_panel)
-                        if (
-                            prev_main_title is not None
-                            and title_iou(prev_main_title, cur_tmask) >= 0.86
-                            and prev_cat_first is not None
-                            and frame_diff(prev_cat_first, first_panel) < 2.2
-                        ):
+                        for _mtry in range(2):
+                            if (
+                                prev_main_title is None
+                                or prev_cat_first is None
+                                or title_iou(prev_main_title, cur_tmask) < 0.86
+                                or frame_diff(prev_cat_first, first_panel) >= 2.2
+                            ):
+                                break
                             raw_retry = finder.scan_main_icons(first_panel, bar_cx) if finder.available() else {}
                             if raw_retry:
                                 clean_main, main_y0, main_step = _fit_main_layout(raw_retry)
-                                rel_y2 = max(int(h_box * 0.12), min(int(h_box * 0.90), _predict_main_y(clean_main, main_y0, main_step, cname)))
-                                self._click_at(bar_x, y1 + rel_y2)
-                                first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
-                                cur_tmask = extract_title_mask(first_panel)
+                            rel_y2 = max(int(h_box * 0.12), min(int(h_box * 0.90), _predict_main_y(clean_main, main_y0, main_step, cname)))
+                            self._click_at(bar_x, y1 + rel_y2)
+                            first_panel = self._wait_page_settled(bbox, min_wait=click_delay + 0.05 * (_mtry + 1), max_wait=0.90)
+                            cur_tmask = extract_title_mask(first_panel)
 
                         if self.stop_event.is_set():
                             break
@@ -2984,8 +3004,9 @@ class CaptureController:
                                     probe_img = ImageGrab.grab(bbox=bbox, all_screens=True)
                                     tmask = extract_title_mask(probe_img)
 
-                                    # 误点出饰品区（如擦边点进妆容）-> 立即自愈重进饰品并重找当前子区！
-                                    if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
+                                    # 跨语言校验：改用侧栏饰品子图标群组判断是否仍在饰品区（不依赖中文标题前缀）
+                                    in_acc_now, _, _, _ = _is_in_accessories(probe_img)
+                                    if not in_acc_now:
                                         if allow_heal and acc_recoveries < 3:
                                             acc_recoveries += 1
                                             self.status_cb(f"检测到偏离饰品区，正在自动返回定位 [{target_name}]...")
@@ -3010,7 +3031,8 @@ class CaptureController:
                                         probe_img = ImageGrab.grab(bbox=bbox, all_screens=True)
                                         tmask = extract_title_mask(probe_img)
 
-                                    if title_prefix_iou(acc_prefix_mask, tmask) < 0.45:
+                                    in_acc_after, _, _, _ = _is_in_accessories(probe_img)
+                                    if not in_acc_after:
                                         return None
                                     if title_iou(prev_title_mask, tmask) >= 0.85:
                                         return None
@@ -3033,6 +3055,8 @@ class CaptureController:
 
                                     settled_img = _find_and_click_acc(target_idx, tname)
                                     if settled_img is None or self.stop_event.is_set():
+                                        if not self.stop_event.is_set():
+                                            skipped_cats.append(f"饰品/{tname}")
                                         continue
 
                                     prev_title_mask = extract_title_mask(settled_img)
@@ -3085,6 +3109,8 @@ class CaptureController:
                     self.status_cb("已中断（正在收尾匹配）")
                 else:
                     msg = f"录入完成（{elapsed:.0f}s · {cat_count}区/{total_saved}屏），正在收尾并发匹配..."
+                    if skipped_cats:
+                        msg += f"（未进入：{', '.join(skipped_cats)}，可切换单独区域补录）"
                     self.progress_cb(96.0, msg)
                     self.status_cb(f"录入完成 ({cat_count}区/{total_saved}屏)")
                 if self.finish_cb:
@@ -3495,6 +3521,7 @@ class CaptureController:
                             return settled
 
                         # 严格按「底妆 → 眉妆 → 睫毛 → 美瞳 → 唇妆」5 大单品顺序精准模板定位并录入
+                        mk_skipped_cats: list[str] = []
                         for target_name in MAKEUP_TARGET_ORDER:
                             if self.stop_event.is_set():
                                 break
@@ -3507,6 +3534,8 @@ class CaptureController:
 
                             settled_img = _find_and_click_makeup_sub(target_idx, target_name)
                             if settled_img is None or self.stop_event.is_set():
+                                if not self.stop_event.is_set():
+                                    mk_skipped_cats.append(f"妆容/{target_name}")
                                 continue
 
                             sub_dir = session_dir / target_name

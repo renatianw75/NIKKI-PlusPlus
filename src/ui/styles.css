@@ -50,6 +50,24 @@
   --font-serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "SimSun", Georgia, serif;
   --font-sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", monospace;
+  --grid-card-min: 126px;
+  --cloth-thumb-size: 72px;
+  --manual-card-min: 126px;
+  --manual-thumb-size: 68px;
+}
+
+[data-icon-size="medium"] {
+  --grid-card-min: 156px;
+  --cloth-thumb-size: 96px;
+  --manual-card-min: 152px;
+  --manual-thumb-size: 92px;
+}
+
+[data-icon-size="large"] {
+  --grid-card-min: 190px;
+  --cloth-thumb-size: 124px;
+  --manual-card-min: 184px;
+  --manual-thumb-size: 118px;
 }
 
 /* 主题 2：星夜祈愿（暗色 · 午夜星绒 + 香槟金 + 星雾粉） */
@@ -856,7 +874,7 @@ html, body {
 
 .wardrobe-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--grid-card-min, 126px), 1fr));
   gap: 10px;
   padding-bottom: 10px;
 }
@@ -922,8 +940,8 @@ html, body {
 }
 
 .cloth-thumb {
-  width: 72px;
-  height: 72px;
+  width: var(--cloth-thumb-size, 72px);
+  height: var(--cloth-thumb-size, 72px);
   object-fit: contain;
   margin-bottom: 6px;
 }
@@ -5330,7 +5348,7 @@ html, body {
 }
 .manual-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--manual-card-min, 126px), 1fr));
   gap: 10px;
 }
 .manual-card {
@@ -5340,14 +5358,14 @@ html, body {
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: rgba(var(--card-rgb), var(--card-alpha));
   cursor: pointer;
   gap: 4px;
   transition: transform .12s, border-color .15s;
 }
 .manual-card:hover { transform: translateY(-1px); border-color: var(--accent); }
-.manual-card.is-owned { border-color: rgba(214, 108, 137, 0.45); background: rgba(255, 248, 250, 0.9); }
-.manual-card-img-wrap { position: relative; width: 68px; height: 68px; display: flex; align-items: center; justify-content: center; }
+.manual-card.is-owned { border-color: var(--accent-border); background: var(--accent-soft); }
+.manual-card-img-wrap { position: relative; width: var(--manual-thumb-size, 68px); height: var(--manual-thumb-size, 68px); display: flex; align-items: center; justify-content: center; }
 .manual-card-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .manual-kind-tag {
   position: absolute;
@@ -5393,6 +5411,64 @@ html, body {
 .manual-item-hero { display: flex; align-items: center; gap: 14px; }
 .manual-item-hero img { width: 72px; height: 72px; object-fit: contain; border-radius: 12px; background: rgba(0, 0, 0, 0.04); padding: 4px; }
 .manual-item-name { font-size: 16px; font-weight: 700; color: var(--ink); }
+
+/* ==================== v1.2.1 Suits Catalog & Bulk Manual Entry ==================== */
+.suit-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 8px 9px;
+  border-radius: 10px;
+  background: rgba(var(--card-rgb), var(--card-alpha));
+  border: 1px solid var(--border);
+  cursor: pointer;
+  gap: 4px;
+  transition: transform 120ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.suit-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-card); border-color: var(--accent-border); }
+.suit-card.is-complete { border-color: var(--gold-border); box-shadow: inset 0 0 0 1px var(--gold-soft); }
+.suit-card.is-partial { border-color: var(--accent-border); }
+.suit-progress-pill {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--control-bg);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+}
+.suit-card.is-complete .suit-progress-pill { background: var(--gold-soft); color: var(--gold); border-color: var(--gold-border); }
+.suit-card.is-partial .suit-progress-pill { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+.suit-batch-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.manual-suit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.manual-suit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(var(--card-rgb), var(--card-alpha));
+}
+.manual-suit-row img { width: 42px; height: 42px; object-fit: contain; border-radius: 6px; background: var(--control-bg); }
+.manual-suit-row-info { flex: 1; min-width: 0; }
+.manual-suit-row-name { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.manual-suit-row-cat { font-size: 10.5px; color: var(--ink-muted); }
+.manual-suit-row-ctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.manual-suit-row-ctrls label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.manual-suit-row-ctrls select { font-size: 11px; padding: 2px 5px; border-radius: 6px; border: 1px solid var(--border); background: var(--input-bg); color: var(--ink); }
+.manual-mode-seg { margin-right: 8px; }
 .manual-item-sub { font-size: 12px; color: var(--ink-muted); margin-top: 3px; }
 .manual-var-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
 .manual-var-card {
@@ -5404,7 +5480,7 @@ html, body {
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: #fff;
+  background: rgba(var(--card-rgb), var(--card-alpha));
   cursor: pointer;
 }
 .manual-var-card input { position: absolute; top: 6px; left: 6px; }
