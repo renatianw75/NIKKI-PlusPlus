@@ -5554,7 +5554,7 @@ select option,
   padding: 9px 12px;
   border-radius: 10px;
   border: 1px solid var(--border, rgba(236, 72, 153, 0.3));
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--surface-strong, rgba(255, 255, 255, 0.72));
   font-size: 13px;
   color: var(--ink, #3f2232);
 }
@@ -5566,7 +5566,7 @@ select option,
   padding: 9px 8px;
   border-radius: 10px;
   border: 1px solid var(--border, rgba(236, 72, 153, 0.25));
-  background: rgba(255, 255, 255, 0.52);
+  background: var(--surface, rgba(255, 255, 255, 0.52));
   cursor: pointer;
   font-size: 13px;
   font-weight: 500;

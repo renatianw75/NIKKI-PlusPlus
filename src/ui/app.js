@@ -253,6 +253,12 @@
     return v !== k ? v : sg;
   }
 
+  function regionLabel(code) {
+    const k = String(code || 'cn').toLowerCase();
+    const v = t(`region.${k}`);
+    return v && v !== `region.${k}` ? v : k.toUpperCase();
+  }
+
   function renderFilterCategorySelects() {
     const rawC = (state.filterOptions && state.filterOptions.rawCategories) || [];
     const rawM = (state.filterOptions && state.filterOptions.rawMkCategories) || [];
@@ -859,7 +865,7 @@
       return `<select class="wh-container-select" disabled title="${escapeHtml(t('wh.box_need_first'))}"><option value="">${escapeHtml(t('wh.no_container_opt'))}</option></select>`;
     }
     const opts = cons.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
-    return `<select class="wh-container-select" data-add-box-kind="${escapeHtml(kind)}" data-add-box-id="${escapeHtml(id)}" title="加入集装箱分组"><option value="">加入集装箱</option>${opts}</select>`;
+    return `<select class="wh-container-select" data-add-box-kind="${escapeHtml(kind)}" data-add-box-id="${escapeHtml(id)}" title="${escapeHtml(t('wh.join_container_title'))}"><option value="">${escapeHtml(t('wh.join_container_short'))}</option>${opts}</select>`;
   }
 
   function renderActiveFilterBar(scope) {
@@ -883,17 +889,17 @@
     const chips = [];
     sec1.forEach((r) => {
       chips.push(
-        `<button class="active-chip is-rarity" type="button" data-rm-scope="${scope}" data-rm-sec="1" data-rm-val="${escapeHtml(r)}" title="点击移除">${escapeHtml(r)}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip is-rarity" type="button" data-rm-scope="${scope}" data-rm-sec="1" data-rm-val="${escapeHtml(r)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(r)}<span class="active-chip-x">×</span></button>`
       );
     });
-    sec2.forEach((t) => {
+    sec2.forEach((tg) => {
       chips.push(
-        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="2" data-rm-val="${escapeHtml(t)}" title="点击移除">${escapeHtml(t)}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="2" data-rm-val="${escapeHtml(tg)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(tg)}<span class="active-chip-x">×</span></button>`
       );
     });
     sec3.forEach((g) => {
       chips.push(
-        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="3" data-rm-val="${escapeHtml(g)}" title="点击移除">来源:${escapeHtml(g)}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="3" data-rm-val="${escapeHtml(g)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(t('common.source_chip', { val: g }))}<span class="active-chip-x">×</span></button>`
       );
     });
     chipsBox.innerHTML = chips.join('');
@@ -1167,7 +1173,7 @@
           <div class="cloth-card" data-mk-unmatched-id="${escapeHtml(it.id)}">
             <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
             <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
-            <div class="cloth-meta mono">最高分 ${(it.best_score || 0).toFixed(2)}</div>
+            <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
           </div>
         `;
       }
@@ -1200,7 +1206,7 @@
     return `
       <div class="detail-section">
         <div class="detail-sec-head">
-          <h3 class="detail-sec-title">获取信息</h3>
+          <h3 class="detail-sec-title">${escapeHtml(t('detail.source_info'))}</h3>
         </div>
         ${body}
       </div>
@@ -1241,15 +1247,15 @@
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
           <h2 class="detail-title is-renamable" data-detail-ren-kind="makeup" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: d.name }))}">${escapeHtml(d.display_name || d.name)}</h2>
-          <div class="detail-suit">所属妆容套：${escapeHtml(d.set_name)}</div>
+          <div class="detail-suit">${escapeHtml(t('detail.makeup_set_label', { name: d.set_name }))}</div>
           <div class="detail-tags">${badgesHtml}</div>
         </div>
       </div>
       ${setHtml ? `
         <div class="detail-section">
           <div class="detail-sec-head">
-            <h3 class="detail-sec-title">同套妆容部件</h3>
-            <span class="detail-sec-sub">点击部件可快速查看详情</span>
+            <h3 class="detail-sec-title">${escapeHtml(t('detail.same_set_makeup'))}</h3>
+            <span class="detail-sec-sub">${escapeHtml(t('detail.click_piece_hint'))}</span>
           </div>
           <div class="variant-strip">${setHtml}</div>
         </div>
@@ -1430,33 +1436,33 @@
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
-          <div class="detail-kicker">妆容未匹配 · ${escapeHtml(u.id)}</div>
-          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || t('common.unknown'))}</h2>
+          <div class="detail-kicker">${escapeHtml(t('detail.unmatched_mk_kicker', { id: u.id }))}</div>
+          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: u.detected_category || t('common.unknown') }))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
       <div class="unmatched-compare">
         <div class="unmatched-box">
-          <div class="detail-sec-title">游戏录入原图</div>
+          <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
           <img src="${u.crop_url}" alt="">
         </div>
         <div class="unmatched-box">
-          <div class="detail-sec-title">妆容库最接近候选</div>
+          <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_mk_guess'))}</div>
           ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
           <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
-          <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
+          <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
       </div>
       <div class="unmatched-repair-actions">
         ${hasGuess ? `<button id="btn-um-mk-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
-        <button id="btn-um-mk-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
-        <button id="btn-um-mk-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
+        <button id="btn-um-mk-toggle-pick" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('detail.manual_assign'))}</button>
+        <button id="btn-um-mk-ignore" class="btn btn-danger-soft btn-sm" type="button">${escapeHtml(t('detail.ignore_remove'))}</button>
       </div>
       <div id="um-mk-picker-panel" class="unmatched-picker-panel hidden">
         <div class="um-picker-filters">
           <select id="um-mk-cat-sel" class="um-select"></select>
           <input id="um-mk-search" class="um-input" type="text" placeholder="${escapeHtml(t('unmatched.search_mk_ph'))}">
-          <button id="btn-um-mk-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
+          <button id="btn-um-mk-search" class="btn btn-secondary btn-xs" type="button">${escapeHtml(t('common.search'))}</button>
         </div>
         <div id="um-mk-results" class="um-picker-grid"></div>
         <div id="um-mk-selected-bar" class="um-selected-bar hidden"></div>
@@ -1544,7 +1550,7 @@
           bar.classList.remove('hidden');
           bar.innerHTML = `
             <span>${escapeHtml(t('common.selected_prefix'))}<b>${escapeHtml(pickedMk.name)}</b></span>
-            <button id="btn-um-mk-confirm-pick" class="btn btn-primary btn-xs" type="button">确认指定匹配</button>
+            <button id="btn-um-mk-confirm-pick" class="btn btn-primary btn-xs" type="button">${escapeHtml(t('detail.confirm_manual_assign'))}</button>
           `;
           $('btn-um-mk-confirm-pick').addEventListener('click', async () => {
             const ok = await confirmWithAccountPref(
@@ -1632,7 +1638,7 @@
           <div class="cloth-card" data-unmatched-id="${escapeHtml(it.id)}">
             <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
             <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
-            <div class="cloth-meta mono">最高分 ${(it.best_score || 0).toFixed(2)}</div>
+            <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
           </div>
         `;
       }
@@ -1754,24 +1760,24 @@
   function buildCustomParamsEditorHtml(cp) {
     const p = defaultCustomParams(cp);
     return `
-      <div class="detail-edit-title">可自定义配饰参数记录</div>
+      <div class="detail-edit-title">${escapeHtml(t('detail.param_editor_title'))}</div>
       <div class="param-editor-grid">
-        <div class="param-group-label">缩放比例（%）</div>
+        <div class="param-group-label">${escapeHtml(t('detail.param_scale_pct'))}</div>
         <label class="param-field"><span>X</span><input type="number" step="1" data-p-vec="scale" data-p-axis="x" value="${p.scale.x}"></label>
         <label class="param-field"><span>Y</span><input type="number" step="1" data-p-vec="scale" data-p-axis="y" value="${p.scale.y}"></label>
         <label class="param-field"><span>Z</span><input type="number" step="1" data-p-vec="scale" data-p-axis="z" value="${p.scale.z}"></label>
-        <div class="param-group-label">位移偏移（XYZ）</div>
+        <div class="param-group-label">${escapeHtml(t('detail.param_translation_xyz'))}</div>
         <label class="param-field"><span>X</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="x" value="${p.translation.x}"></label>
         <label class="param-field"><span>Y</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="y" value="${p.translation.y}"></label>
         <label class="param-field"><span>Z</span><input type="number" step="0.1" data-p-vec="translation" data-p-axis="z" value="${p.translation.z}"></label>
-        <div class="param-group-label">旋转角度（°）</div>
+        <div class="param-group-label">${escapeHtml(t('detail.param_rotation_deg'))}</div>
         <label class="param-field"><span>X</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="x" value="${p.rotation.x}"></label>
         <label class="param-field"><span>Y</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="y" value="${p.rotation.y}"></label>
         <label class="param-field"><span>Z</span><input type="number" step="0.5" data-p-vec="rotation" data-p-axis="z" value="${p.rotation.z}"></label>
       </div>
       <div class="param-flags-row">
-        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="hidden"${p.hidden ? ' checked' : ''}> 隐藏</label>
-        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="cloth_match"${p.cloth_match ? ' checked' : ''}> 自动贴合</label>
+        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="hidden"${p.hidden ? ' checked' : ''}> ${escapeHtml(t('detail.param_hidden'))}</label>
+        <label class="picker-owned-chk"><input type="checkbox" data-p-flag="cloth_match"${p.cloth_match ? ' checked' : ''}> ${escapeHtml(t('detail.param_auto_fit'))}</label>
       </div>
       <input type="text" class="param-note-input" data-p-note maxlength="120" value="${escapeHtml(p.note)}" placeholder="${escapeHtml(t('wh.param_note_ph'))}">
     `;
@@ -1854,26 +1860,26 @@
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
-          <div class="detail-kicker"><span>仓库搭配码</span><span>·</span><span>空部件位置</span></div>
+          <div class="detail-kicker"><span>${escapeHtml(t('warehouse.title'))} · ${escapeHtml(t('wh.tab_codes'))}</span><span>·</span><span>${escapeHtml(t('detail.picker_empty_kicker'))}</span></div>
           <div class="detail-title-row">
-            <h2 class="detail-title">选择要填入的部件</h2>
+            <h2 class="detail-title">${escapeHtml(t('detail.picker_empty_title'))}</h2>
           </div>
-          <div class="detail-suit">已自动应用游戏部位互斥规则（连衣裙与上衣/下装互斥，同部位仅保留一件）</div>
+          <div class="detail-suit">${escapeHtml(t('detail.picker_mutex_note'))}</div>
         </div>
       </div>
       <div class="detail-edit-panel">
         <div class="picker-source-tabs">
-          <button class="picker-source-tab active" type="button" data-picker-tab="catalog">总库挑选</button>
-          <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
+          <button class="picker-source-tab active" type="button" data-picker-tab="catalog">${escapeHtml(t('detail.picker_tab_catalog'))}</button>
+          <button class="picker-source-tab" type="button" data-picker-tab="snapshots">${escapeHtml(t('detail.picker_tab_snapshots'))}</button>
         </div>
         <div class="picker-controls">
           <input id="detail-picker-search" type="text" placeholder="${escapeHtml(t('wh.picker_search_ph'))}">
           <select id="detail-picker-cat">${catOpts}</select>
-          <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+          <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> ${escapeHtml(t('detail.picker_owned_only'))}</label>
         </div>
         <div id="detail-picker-grid" class="picker-grid"></div>
         <div class="detail-edit-actions">
-          <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">关闭</button>
+          <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('common.close'))}</button>
         </div>
       </div>
     `;
@@ -2063,14 +2069,14 @@
     const hasPalettes = (d.unlocked_palettes && d.unlocked_palettes.length) || (d.locked_palettes && d.locked_palettes.length);
 
     const pencilBtnHtml = isEditable
-      ? `<button id="btn-detail-pencil" class="icon-pencil-btn sm${isEditing ? ' active' : ''}" type="button" title="${isEditing ? '完成/收起编辑' : (isWhCode ? '编辑部件（更换/色盘高亮/配饰参数）' : '编辑并保存为新状态副本')}">${PENCIL_SVG}</button>`
+      ? `<button id="btn-detail-pencil" class="icon-pencil-btn sm${isEditing ? ' active' : ''}" type="button" title="${escapeHtml(isEditing ? t('detail.pencil_done') : (isWhCode ? t('detail.pencil_edit_code') : t('detail.pencil_edit_copy')))}">${PENCIL_SVG}</button>`
       : '';
     const subBtnHtml = (isWhCode && c.canSub && c.subItem)
       ? `<button id="btn-detail-open-sub" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t(c.adoptedInfo ? 'wh.detail_change_sub' : 'wh.detail_open_sub'))}</button>`
       : '';
     const adoptedBannerHtml = (isWhCode && c.adoptedInfo)
       ? `<div class="detail-adopted-banner">
-          <div><strong>已采纳平替方案</strong> · 原搭配部件：${escapeHtml(c.origName || c.adoptedInfo.target_name || '')}</div>
+          <div><strong>${escapeHtml(t('detail.adopted_sub_banner'))}</strong> · ${escapeHtml(t('detail.orig_part_label', { name: c.origName || c.adoptedInfo.target_name || '' }))}</div>
           ${c.adoptedInfo.sub_dye_advice_text ? `<div class="detail-adopted-dye">${escapeHtml(t('wh.detail_dye_advice', { text: c.adoptedInfo.sub_dye_advice_text }))}</div>` : ''}
         </div>`
       : '';
@@ -2087,15 +2093,15 @@
           return `<option value="${escapeHtml(cat)}"${dis ? ' disabled' : ''}>${escapeHtml(cat)}${dis ? `（${escapeHtml(exInfo.reasons[cat])}）` : ''}</option>`;
         }).join('');
         pickerBlock = `
-          <div class="detail-edit-title">更换部件（已启用游戏部位互斥校验）</div>
+          <div class="detail-edit-title">${escapeHtml(t('detail.picker_replace_title'))}</div>
           <div class="picker-source-tabs">
-            <button class="picker-source-tab active" type="button" data-picker-tab="catalog">总库挑选</button>
-            <button class="picker-source-tab" type="button" data-picker-tab="snapshots">从快照挑选</button>
+            <button class="picker-source-tab active" type="button" data-picker-tab="catalog">${escapeHtml(t('detail.picker_tab_catalog'))}</button>
+            <button class="picker-source-tab" type="button" data-picker-tab="snapshots">${escapeHtml(t('detail.picker_tab_snapshots'))}</button>
           </div>
           <div class="picker-controls">
             <input id="detail-picker-search" type="text" placeholder="${escapeHtml(t('wh.picker_search_ph'))}">
             <select id="detail-picker-cat">${catOpts}</select>
-            <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> 仅已拥有</label>
+            <label id="detail-picker-owned-wrap" class="picker-owned-chk"><input id="detail-picker-owned" type="checkbox"> ${escapeHtml(t('detail.picker_owned_only'))}</label>
           </div>
           <div id="detail-picker-grid" class="picker-grid"></div>
         `;
@@ -2109,7 +2115,7 @@
           ${pickerBlock}
           ${accBlock}
           <div class="detail-edit-actions">
-            <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">取消</button>
+            <button id="btn-detail-edit-cancel" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('common.cancel'))}</button>
             <button id="btn-detail-edit-save" class="btn btn-primary btn-sm" type="button">${saveLabel}</button>
           </div>
         </div>
@@ -2120,12 +2126,12 @@
       if (rg) {
         editPanelHtml = `
           <div class="detail-section">
-            <div class="detail-sec-head"><h3 class="detail-sec-title">已记录的配饰参数</h3></div>
+            <div class="detail-sec-head"><h3 class="detail-sec-title">${escapeHtml(t('detail.recorded_params'))}</h3></div>
             <div class="hover-param-card">
               <div class="hover-param-title"><span>${escapeHtml(rg.label)}</span><span>${rg.hidden ? t('common.hidden') : t('common.shown')}</span></div>
-              <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
-              <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
-              <div class="hover-param-kv"><span>旋转</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
+              <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_scale_short'))}</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
+              <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_translation_short'))}</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
+              <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_rotation_short'))}</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
               ${rg.cloth_match === null ? '' : `<div class="hover-param-kv"><span>${escapeHtml(t('code_helper.auto_fit'))}</span><span>${escapeHtml(t(rg.cloth_match ? 'common.on' : 'common.off'))}</span></div>`}
             </div>
           </div>
@@ -2157,7 +2163,7 @@
             ${pencilBtnHtml}
             ${subBtnHtml}
           </div>
-          <div class="detail-suit">所属套装：${escapeHtml(d.suit_display)}</div>
+          <div class="detail-suit">${escapeHtml(t('detail.suit_label', { name: d.suit_display }))}</div>
           <div class="detail-tags">${badgesHtml}${tagsHtml}</div>
         </div>
       </div>
@@ -2168,8 +2174,8 @@
       ${d.variants && d.variants.length ? `
         <div class="detail-section">
           <div class="detail-sec-head">
-            <h3 class="detail-sec-title">形态拥有情况</h3>
-            <span class="detail-sec-sub">点击形态可切换左侧大图预览</span>
+            <h3 class="detail-sec-title">${escapeHtml(t('detail.variants_title'))}</h3>
+            <span class="detail-sec-sub">${escapeHtml(t('detail.click_variant_hint'))}</span>
           </div>
           <div class="variant-strip">${variantsHtml}</div>
         </div>
@@ -2319,33 +2325,33 @@
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
-          <div class="detail-kicker">未匹配记录 · ${escapeHtml(u.id)}</div>
-          <h2 class="detail-title">来源分区：${escapeHtml(u.detected_category || t('common.unknown'))}</h2>
+          <div class="detail-kicker">${escapeHtml(t('detail.unmatched_cloth_kicker', { id: u.id }))}</div>
+          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: u.detected_category || t('common.unknown') }))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
       <div class="unmatched-compare">
         <div class="unmatched-box">
-          <div class="detail-sec-title">游戏录入原图</div>
+          <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
           <img src="${u.crop_url}" alt="">
         </div>
         <div class="unmatched-box">
-          <div class="detail-sec-title">总库最接近候选</div>
+          <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_guess'))}</div>
           ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
           <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
-          <div class="cloth-meta mono">最高分 ${(u.best_score || 0).toFixed(3)}</div>
+          <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
       </div>
       <div class="unmatched-repair-actions">
         ${hasGuess ? `<button id="btn-um-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
-        <button id="btn-um-toggle-pick" class="btn btn-secondary btn-sm" type="button">手动指定匹配</button>
-        <button id="btn-um-ignore" class="btn btn-danger-soft btn-sm" type="button">忽略并移除</button>
+        <button id="btn-um-toggle-pick" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('detail.manual_assign'))}</button>
+        <button id="btn-um-ignore" class="btn btn-danger-soft btn-sm" type="button">${escapeHtml(t('detail.ignore_remove'))}</button>
       </div>
       <div id="um-picker-panel" class="unmatched-picker-panel hidden">
         <div class="um-picker-filters">
           <select id="um-cat-sel" class="um-select"></select>
           <input id="um-search" class="um-input" type="text" placeholder="${escapeHtml(t('unmatched.search_cloth_ph'))}">
-          <button id="btn-um-search" class="btn btn-secondary btn-xs" type="button">搜索</button>
+          <button id="btn-um-search" class="btn btn-secondary btn-xs" type="button">${escapeHtml(t('common.search'))}</button>
         </div>
         <div id="um-tag-chips" class="manual-chips-wrap manual-chips-scroll um-tag-row"></div>
         <div id="um-results" class="um-picker-grid"></div>
@@ -2435,12 +2441,12 @@
             <div class="um-sel-info">
               <span>${escapeHtml(t('common.selected_prefix'))}<b>${escapeHtml(pickedItem.name)}</b></span>
               <div class="um-var-row">
-                <label class="um-var-chk"><input type="checkbox" data-var-chk="base" checked><span>原色</span></label>
+                <label class="um-var-chk"><input type="checkbox" data-var-chk="base" checked><span>${escapeHtml(t('variant.base'))}</span></label>
                 ${pickedItem.has_glow_up ? `<label class="um-var-chk"><input type="checkbox" data-var-chk="glow"><span>${escapeHtml(t('variant.glow'))}</span></label>` : ''}
                 ${evoChecks.join('')}
               </div>
             </div>
-            <button id="btn-um-confirm-pick" class="btn btn-primary btn-xs" type="button">确认指定匹配</button>
+            <button id="btn-um-confirm-pick" class="btn btn-primary btn-xs" type="button">${escapeHtml(t('detail.confirm_manual_assign'))}</button>
           `;
           const getVals = _bindClothVariantChecks(bar);
           $('btn-um-confirm-pick').addEventListener('click', async () => {
@@ -2882,7 +2888,7 @@
         <div class="code-section-block">
           <div class="code-section-title">
             <span>${escapeHtml(t('code_helper.clothes_sec'))}</span>
-            <span class="mono">${clothes.length} 件</span>
+            <span class="mono">${escapeHtml(t('common.count_pieces', { n: clothes.length }))}</span>
           </div>
           <div class="code-tile-grid">
             ${clothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}
@@ -2895,7 +2901,7 @@
         <div class="code-section-block">
           <div class="code-section-title">
             <span>${escapeHtml(t('code_helper.makeup_sec'))}</span>
-            <span class="mono">${makeups.length} 件</span>
+            <span class="mono">${escapeHtml(t('common.count_pieces', { n: makeups.length }))}</span>
           </div>
           <div class="code-tile-grid">
             ${makeups.map((it) => buildOutfitTileHtml(it, scope)).join('')}
@@ -3061,7 +3067,7 @@
       : '';
     const matchHtml = `
       <div class="hover-match-box ${escapeHtml(it.match_status || 'ok')}">
-        <div class="hover-match-title">匹配结果：${escapeHtml(it.match_label || t('common.owned'))}</div>
+        <div class="hover-match-title">${escapeHtml(t('code.match_result_label', { label: it.match_label || t('common.owned') }))}</div>
         ${reasonsHtml}
       </div>
     `;
@@ -3128,9 +3134,9 @@
               <span>${escapeHtml(rg.label)}</span>
               <span>${rg.hidden ? t('common.hidden') : t('common.shown')}</span>
             </div>
-            <div class="hover-param-kv"><span>缩放</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
-            <div class="hover-param-kv"><span>位移</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
-            <div class="hover-param-kv"><span>旋转</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
+            <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_scale_short'))}</span><span class="mono">${escapeHtml(rg.scale_text)}</span></div>
+            <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_translation_short'))}</span><span class="mono">${escapeHtml(rg.translation_text)}</span></div>
+            <div class="hover-param-kv"><span>${escapeHtml(t('detail.param_rotation_short'))}</span><span class="mono">${escapeHtml(rg.rotation_text)}</span></div>
             ${clothMatchTxt}
           </div>
         `;
@@ -3346,7 +3352,7 @@
                     <div class="wh-container-item-name">${escapeHtml(it.display_name)}</div>
                     <div class="wh-container-item-sub">${escapeHtml(it.sub_label || '')}</div>
                   </div>
-                  <button class="btn btn-danger-ghost btn-sm" type="button" data-box-rm-cid="${escapeHtml(con.id)}" data-box-rm-kind="${escapeHtml(it.kind)}" data-box-rm-id="${escapeHtml(it.id)}">移出</button>
+                  <button class="btn btn-danger-ghost btn-sm" type="button" data-box-rm-cid="${escapeHtml(con.id)}" data-box-rm-kind="${escapeHtml(it.kind)}" data-box-rm-id="${escapeHtml(it.id)}">${escapeHtml(t('wh.box_remove_item'))}</button>
                 </div>
               `).join('') : `<div class="source-empty">${escapeHtml(t('wh.box_empty_rows'))}</div>`}
             </div>`
@@ -3357,13 +3363,13 @@
               <div class="wh-container-name is-renamable" data-box-ren-id="${escapeHtml(con.id)}" data-box-ren-name="${escapeHtml(con.name)}" title="${escapeHtml(t('wh.rename_container_prompt'))}">${escapeHtml(con.name)}</div>
               <div class="wh-container-head-right">
                 <button class="icon-pencil-btn sm${con.note ? ' has-note' : ''}" type="button" data-box-note-id="${escapeHtml(con.id)}" data-box-note-name="${escapeHtml(con.name)}" title="${escapeHtml(t('wh.box_notepad_title'))}">${PENCIL_SVG}</button>
-                <span class="wh-pill adopted mono">${con.item_count || 0} 项</span>
+                <span class="wh-pill adopted mono">${escapeHtml(t('wh.box_item_count', { n: con.item_count || 0 }))}</span>
               </div>
             </div>
             <div class="wh-preview-strip">${prevs}${extra > 0 ? `<span class="wh-preview-more mono">+${extra}</span>` : ''}</div>
             <div class="wh-card-actions">
               <button class="btn btn-primary btn-sm" type="button" data-box-toggle="${escapeHtml(con.id)}">${escapeHtml(t(expanded ? 'wh.box_collapse' : 'wh.box_view'))}</button>
-              <button class="btn btn-danger-ghost btn-sm" type="button" data-box-del="${escapeHtml(con.id)}" data-box-name="${escapeHtml(con.name)}">删除集装箱</button>
+              <button class="btn btn-danger-ghost btn-sm" type="button" data-box-del="${escapeHtml(con.id)}" data-box-name="${escapeHtml(con.name)}">${escapeHtml(t('wh.box_delete'))}</button>
             </div>
             ${rowsHtml}
           </article>
@@ -3516,10 +3522,10 @@
             <span class="mono">${escapeHtml(t('wh.saved_at', { t: timeStr }))}</span>
           </div>
           <div class="wh-card-actions">
-            <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">查看</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-wh-action="edit">备注</button>
+            <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">${escapeHtml(t('common.view'))}</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-wh-action="edit">${escapeHtml(t('wh.note_btn'))}</button>
             ${buildContainerSelect(boxKind, recKey)}
-            <button class="btn btn-danger-ghost btn-sm" type="button" data-wh-action="delete">删除</button>
+            <button class="btn btn-danger-ghost btn-sm" type="button" data-wh-action="delete">${escapeHtml(t('common.delete'))}</button>
           </div>
         </article>
       `;
@@ -3869,7 +3875,7 @@
         ${tagPills.length ? `<div class="hover-tags-row" style="margin-top:1px;">${tagPills.join('')}</div>` : ''}
         ${swatchesHtml}
       </div>
-      <button class="btn btn-secondary btn-sm" type="button" data-sub-open-detail="${escapeHtml(it.base_id || it.id_str || '')}" data-sub-is-makeup="${isMk ? '1' : '0'}">图鉴详情</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-sub-open-detail="${escapeHtml(it.base_id || it.id_str || '')}" data-sub-is-makeup="${isMk ? '1' : '0'}">${escapeHtml(t('common.show_more_detail'))}</button>
     `;
   }
 
@@ -3986,7 +3992,7 @@
           <div class="sub-info">
             <div class="sub-name-row">
               <span class="sub-name">${escapeHtml(sub.name)}</span>
-              <span class="sub-form-pill">可用 · ${escapeHtml(sub.variant_label)}</span>
+              <span class="sub-form-pill">${escapeHtml(t('common.available_variant', { label: sub.variant_label }))}</span>
               ${adoptedTagHtml}
             </div>
             <div class="sub-meta-line">${metaItems.join(' ')}</div>
@@ -6090,6 +6096,9 @@
         const verTip = t('update.latest_tip', { v: info.latest_version || info.app_version || '' });
         const dataTip = info.latest_data_version ? t('update.data_tip', { v: info.latest_data_version }) : '';
         btnEl.title = verTip + dataTip;
+      } else if (info && (info.ok === false || info.status === 'check_failed')) {
+        btnEl.textContent = t('home.update_check_failed');
+        btnEl.title = (info && info.message) || t('update.click_check');
       } else {
         btnEl.classList.add('is-latest');
         btnEl.textContent = t('home.up_to_date');
@@ -6558,7 +6567,7 @@
         <button type="button" class="manual-card ${it.owned ? 'is-owned' : ''}" data-kind="${it.kind}" data-id="${escapeHtml(it.id)}">
           <div class="manual-card-img-wrap">
             <img src="${it.thumb_url}" loading="lazy" alt="">
-            <span class="manual-kind-tag">${it.kind === 'makeup' ? '妆' : '衣'}</span>
+            <span class="manual-kind-tag">${escapeHtml(t(it.kind === 'makeup' ? 'common.kind_makeup_short' : 'common.kind_cloth_short'))}</span>
           </div>
           <div class="manual-card-name">${escapeHtml(it.name)}</div>
           <div class="manual-card-cat">${escapeHtml(it.category_name)}</div>

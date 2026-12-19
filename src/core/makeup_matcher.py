@@ -826,7 +826,38 @@ class StreamingMakeupMatcher:
         unmatched: list[dict[str, Any]] = []
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
+        card_owned_flags: list[bool] = []
         scanned = 0
+
+        # 更新录入首屏跨区自检：若当前屏在预期妆容分区内高置信命中极低，尝试视觉投票切换真实分区
+        eff_cat = cat_name
+        if not prev_vecs and len(crops) >= 2 and s_gids is not None:
+            hi_probe = 0
+            probe_scores: list[float] = []
+            for pcrop in crops[:6]:
+                c48p = _card_to_48(pcrop)
+                qvp = c48p[_MM_3]
+                qvp = qvp - qvp.mean()
+                qvpn = float(np.linalg.norm(qvp))
+                qvp = (qvp / qvpn).astype(np.float32) if qvpn > 1e-5 else np.zeros_like(qvp, dtype=np.float32)
+                _, psc, _ = _match_one_makeup_card(c48p, qvp, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                probe_scores.append(float(psc))
+                if psc >= 0.72:
+                    hi_probe += 1
+            if probe_scores and (hi_probe / len(probe_scores) < 0.45):
+                re_cat = _detect_makeup_folder_cat(
+                    [page_path], f"probe_{cat_name}", spans, self._ids, self._by_id,
+                    self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha,
+                )
+                if re_cat and re_cat != cat_name and re_cat in self._cat_masks_np:
+                    eff_cat = re_cat
+                    sub_idx = self._cat_masks_np[re_cat]
+                    s_dark = np.ascontiguousarray(self._f_dark[sub_idx])
+                    s_gold = np.ascontiguousarray(self._f_gold[sub_idx])
+                    s_edge = np.ascontiguousarray(self._f_edge[sub_idx])
+                    s_rgb = np.ascontiguousarray(self._all_rgb[sub_idx])
+                    s_alpha = np.ascontiguousarray(self._all_alpha[sub_idx])
+                    s_gids = sub_idx
 
         for crop in crops:
             scanned += 1
@@ -850,23 +881,31 @@ class StreamingMakeupMatcher:
             inf = self._by_id[mid]
             if bs >= self.threshold or rescue:
                 if mid in self._existing_ids:
+                    card_owned_flags.append(True)
                     if bs >= 0.72:
                         strong_owned_hits.add(mid)
                     elif bs >= 0.64:
                         mid_owned_hits.add(mid)
                     continue
+                card_owned_flags.append(False)
                 matches.append((mid, bs))
             else:
+                card_owned_flags.append(False)
                 unmatched.append(
                     {
                         "crop": crop, "q_vec": qv, "source_folder": page_path.parent.name,
-                        "detected_category": cat_name, "source_page": page_path.name,
+                        "detected_category": eff_cat, "source_page": page_path.name,
                         "best_guess_id": mid, "best_guess_name": inf["name"],
                         "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                     }
                 )
 
-        hit_existing = (len(strong_owned_hits) >= 1) or (len(mid_owned_hits) >= 2)
+        tail_both_owned = len(card_owned_flags) >= 2 and all(card_owned_flags[-2:])
+        hit_existing = (
+            (len(strong_owned_hits) >= 3)
+            or (len(strong_owned_hits) >= 2 and tail_both_owned)
+            or ((len(strong_owned_hits) + len(mid_owned_hits)) >= 3 and tail_both_owned)
+        )
 
         self._inc_prev_vecs[cat_name] = cur_vecs
         with self._lock:

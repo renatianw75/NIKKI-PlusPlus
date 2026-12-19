@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -128,8 +128,10 @@ def _download_range_adaptive(
         raise last_exc
 
     total_mb = total / (1024 * 1024)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        pending: set[concurrent.futures.Future] = set()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+    pending: set[concurrent.futures.Future] = set()
+    aborted_early = False
+    try:
         while next_q < total_chunks or pending:
             while next_q < total_chunks and len(pending) < cur_workers:
                 ci, st, en = ranges[next_q]
@@ -141,7 +143,10 @@ def _download_range_adaptive(
             for fut in done:
                 ci, data, had_error = fut.result()
                 if len(data) == total and ci == 0 and total_chunks > 1:
-                    # 服务端忽略 Range 返回整包
+                    # 服务端忽略 Range 返回整包：立即取消其余分片并快速返回
+                    aborted_early = True
+                    for pf in pending:
+                        pf.cancel()
                     return data
                 parts[ci] = data
                 with lock:
@@ -166,6 +171,11 @@ def _download_range_adaptive(
                             pct,
                             f"多线程下载 {pct}% ({got_mb:.1f}/{total_mb:.1f} MB · {speed_mb:.1f} MB/s)",
                         )
+    finally:
+        if aborted_early:
+            for pf in pending:
+                pf.cancel()
+        pool.shutdown(wait=not aborted_early, cancel_futures=True)
     blob = b"".join(parts)
     if len(blob) != total:
         return None
@@ -377,7 +387,8 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
 
     if remote is None:
         base["ok"] = False
-        base["status"] = "up_to_date"
+        base["status"] = "check_failed"
+        base["label"] = "检查失败"
         base["message"] = f"检查更新失败：{last_exc}"
         return base
 

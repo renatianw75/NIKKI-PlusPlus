@@ -1,4 +1,4 @@
-v1.2.1 Release Notes:
-1. Hardened Capture & Matching Engine: Added first-page visual category verification with automatic cross-category re-matching, language-agnostic accessory/makeup navigation with click retries, tighter scroll stepping, and overshoot recovery to reduce missed or misplaced items.
-2. Suits View & Icon Size Setting: Added a Suits tab in Wardrobe and Suit bulk-entry mode in Manual Entry (batch Base / Glow Up / Max Evo with per-piece tweaks), plus an Item Icon Size setting (Small / Medium / Large).
-3. Adaptive Multi-Thread Updater: Automatically detects HTTP Range support and downloads update packages with adaptive multi-threaded chunking (conservative start, auto scale-up, per-chunk retry, single-stream fallback).
+v1.2.2 Release Notes:
+1. Fixed blank list in Warehouse → Outfit Codes and server badge rendering in code details.
+2. Completed multi-language translation coverage across warehouse cards, item details, unmatched popups, and accessory parameter editors.
+3. Added first-page visual category check and tightened early-stop rules for incremental makeup recording, plus faster fallback cancellation when an update source ignores HTTP Range.

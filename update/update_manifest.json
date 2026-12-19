@@ -1,23 +1,23 @@
 {
-  "app_version": "1.2.1",
+  "app_version": "1.2.2",
   "data_version": "3.0.2",
-  "notes": "v1.2.1 更新事项：\n1. 录入与匹配机制强化：新增首屏真实分区视觉自检与跨区自动纠偏，优化饰品与妆容跨语言导航及防吞键重试，收敛滚动步长并强化大幅过冲回滚补拍，减少跨区、漏录与错配。\n2. 套装视图与图标尺寸设置：衣柜管理与手动录入新增「套装」视图，支持一键批量勾选原色/焕新/满进化并逐件微调；设置新增「部件图标大小」（小/中/大）。\n3. 热更新自适应多线程下载：下载更新包时自动检测 Range 支持并启用多线程并发分片拉取（起步保守、稳定后自动提速、异常降并发重试），保留单线程兜底。",
+  "notes": "v1.2.2 更新事项：\n1. 修复仓库「搭配码」列表空白及详情区服标签异常的问题。\n2. 补齐仓库卡片、部件详情、未匹配弹窗与配饰参数编辑等界面的多语言翻译覆盖。\n3. 强化妆容更新录入的首屏跨区视觉自检与防早停机制，优化热更新多线程下载在非分片源下的回退效率。",
   "notes_i18n": {
-    "zh": "v1.2.1 更新事项：\n1. 录入与匹配机制强化：新增首屏真实分区视觉自检与跨区自动纠偏，优化饰品与妆容跨语言导航及防吞键重试，收敛滚动步长并强化大幅过冲回滚补拍，减少跨区、漏录与错配。\n2. 套装视图与图标尺寸设置：衣柜管理与手动录入新增「套装」视图，支持一键批量勾选原色/焕新/满进化并逐件微调；设置新增「部件图标大小」（小/中/大）。\n3. 热更新自适应多线程下载：下载更新包时自动检测 Range 支持并启用多线程并发分片拉取（起步保守、稳定后自动提速、异常降并发重试），保留单线程兜底。",
-    "tw": "v1.2.1 更新事項：\n1. 錄入與配對機制強化：新增首屏真實分區視覺自檢與跨區自動糾偏，優化飾品與妝容跨語言導航及防吞鍵重試，收斂滾動步長並強化大幅過衝回滾補拍，減少跨區、漏錄與錯配。\n2. 套裝檢視與圖示尺寸設定：衣櫃管理與手動錄入新增「套裝」檢視，支援一鍵批次勾選原色/煥新/滿進化並逐件微調；設定新增「部件圖示大小」（小/中/大）。\n3. 熱更新自適應多執行緒下載：下載更新包時自動偵測 Range 支援並啟用多執行緒並發分片拉取（起步保守、穩定後自動提速、異常降並發重試），保留單執行緒兜底。",
-    "en": "v1.2.1 Release Notes:\n1. Hardened Capture & Matching Engine: Added first-page visual category verification with automatic cross-category re-matching, language-agnostic accessory/makeup navigation with click retries, tighter scroll stepping, and overshoot recovery to reduce missed or misplaced items.\n2. Suits View & Icon Size Setting: Added a Suits tab in Wardrobe and Suit bulk-entry mode in Manual Entry (batch Base / Glow Up / Max Evo with per-piece tweaks), plus an Item Icon Size setting (Small / Medium / Large).\n3. Adaptive Multi-Thread Updater: Automatically detects HTTP Range support and downloads update packages with adaptive multi-threaded chunking (conservative start, auto scale-up, per-chunk retry, single-stream fallback).",
-    "ja": "v1.2.1 アップデート内容：\n1. 取り込み・照合エンジン強化：1ページ目のカテゴリ視覚検証と自動再照合を追加し、多言語対応のアクセ/メイクナビや再クリック制御、スクロール幅の最適化と戻し補完により、取りこぼしや誤分類を大幅に軽減しました。\n2. セット表示＆アイコンサイズ設定：クローゼットと手動登録に「セット」機能（通常/輝化/最大進化の一括設定＋個別調整）を追加し、設定に「アイコンサイズ」（小/中/大）を追加しました。\n3. アダプティブ並列ダウンロード更新：更新パッケージの Range 対応を自動判定し、安定した通信環境では並列数を段階的に引き上げて高速ダウンロードします（単一ストリームのフォールバック付き）。"
+    "zh": "v1.2.2 更新事项：\n1. 修复仓库「搭配码」列表空白及详情区服标签异常的问题。\n2. 补齐仓库卡片、部件详情、未匹配弹窗与配饰参数编辑等界面的多语言翻译覆盖。\n3. 强化妆容更新录入的首屏跨区视觉自检与防早停机制，优化热更新多线程下载在非分片源下的回退效率。",
+    "tw": "v1.2.2 更新事項：\n1. 修復倉庫「搭配碼」列表空白及詳情區服標籤異常的問題。\n2. 補齊倉庫卡片、部件詳情、未配對彈窗與配飾參數編輯等介面的多語言翻譯覆蓋。\n3. 強化妝容更新錄入的首屏跨區視覺自檢與防早停機制，最佳化熱更新多執行緒下載在非分片來源下的回退效率。",
+    "en": "v1.2.2 Release Notes:\n1. Fixed blank list in Warehouse → Outfit Codes and server badge rendering in code details.\n2. Completed multi-language translation coverage across warehouse cards, item details, unmatched popups, and accessory parameter editors.\n3. Added first-page visual category check and tightened early-stop rules for incremental makeup recording, plus faster fallback cancellation when an update source ignores HTTP Range.",
+    "ja": "v1.2.2 アップデート内容：\n1. 倉庫の「コーデコード」一覧が空白になる問題と詳細モーダルのサーバーラベル表示を修正しました。\n2. 倉庫カード、パーツ詳細、未一致ポップアップ、アクセ調整画面などの多言語翻訳を補完しました。\n3. メイク差分取り込みに1ページ目のカテゴリ視覚検証と誤早停防止を追加し、Range非対応ソースでの並列ダウンロード解除を高速化しました。"
   },
-  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.1/winupdate.zip",
-  "sha256": "0a8604ed048a39c15676172367bd3b92c09f633506a1cc554fdf384f32a4ce30",
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.2/winupdate.zip",
+  "sha256": "4332b5d3dbe22b7fed574ce0e3a2ff327379463506fc8a1a2fedd2b83194dbc0",
   "fallback_urls": [
     {
-      "url": "https://dl.120655.xyz/winupdate.zip?v=1.2.1",
-      "sha256": "0a8604ed048a39c15676172367bd3b92c09f633506a1cc554fdf384f32a4ce30"
+      "url": "https://dl.120655.xyz/winupdate.zip?v=1.2.2",
+      "sha256": "4332b5d3dbe22b7fed574ce0e3a2ff327379463506fc8a1a2fedd2b83194dbc0"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.1/NIKKI++_v1.2.1_Windows.zip",
-      "sha256": "177138e23fdacb222361632dd2b7bbc26c9f056ebfd6cf23171f7b6cfb465db6"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.2/NIKKI++_v1.2.2_Windows.zip",
+      "sha256": "e863be1028203ba6ad7683a086208a448c63d05388348b87632cbdf21612c317"
     }
   ]
 }
