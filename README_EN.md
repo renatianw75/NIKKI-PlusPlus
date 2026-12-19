@@ -8,7 +8,7 @@ NIKKI++ is a lightweight Windows desktop companion for **Infinity Nikki**. All i
 
 ---
 
-## Key Features (v1.2.0)
+## Key Features (v1.2.3)
 
 - **All 5 Servers & 4 Languages**: Supports **CN, HK/TW/MO, Asia, EU, and NA** servers with **Simplified Chinese, Traditional Chinese, English, and Japanese** UI and item display. Switch UI language anytime on Home or Settings, customize item display language independently, and search items across all languages.
 - **Cross-Server Outfit Code Decoding**: Even though the game blocks cross-server code imports, NIKKI++ decodes share codes from any server, tags the source server, and generates dye palette references plus ranked local wardrobe substitutes so you can recreate any look.
@@ -42,9 +42,11 @@ NIKKI-PlusPlus/
 
 ## Quick Start
 
-1. Download `NIKKI++_v1.2.0_Windows.zip` from the **Releases** page.
+1. Download `NIKKI++_v1.2.3_Windows.zip` from the **Releases** page.
 2. Extract it to a non-system folder (e.g., `D:\NIKKI++`).
 3. Run `NIKKI++.exe`:
+   - **Administrator privileges required**: Infinity Nikki runs elevated, so simulated clicks during auto-capture must run at the same privilege level or Windows UIPI will block them. The same applies to keeping the floating star above the game window.
+   - **First-launch download mark removal**: On first launch, NIKKI++ removes the Windows "downloaded from the internet" mark (Zone.Identifier) from its own bundled DLLs, because .NET otherwise refuses to load them after extraction. This only touches files inside its own folder.
    - On first launch, NIKKI++ auto-detects your OS language and shows the privacy notice, quick guide, and release notes.
    - Create a local account on **Home** and select your game server (CN / HK-TW-MO / Asia / EU / NA) to start capturing or decoding outfit codes.
    - To completely uninstall, run `Uninstall_NIKKI++.exe` in the same folder.
