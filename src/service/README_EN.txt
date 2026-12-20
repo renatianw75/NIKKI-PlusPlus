@@ -1,4 +1,4 @@
-NIKKI++ v1.2.4 Quick Start
+NIKKI++ v1.2.5 Quick Start
 
 1. Extract the ZIP to a writable folder. Windows SmartScreen may warn because this is an unsigned community tool.
 2. Run NIKKI++.exe as administrator. Recording uses simulated clicks and an always-on-top overlay while the game may also run as administrator.
