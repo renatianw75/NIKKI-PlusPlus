@@ -780,5 +780,12 @@
   "code.match_result_label": "配對結果：{label}",
   "wh.join_container_title": "加入貨櫃分組",
   "wh.join_container_short": "加入貨櫃",
-  "home.update_check_failed": "檢查失敗"
+  "home.update_check_failed": "檢查失敗",
+  "src.抽阁/卡池": "抽閣/卡池",
+  "src.商城/商店": "商城/商店",
+  "src.活动/限时": "活動/限時",
+  "src.探索/收集": "探索/收集",
+  "src.任务/剧情": "任務/劇情",
+  "src.暂未收录": "暫未收錄",
+  "src.其他来源": "其他來源"
 }
