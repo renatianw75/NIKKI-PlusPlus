@@ -213,7 +213,8 @@ def build_or_load_makeup_cache(
     f_gold = np.vstack(f_gold_l).astype(np.float32)
     f_edge = np.vstack(f_edge_l).astype(np.float32)
     rgba_mat = np.stack(rgba_l, axis=0).astype(np.uint8)
-    np.savez_compressed(
+    from .io_utils import atomic_savez_compressed
+    atomic_savez_compressed(
         MAKEUP_CACHE_PATH,
         version=np.array(MAKEUP_CACHE_VERSION),
         ids=np.array(ids),
@@ -346,13 +347,13 @@ def _export_makeup_results(
     if existing_items:
         account_items = {str(k): dict(v) for k, v in existing_items.items() if isinstance(v, dict)}
     elif ap.my_makeups_json.is_file():
-        try:
-            prev_data = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
-            for item in prev_data.get("makeups", []):
-                if isinstance(item, dict) and item.get("id"):
-                    account_items[str(item["id"])] = dict(item)
-        except Exception:
-            pass
+        from .io_utils import CorruptDataError, load_json_with_backup
+        prev_data, mstatus = load_json_with_backup(ap.my_makeups_json)
+        if mstatus == "corrupt" or not isinstance(prev_data, dict):
+            raise CorruptDataError(ap.my_makeups_json, f"Makeup file is corrupt and cannot be recovered: {ap.my_makeups_json.name}")
+        for item in prev_data.get("makeups", []):
+            if isinstance(item, dict) and item.get("id"):
+                account_items[str(item["id"])] = dict(item)
     prev_cnt = len(account_items)
     raw_unmatched: list[dict[str, Any]] = []
     total_scanned = 0
@@ -396,13 +397,23 @@ def _export_makeup_results(
             except Exception:
                 pass
     else:
-        if ap.unmatched_makeups_dir.exists():
-            shutil.rmtree(ap.unmatched_makeups_dir, ignore_errors=True)
         ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
 
     matched_ids = set(account_items.keys())
     u_vecs: list[np.ndarray] = []
-    next_uid = len(unmatched_records) + 1
+    import re as _re_uid
+    max_uid = 0
+    for it in unmatched_records:
+        m = _re_uid.search(r"(\d+)$", str(it.get("id") or ""))
+        if m:
+            max_uid = max(max_uid, int(m.group(1)))
+    if ap.unmatched_makeups_dir.is_dir():
+        for fp in ap.unmatched_makeups_dir.iterdir():
+            if fp.is_file():
+                m = _re_uid.match(r"^makeup_unmatched_(\d+)\.", fp.name)
+                if m:
+                    max_uid = max(max_uid, int(m.group(1)))
+    next_uid = max_uid + 1
     for urec in raw_unmatched:
         if urec["best_guess_id"] in matched_ids and urec["best_score"] >= 0.56:
             continue
@@ -413,7 +424,11 @@ def _export_makeup_results(
         uid = next_uid
         next_uid += 1
         fname = f"makeup_unmatched_{uid:04d}.png"
-        urec["crop"].save(ap.unmatched_makeups_dir / fname, format="PNG", compress_level=1)
+        dst_crop = ap.unmatched_makeups_dir / fname
+        tmp_crop = ap.unmatched_makeups_dir / f"{fname}.tmp"
+        urec["crop"].save(tmp_crop, format="PNG", compress_level=1)
+        import os as _os_c
+        _os_c.replace(tmp_crop, dst_crop)
         unmatched_records.append(
             {
                 "id": f"MK_UNMATCHED_{uid:04d}",
@@ -445,17 +460,14 @@ def _export_makeup_results(
         "elapsed_seconds": round(elapsed, 1),
         "makeups": result_list,
     }
-    ap.my_makeups_json.parent.mkdir(parents=True, exist_ok=True)
-    ap.my_makeups_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    ap.unmatched_makeups_json.write_text(
-        json.dumps(
-            {"capture_session": session_name, "count": len(unmatched_records), "items": unmatched_records},
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    from .io_utils import atomic_write_json
+    atomic_write_json(ap.my_makeups_json, summary, make_backup=True)
+    atomic_write_json(
+        ap.unmatched_makeups_json,
+        {"capture_session": session_name, "count": len(unmatched_records), "items": unmatched_records},
     )
-    with ap.my_makeups_csv.open("w", encoding="utf-8-sig", newline="") as f:
+    csv_tmp = ap.my_makeups_csv.with_name(f"{ap.my_makeups_csv.name}.tmp")
+    with csv_tmp.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
         for it in result_list:
@@ -465,6 +477,16 @@ def _export_makeup_results(
                     it.get("style_zh", ""), it.get("set_name", ""), it.get("is_evolved", False), it.get("max_score", 0),
                 ]
             )
+    import os as _os
+    _os.replace(csv_tmp, ap.my_makeups_csv)
+    if not incremental and ap.unmatched_makeups_dir.is_dir():
+        keep_files = {str(r.get("file") or "") for r in unmatched_records if isinstance(r, dict)}
+        for fp in list(ap.unmatched_makeups_dir.iterdir()):
+            if fp.is_file() and fp.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg") and fp.name not in keep_files:
+                try:
+                    fp.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return summary
 
 
@@ -922,14 +944,21 @@ class StreamingMakeupMatcher:
             if self._pool:
                 self._pool.shutdown(wait=False)
             return None
-        self._ready.wait()
+        self._ready.wait(timeout=180.0)
         if self._err is not None:
             if self._pool:
-                self._pool.shutdown(wait=False)
+                self._pool.shutdown(wait=False, cancel_futures=True)
             raise self._err
-        fres = list(inc_results) + [f.result() for f in futs]
+        fres = list(inc_results)
+        deadline = time.monotonic() + 180.0
+        for f in futs:
+            rem = max(0.5, deadline - time.monotonic())
+            try:
+                fres.append(f.result(timeout=rem))
+            except Exception:
+                continue
         if self._pool:
-            self._pool.shutdown(wait=False)
+            self._pool.shutdown(wait=False, cancel_futures=True)
         return _export_makeup_results(
             self.session_dir.name,
             fres,
@@ -978,13 +1007,13 @@ def rematch_unmatched_makeups(
     account_items: dict[str, dict[str, Any]] = {}
     prev_summary: dict[str, Any] = {}
     if ap.my_makeups_json.is_file():
-        try:
-            prev_summary = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
-            for item in prev_summary.get("makeups", []):
-                if isinstance(item, dict) and item.get("id"):
-                    account_items[str(item["id"])] = dict(item)
-        except Exception:
-            prev_summary = {}
+        from .io_utils import CorruptDataError, load_json_with_backup
+        prev_summary, mstatus = load_json_with_backup(ap.my_makeups_json)
+        if mstatus == "corrupt" or not isinstance(prev_summary, dict):
+            raise CorruptDataError(ap.my_makeups_json, f"Makeup file is corrupt and cannot be recovered: {ap.my_makeups_json.name}")
+        for item in prev_summary.get("makeups", []):
+            if isinstance(item, dict) and item.get("id"):
+                account_items[str(item["id"])] = dict(item)
 
     remaining_items: list[dict[str, Any]] = []
     newly_matched = 0
@@ -993,7 +1022,8 @@ def rematch_unmatched_makeups(
         if not isinstance(u, dict):
             continue
         fname = str(u.get("file") or "")
-        crop_path = ap.unmatched_makeups_dir / fname if fname else None
+        from .io_utils import safe_child_file
+        crop_path = safe_child_file(ap.unmatched_makeups_dir, fname) if fname else None
         if not crop_path or not crop_path.is_file():
             remaining_items.append(u)
             continue
@@ -1091,9 +1121,10 @@ def rematch_unmatched_makeups(
             "unmatched_count": len(remaining_items),
             "makeups": result_list,
         }
-        ap.my_makeups_json.parent.mkdir(parents=True, exist_ok=True)
-        ap.my_makeups_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        with ap.my_makeups_csv.open("w", encoding="utf-8-sig", newline="") as f:
+        from .io_utils import atomic_write_json
+        atomic_write_json(ap.my_makeups_json, summary, make_backup=True)
+        csv_tmp = ap.my_makeups_csv.with_name(f"{ap.my_makeups_csv.name}.tmp")
+        with csv_tmp.open("w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
             w.writerow(["id", "name", "category_name", "rarity", "style_zh", "set_name", "is_evolved", "max_score"])
             for it in result_list:
@@ -1103,14 +1134,13 @@ def rematch_unmatched_makeups(
                         it.get("style_zh", ""), it.get("set_name", ""), it.get("is_evolved", False), it.get("max_score", 0),
                     ]
                 )
+        import os as _os
+        _os.replace(csv_tmp, ap.my_makeups_csv)
 
-    ap.unmatched_makeups_json.write_text(
-        json.dumps(
-            {"capture_session": prev_session, "count": len(remaining_items), "items": remaining_items},
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    from .io_utils import atomic_write_json
+    atomic_write_json(
+        ap.unmatched_makeups_json,
+        {"capture_session": prev_session, "count": len(remaining_items), "items": remaining_items},
     )
 
     elapsed = round(time.time() - t0, 1)
