@@ -9,22 +9,27 @@
     "ja": "v1.2.4 アップデート内容：\n1. 旧バージョンの更新互換性を修正しました。1.0.0–1.1.3 は互換マニフェストを使用し、1.2.3 以前は完全パッケージで一度に更新します。\n2. 個人データを保持したまま、今後のプログラムとデータの分離更新に備えました。\n3. 管理者権限の拒否、範囲外のキャプチャ領域、取り込みタイムアウト、多言語メッセージを改善しました。\n"
   },
   "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/NIKKI++_v1.2.4_Windows.zip",
-  "sha256": "",
+  "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": ""
+      "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6"
     },
     {
       "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/NIKKI++_v1.2.4_Windows.zip",
-      "sha256": ""
+      "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6"
     }
   ],
   "wincheng": {
     "version": "1.2.4",
-    "url": "",
-    "sha256": "",
-    "fallback_urls": []
+    "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/wincheng.zip",
+    "sha256": "a5de7b7d022070ecd91ab36e0e7fe139843314d82f7d33eb7a2ae4d3fba2b2fe",
+    "fallback_urls": [
+      {
+        "url": "https://dl.120655.xyz/wincheng.zip",
+        "sha256": "a5de7b7d022070ecd91ab36e0e7fe139843314d82f7d33eb7a2ae4d3fba2b2fe"
+      }
+    ]
   },
   "winshu": {
     "version": "3.0.2",
@@ -35,6 +40,6 @@
   "version": "1.2.4",
   "latest_version": "1.2.4",
   "latest_data_version": "3.0.2",
-  "full_sha256": "",
+  "full_sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6",
   "updated_at": "2026-12-20T00:00:00+00:00"
 }
