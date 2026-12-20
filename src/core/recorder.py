@@ -220,12 +220,20 @@ DEFAULT_CONFIG = {
 
 
 def load_config() -> dict:
+    from .io_utils import backup_corrupt_file
+
     if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(
-            json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        save_config(DEFAULT_CONFIG)
         return json.loads(json.dumps(DEFAULT_CONFIG))
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("config root is not dict")
+    except Exception:
+        backup_corrupt_file(CONFIG_PATH)
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+        save_config(cfg)
+        return cfg
     if int(cfg.get("config_version", 1)) < CONFIG_VERSION:
         cfg["config_version"] = CONFIG_VERSION
         cfg["scroll_steps"] = DEFAULT_CONFIG["scroll_steps"]
@@ -243,7 +251,9 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    from .io_utils import atomic_write_json
+
+    atomic_write_json(CONFIG_PATH, cfg, make_backup=False)
 
 
 def get_cursor_pos() -> tuple[int, int]:
@@ -757,7 +767,9 @@ class SidebarIconFinder:
 
 
 def _save_png_fast(img: Image.Image, path: Path) -> None:
-    img.save(path, format="PNG", compress_level=1)
+    tmp = path.with_name(f"{path.name}.tmp")
+    img.save(tmp, format="PNG", compress_level=1)
+    os.replace(tmp, path)
 
 
 def apply_noactivate_topmost(win: tk.Misc, colorkey_rgb: tuple[int, int, int] | None = None) -> None:
@@ -2365,9 +2377,7 @@ class CaptureController:
 
     @staticmethod
     def _resolve_session_dir(root_dir: Path, incremental: bool) -> tuple[Path, str]:
-        """更新录入复用最新录入会话文件夹（增量插入），全新录入新建时间戳文件夹并自动清理旧会话（仅保留最新 1 份）。"""
-        import shutil
-
+        """更新录入复用最新录入会话文件夹（增量插入）；全新录入新建时间戳文件夹，旧会话延迟到收尾后再清理（至少保留上一份）。"""
         ts_now = time.strftime("%Y%m%d_%H%M%S")
         existing = (
             sorted(
@@ -2378,15 +2388,25 @@ class CaptureController:
             else []
         )
         if incremental and existing:
-            for old_d in existing[:-1]:
-                shutil.rmtree(old_d, ignore_errors=True)
             return existing[-1], f"inc_{ts_now}"
         session_dir = root_dir / ts_now
         session_dir.mkdir(parents=True, exist_ok=True)
-        for old_d in existing:
-            if old_d.resolve() != session_dir.resolve():
-                shutil.rmtree(old_d, ignore_errors=True)
         return session_dir, "page"
+
+    @staticmethod
+    def _cleanup_old_sessions(root_dir: Path, keep_count: int = 2) -> None:
+        """新会话成功收尾后再清理更早的旧会话，至少保留上一份以防中途中断丢数据。"""
+        import shutil
+
+        if not root_dir.is_dir():
+            return
+        keep = max(2, int(keep_count))
+        existing = sorted(
+            [d for d in root_dir.iterdir() if d.is_dir() and not d.name.startswith(".")],
+            key=lambda d: d.name,
+        )
+        for old_d in existing[:-keep]:
+            shutil.rmtree(old_d, ignore_errors=True)
 
     @staticmethod
     def _estimate_missing_sub_y(
@@ -2485,9 +2505,18 @@ class CaptureController:
                 use_calibrated = bool(cfg.get("categories_calibrated", False))
 
                 if not is_admin():
-                    warn = "当前未以管理员身份运行！请关闭后双击 exe 并在弹窗点「是」。"
+                    warn = "需要管理员权限才能模拟点击并置顶悬浮球；请重新启动并在 UAC 中选择‘是’。 / Administrator permission is required for simulated clicks and the always-on-top overlay."
                     if self.notify_cb:
-                        self.notify_cb("缺少管理员权限", warn)
+                        self.notify_cb("缺少管理员权限 / Administrator permission required", warn)
+                    self.state_cb(False)
+                    return
+
+                sw = int(user32.GetSystemMetrics(0) or 0); sh = int(user32.GetSystemMetrics(1) or 0)
+                if not (0 <= x1 < x2 <= sw and 0 <= y1 < y2 <= sh):
+                    if self.notify_cb:
+                        self.notify_cb("需要重新框选 / Reselect the capture area", "默认框选区域超出当前屏幕，请重新框选。 / The default capture area is outside the current screen.")
+                    self.state_cb(False)
+                    return
 
                 merge_mode = bool(incremental or single_region)
                 session_dir, file_prefix = self._resolve_session_dir(get_account_paths().captures_dir, merge_mode)
@@ -3113,6 +3142,8 @@ class CaptureController:
                         msg += f"（未进入：{', '.join(skipped_cats)}，可切换单独区域补录）"
                     self.progress_cb(96.0, msg)
                     self.status_cb(f"录入完成 ({cat_count}区/{total_saved}屏)")
+                    if total_saved > 0:
+                        self._cleanup_old_sessions(get_account_paths().captures_dir, keep_count=2)
                 if self.finish_cb:
                     self.finish_cb(interrupted, cat_count, total_saved, msg)
             except Exception as e:
@@ -3213,8 +3244,17 @@ class CaptureController:
                 same_stop = int(cfg.get("same_frame_stop_count", 2))
                 diff_thr = float(cfg.get("diff_threshold", 1.0))
 
-                if not is_admin() and self.notify_cb:
-                    self.notify_cb("缺少管理员权限", "当前未以管理员身份运行！请关闭后双击 exe 并在弹窗点「是」。")
+                if not is_admin():
+                    if self.notify_cb:
+                        self.notify_cb("缺少管理员权限 / Administrator permission required", "需要管理员权限才能录入。请重新启动并在 UAC 中选择‘是’。 / Restart and approve the administrator prompt.")
+                    self.state_cb(False)
+                    return
+                sw = int(user32.GetSystemMetrics(0) or 0); sh = int(user32.GetSystemMetrics(1) or 0)
+                if not (0 <= x1 < x2 <= sw and 0 <= y1 < y2 <= sh):
+                    if self.notify_cb:
+                        self.notify_cb("需要重新框选 / Reselect the capture area", "默认框选区域超出当前屏幕，请重新框选。 / The default capture area is outside the current screen.")
+                    self.state_cb(False)
+                    return
 
                 merge_mode = bool(incremental or single_region)
                 session_dir, mk_file_prefix = self._resolve_session_dir(get_account_paths().captures_makeup_dir, merge_mode)
@@ -3570,6 +3610,8 @@ class CaptureController:
                     if interrupted
                     else f"妆容录入完成（{elapsed:.0f}s · {cat_count}区/{total_saved}屏），正在高精匹配..."
                 )
+                if not interrupted and total_saved > 0:
+                    self._cleanup_old_sessions(get_account_paths().captures_makeup_dir, keep_count=2)
                 self.progress_cb(96.0 if not interrupted else min(90.0, pct), msg)
                 if self.finish_cb:
                     self.finish_cb(interrupted, cat_count, total_saved, msg)
