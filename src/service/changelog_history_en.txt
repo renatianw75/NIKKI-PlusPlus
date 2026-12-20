@@ -1,3 +1,13 @@
+v1.2.4 Release Notes:
+1. Fixed update compatibility for older releases: 1.0.0–1.1.3 can use the compatibility manifest, while 1.2.3 and earlier upgrade through the full package.
+2. Prepared the update chain for separate program and data packages while preserving personal data.
+3. Improved handling for declined administrator prompts, out-of-bounds capture areas, recording timeouts, and localized messages.
+
+v1.2.3 Release Notes:
+1. Strengthened local data protection: damaged data is restored from backups when possible, and personal data is backed up before import.
+2. Completed English, Traditional Chinese, and Japanese copy for source names, recording progress, update errors, default account names, and substitute ratings.
+3. Hardened the local service and UI security while preserving personal data during updates.
+
 v1.2.0 Release Notes:
 1. All Servers & 4-Language Support: Added support for CN, HK/TW/MO, Asia, EU, and NA servers with Simplified Chinese, Traditional Chinese, English, and Japanese UI & cross-language item search. Switch languages anytime on Home or Settings (existing accounts auto-upgrade to CN; fresh installs prompt server selection).
 2. Cross-Server Outfit Code Parsing: Decode outfit codes from any server, view dye references, and get local wardrobe substitutes. Saved codes in Vault automatically display their source server tag.
