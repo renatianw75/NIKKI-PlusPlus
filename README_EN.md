@@ -1,6 +1,6 @@
 # NIKKI++ · Infinity Nikki Desktop Assistant
 
-[简体中文](README.md) | [English](README_EN.md)
+[简体中文](README.md) | [English](README_EN.md) | [日本語](README_JA.md)
 
 > Local-First Storage · All 5 Servers & 4 Languages · Cross-Server Outfit Code Decoder & Substitutes · Vault Self-Editing
 
@@ -8,7 +8,7 @@ NIKKI++ is a lightweight Windows desktop companion for **Infinity Nikki**. All i
 
 ---
 
-## Key Features (v1.2.6)
+## Key Features
 
 - **All 5 Servers & 4 Languages**: Supports **CN, HK/TW/MO, Asia, EU, and NA** servers with **Simplified Chinese, Traditional Chinese, English, and Japanese** UI and item display. Switch UI language anytime on Home or Settings, customize item display language independently, and search items across all languages.
 - **Cross-Server Outfit Code Decoding**: Even though the game blocks cross-server code imports, NIKKI++ decodes share codes from any server, tags the source server, and generates dye palette references plus ranked local wardrobe substitutes so you can recreate any look.
@@ -33,14 +33,15 @@ NIKKI-PlusPlus/
 ├── RELEASE_RULES.md            # Release rules (manifest compatibility, update package layout; read before releasing)
 ├── .gitignore
 ├── README.md
-└── README_EN.md
+├── README_EN.md
+└── README_JA.md
 ```
 
 ---
 
 ## Quick Start
 
-1. Download `NIKKI++_v1.2.6_Windows.zip` from the **Releases** page.
+1. Download the latest full package (named like `NIKKI++_vX.Y.Z_Windows.zip`) from the **Releases** page.
 2. Extract it to a non-system folder (e.g., `D:\NIKKI++`).
 3. Run `NIKKI++.exe`:
    - **Administrator privileges required**: Infinity Nikki runs elevated, so simulated clicks during auto-capture must run at the same privilege level or Windows UIPI will block them. The same applies to keeping the floating star above the game window.
