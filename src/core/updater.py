@@ -6,7 +6,7 @@ NIKKI++ 自动更新框架与个人数据导出/导入（本地迁移）工具
   "app_version": "1.0.1",
   "data_version": "3.0.2",
   "notes": "更新说明文本",
-  "package_url": "https://example.com/nikki_update_1.0.1.zip",
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/NIKKI++_v1.2.4_Windows.zip",
   "sha256": "可选的压缩包 sha256 校验值"
 }
 """
@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.4"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -351,6 +351,9 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         "latest_data_version": local_data_ver,
         "package_url": "",
         "fallback_urls": [],
+        "wincheng": {},
+        "winshu": {},
+        "update_plan": [],
         "sha256": "",
         "notes": "",
         "manifest_source": _LAST_MANIFEST_SOURCE,
@@ -389,13 +392,15 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         base["ok"] = False
         base["status"] = "check_failed"
         base["label"] = "检查失败"
-        base["message"] = f"检查更新失败：{last_exc}"
+        base["message"] = "检查更新失败，请稍后重试"
         return base
 
     try:
         latest_app = str(remote.get("app_version") or APP_VERSION).strip()
         latest_data = str(remote.get("data_version") or local_data_ver).strip()
         pkg_url = str(remote.get("package_url") or "").strip()
+        wincheng = remote.get("wincheng") if isinstance(remote.get("wincheng"), dict) else {}
+        winshu = remote.get("winshu") if isinstance(remote.get("winshu"), dict) else {}
         raw_fallbacks = remote.get("fallback_urls")
         fallback_urls: list[Any] = []
         if isinstance(raw_fallbacks, list):
@@ -425,7 +430,13 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         has_app_upd = _parse_ver(latest_app) > _parse_ver(APP_VERSION)
         has_data_upd = bool(latest_data) and _parse_ver(latest_data) > _parse_ver(local_data_ver)
         has_update = has_app_upd or has_data_upd
-
+        # 1.2.4 是拆分逻辑的过渡版：旧版本仍走完整包；新版本优先按程序/数据包字段选择。
+        update_plan: list[str] = []
+        if _parse_ver(APP_VERSION) >= _parse_ver("1.2.4"):
+            if has_app_upd and wincheng.get("url"):
+                update_plan.append("wincheng")
+            if has_data_upd and winshu.get("url"):
+                update_plan.append("winshu")
         base.update(
             {
                 "has_update": has_update,
@@ -435,6 +446,9 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
                 "latest_data_version": latest_data,
                 "package_url": pkg_url,
                 "fallback_urls": fallback_urls,
+                "wincheng": wincheng,
+                "winshu": winshu,
+                "update_plan": update_plan,
                 "sha256": sha,
                 "notes": notes,
                 "manifest_source": _LAST_MANIFEST_SOURCE,
@@ -445,7 +459,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
     except Exception as exc:
         base["ok"] = False
         base["status"] = "up_to_date"
-        base["message"] = f"检查更新失败：{exc}"
+        base["message"] = "检查更新失败，请稍后重试"
         return base
 
 
@@ -459,6 +473,17 @@ def _is_safe_rel_path(member_name: str) -> Path | None:
     if any(p in ("", ".", "..") for p in parts):
         return None
     return Path(*parts)
+
+
+def select_update_package(status: dict[str, Any]) -> dict[str, Any]:
+    """选择当前版本应安装的包。<=1.2.3 永远使用完整包，避免旧数据缺失。"""
+    plan = list(status.get("update_plan") or [])
+    if _parse_ver(APP_VERSION) >= _parse_ver("1.2.4") and plan:
+        kind = plan[0]
+        item = status.get(kind) if isinstance(status.get(kind), dict) else {}
+        return {"kind": kind, "package_url": str(item.get("url") or ""), "sha256": str(item.get("sha256") or ""), "fallback_urls": item.get("fallback_urls") or []}
+    return {"kind": "full", "package_url": str(status.get("package_url") or ""), "sha256": str(status.get("sha256") or ""), "fallback_urls": status.get("fallback_urls") or []}
+
 
 
 def apply_update(
@@ -521,7 +546,7 @@ def apply_update(
                 last_err = exc
                 continue
         if blob is None:
-            return {"ok": False, "error": f"更新失败（所有线路均不可用）：{last_err}"}
+            return {"ok": False, "error": "更新失败，所有更新线路暂时不可用"}
 
         updated_files = 0
         skipped_protected = 0
@@ -697,13 +722,91 @@ def _is_allowed_personal_member(norm_rel: str) -> bool:
     return False
 
 
+def _sanitize_unmatched_file(path: Path) -> int:
+    """Validate unmatched*.json structure and strip entries with unsafe file names."""
+    from .io_utils import atomic_write_json, safe_child_file
+
+    if not path.is_file():
+        return 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    if not isinstance(raw, dict):
+        atomic_write_json(path, {"capture_session": "", "count": 0, "items": []})
+        return 1
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raw["items"] = []
+        raw["count"] = 0
+        atomic_write_json(path, raw)
+        return 1
+    clean_items: list[dict[str, Any]] = []
+    dropped = 0
+    for it in items:
+        if not isinstance(it, dict):
+            dropped += 1
+            continue
+        fval = it.get("file")
+        if fval is not None and str(fval) != "":
+            if safe_child_file(path.parent / "unmatched", str(fval)) is None:
+                dropped += 1
+                continue
+        clean_items.append(it)
+    if dropped > 0 or raw.get("count") != len(clean_items):
+        raw["items"] = clean_items
+        raw["count"] = len(clean_items)
+        atomic_write_json(path, raw)
+    return dropped
+
+
 def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[str, Any]:
     zp = Path(zip_path)
     if not zp.is_file():
         return {"ok": False, "error": "所选备份文件不存在"}
 
     root = (base_dir or ROOT_DIR).resolve()
+    backup_path = ""
+    existing_files = _collect_personal_files(root)
+    if existing_files:
+        try:
+            exp_res = export_personal_data(base_dir=root, out_dir=root / "exports", reveal_in_explorer=False)
+            if not exp_res or not exp_res.get("ok"):
+                from .i18n import ui_text
+                return {
+                    "ok": False,
+                    "error": ui_text(
+                        "导入前自动备份失败，已中止导入以保护当前数据",
+                        "匯入前自動備份失敗，已中止匯入以保護目前資料",
+                        "Pre-import backup failed; import aborted to protect your current data",
+                        "インポート前の自動バックアップに失敗したため、データ保護のため中止しました",
+                    ),
+                }
+            ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            src_zip = Path(str(exp_res["path"]))
+            dst_zip = root / "exports" / f"pre_import_backup_{ts}.zip"
+            if src_zip.is_file() and src_zip != dst_zip:
+                try:
+                    src_zip.replace(dst_zip)
+                    backup_path = str(dst_zip)
+                except OSError:
+                    backup_path = str(src_zip)
+            else:
+                backup_path = str(src_zip)
+        except Exception:
+            from .i18n import ui_text
+            return {
+                "ok": False,
+                "error": ui_text(
+                    "导入前自动备份失败，已中止导入以保护当前数据",
+                    "匯入前自動備份失敗，已中止匯入以保護目前資料",
+                    "Pre-import backup failed; import aborted to protect your current data",
+                    "インポート前の自動バックアップに失敗したため、データ保護のため中止しました",
+                ),
+            }
+
     restored: list[str] = []
+    sanitized_dropped = 0
     try:
         with zipfile.ZipFile(zp, "r") as zf:
             for info in zf.infolist():
@@ -717,8 +820,13 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
                 if not target.is_relative_to(root):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(info.filename))
+                data_bytes = zf.read(info.filename)
+                tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+                tmp.write_bytes(data_bytes)
+                os.replace(tmp, target)
                 restored.append(norm_rel)
+                if target.name in ("unmatched.json", "unmatched_makeups.json"):
+                    sanitized_dropped += _sanitize_unmatched_file(target)
     except zipfile.BadZipFile:
         return {"ok": False, "error": "文件不是有效的 ZIP 备份包"}
     except Exception as exc:
@@ -731,4 +839,6 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
         "ok": True,
         "restored_files": restored,
         "count": len(restored),
+        "backup_path": backup_path,
+        "sanitized_dropped": sanitized_dropped,
     }
