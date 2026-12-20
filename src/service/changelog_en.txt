@@ -1,3 +1,3 @@
-v1.2.5 Release Notes:
-1. Hotfix for a v1.2.4 bug where saving capture screenshots failed with `name 'os' is not defined` during recording.
-2. Fixed in-app update failures and Windows permission lockouts caused by temporary staging directory ACLs and locked runtime files, and skipped unchanged files for safer updates.
+v1.2.6 Release Notes:
+1. Hotfix for the v1.2.4 recording bug where saving capture screenshots failed with `name 'os' is not defined`.
+2. Fixed in-app update failures and permission lockouts affecting v1.2.4 and early v1.2.5: trimmed the program update package to avoid locked runtime files and added automatic startup permission repair and `.old` cleanup.

@@ -5330,6 +5330,86 @@ def _ensure_admin_or_relaunch() -> None:
         sys.exit(1)
 
 
+# ==============================================================================
+# 【严禁删除 / DO NOT REMOVE】
+# 历史版本自愈补丁（针对 v1.2.4 与早期 v1.2.5）：
+# 旧版 updater.py 使用 tempfile.mkdtemp() 在管理员权限下暂存更新文件，
+# 在 Python 3.12 + Windows 下会剥离 NTFS 继承权限，导致覆盖后的 NIKKI++.exe
+# 出现普通用户 Access is denied 及残留 *.old 文件。
+# 此函数在管理员权限启动时自动检测并执行 icacls /reset 恢复继承权限并清理 *.old，
+# 确保从 v1.2.4 / 早期 v1.2.5 在线升级后可立即彻底自愈。请永久保留，切勿删除。
+# ==============================================================================
+def _repair_update_permissions_and_cleanup() -> None:
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            return
+    except Exception:
+        return
+    try:
+        exe_path = Path(sys.executable).resolve()
+        app_root = exe_path.parent
+        stale_files: list[Path] = []
+        scan_dirs = [app_root, app_root / "_internal"]
+        for d in scan_dirs:
+            if not d.is_dir():
+                continue
+            for p in d.iterdir():
+                if not p.is_file():
+                    continue
+                name_l = p.name.lower()
+                if name_l.endswith(".old") or ".old." in name_l or name_l.endswith(".rollback-new"):
+                    stale_files.append(p)
+
+        needs_acl_reset = bool(stale_files)
+        if not needs_acl_reset:
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                out = subprocess.check_output(
+                    ["icacls", str(exe_path)],
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                    timeout=5,
+                ).decode(errors="replace")
+                if "(I)" not in out:
+                    needs_acl_reset = True
+            except Exception:
+                pass
+
+        if needs_acl_reset:
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.run(
+                    ["icacls", str(app_root), "/reset", "/T", "/C", "/Q"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                    timeout=20,
+                    check=False,
+                )
+            except Exception:
+                pass
+
+        if stale_files:
+            for attempt in range(3):
+                remaining: list[Path] = []
+                for p in stale_files:
+                    try:
+                        if p.exists():
+                            p.unlink(missing_ok=True)
+                    except OSError:
+                        remaining.append(p)
+                if not remaining:
+                    break
+                stale_files = remaining
+                if attempt < 2:
+                    time.sleep(0.5)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     _ensure_admin_or_relaunch()
+    _repair_update_permissions_and_cleanup()
     Nikki5App().run()

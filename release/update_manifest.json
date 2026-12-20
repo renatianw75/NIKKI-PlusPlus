@@ -1,37 +1,37 @@
 {
-  "app_version": "1.2.5",
+  "app_version": "1.2.6",
   "data_version": "3.0.2",
-  "notes": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n2. 修复在线更新时因临时目录权限与运行中文件占用导致的更新失败及权限异常问题，并跳过未变更文件以提升更新稳定性。\n",
+  "notes": "v1.2.6 更新事项：\n1. 紧急修复 v1.2.4 录入保存截图报错（name 'os' is not defined）的问题。\n2. 修复 v1.2.4 与早期 v1.2.5 在线更新失败及权限异常问题：精简程序更新包避开运行中系统库占用，并在启动时自动修复目录权限与清理残留 .old 文件。\n",
   "notes_i18n": {
-    "zh": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n2. 修复在线更新时因临时目录权限与运行中文件占用导致的更新失败及权限异常问题，并跳过未变更文件以提升更新稳定性。\n",
-    "tw": "v1.2.5 更新事項：\n1. 緊急修復 v1.2.4 在錄入儲存截圖時報錯（name 'os' is not defined）導致錄入失敗的問題。\n2. 修復線上更新時因暫存目錄權限與執行中檔案占用導致的更新失敗及權限異常問題，並跳過未變更檔案以提升更新穩定性。\n",
-    "en": "v1.2.5 Release Notes:\n1. Hotfix for a v1.2.4 bug where saving capture screenshots failed with `name 'os' is not defined` during recording.\n2. Fixed in-app update failures and Windows permission lockouts caused by temporary staging directory ACLs and locked runtime files, and skipped unchanged files for safer updates.\n",
-    "ja": "v1.2.5 アップデート内容：\n1. v1.2.4 で取り込み時のスクリーンショット保存が「name 'os' is not defined」エラーで失敗する不具合を緊急修正しました。\n2. アプリ内更新時に一時フォルダの権限や実行中ファイルのロックで更新失敗・起動不能になる不具合を修正し、未変更ファイルをスキップするよう改善しました。\n"
+    "zh": "v1.2.6 更新事项：\n1. 紧急修复 v1.2.4 录入保存截图报错（name 'os' is not defined）的问题。\n2. 修复 v1.2.4 与早期 v1.2.5 在线更新失败及权限异常问题：精简程序更新包避开运行中系统库占用，并在启动时自动修复目录权限与清理残留 .old 文件。\n",
+    "tw": "v1.2.6 更新事項：\n1. 緊急修復 v1.2.4 錄入儲存截圖報錯（name 'os' is not defined）的問題。\n2. 修復 v1.2.4 與早期 v1.2.5 線上更新失敗及權限異常問題：精簡程式更新包避開執行中系統庫占用，並在啟動時自動修復目錄權限與清理殘留 .old 檔案。\n",
+    "en": "v1.2.6 Release Notes:\n1. Hotfix for the v1.2.4 recording bug where saving capture screenshots failed with `name 'os' is not defined`.\n2. Fixed in-app update failures and permission lockouts affecting v1.2.4 and early v1.2.5: trimmed the program update package to avoid locked runtime files and added automatic startup permission repair and `.old` cleanup.\n",
+    "ja": "v1.2.6 アップデート内容：\n1. v1.2.4 で取り込み時のスクリーンショット保存が「name 'os' is not defined」エラーで失敗する不具合を修正しました。\n2. v1.2.4 および初期 v1.2.5 のアプリ内更新失敗・権限異常を修正し、更新パッケージの軽量化と起動時の自動権限修復・残留 .old 削除を追加しました。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f",
+  "sha256": "ee6821a3c5e7c199d37500806a18fa87ea0b376aa357884aa168d7d8db018ee5",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f"
+      "sha256": "ee6821a3c5e7c199d37500806a18fa87ea0b376aa357884aa168d7d8db018ee5"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.5/NIKKI++_v1.2.5_Windows.zip",
-      "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.6/NIKKI++_v1.2.6_Windows.zip",
+      "sha256": "ee6821a3c5e7c199d37500806a18fa87ea0b376aa357884aa168d7d8db018ee5"
     }
   ],
   "wincheng": {
-    "version": "1.2.5",
+    "version": "1.2.6",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e",
+    "sha256": "a6610aac7b094bed29d4978fb192eecebb45a5581c3999bf0ff1ea6b6b65befe",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e"
+        "sha256": "a6610aac7b094bed29d4978fb192eecebb45a5581c3999bf0ff1ea6b6b65befe"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.5/wincheng.zip",
-        "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.6/wincheng.zip",
+        "sha256": "a6610aac7b094bed29d4978fb192eecebb45a5581c3999bf0ff1ea6b6b65befe"
       }
     ]
   },
@@ -41,9 +41,9 @@
     "sha256": "",
     "fallback_urls": []
   },
-  "version": "1.2.5",
-  "latest_version": "1.2.5",
+  "version": "1.2.6",
+  "latest_version": "1.2.6",
   "latest_data_version": "3.0.2",
-  "full_sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f",
-  "updated_at": "2026-12-20T08:24:07+00:00"
+  "full_sha256": "ee6821a3c5e7c199d37500806a18fa87ea0b376aa357884aa168d7d8db018ee5",
+  "updated_at": "2026-12-20T08:45:26+00:00"
 }
