@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from .gallery import format_rarity, format_tags
+from .i18n import get_active_ui_lang, get_item_locale_manager, ui_text
 from .image_pack import has_image, list_image_stems, open_pil_image
 from .paths import (
     CLOTHES_JSON,
@@ -1510,7 +1511,17 @@ class SubstituteRecommender:
         if not target_colors:
             return 0.0, "", []
         if has_free_slider:
-            return slider_score, "已满进，支持自由调色盘调出相近色", ["自由调色盘"]
+            free_lbl = ui_text("自由调色盘", "自由調色盤", "Free Palette", "自由パレット")
+            return (
+                slider_score,
+                ui_text(
+                    "已满进，支持自由调色盘调出相近色",
+                    "已滿進，支援自由調色盤調出相近色",
+                    "Max Evo unlocked: use Free Palette for a close match",
+                    "完凸済み：自由パレットで近い色を作れます",
+                ),
+                [free_lbl],
+            )
         if not unlocked_metas or unlocked_labs is None or unlocked_labs.shape[0] == 0:
             return 0.0, "", []
 
@@ -1534,9 +1545,21 @@ class SubstituteRecommender:
         if not matched_palettes:
             return score, "", []
         if len(matched_palettes) == 1:
-            text = f"可用已解锁色盘「{matched_palettes[0]}」染出相近色"
+            text = ui_text(
+                f"可用已解锁色盘「{matched_palettes[0]}」染出相近色",
+                f"可用已解鎖色盤「{matched_palettes[0]}」染出相近色",
+                f"Can dye close using unlocked palette \"{matched_palettes[0]}\"",
+                f"解放済みパレット「{matched_palettes[0]}」で近い色に染色可",
+            )
         else:
-            text = f"可用已解锁色盘「{'」「'.join(matched_palettes[:2])}」染出相近色"
+            p_join_zh = "」「".join(matched_palettes[:2])
+            p_join_en = "\", \"".join(matched_palettes[:2])
+            text = ui_text(
+                f"可用已解锁色盘「{p_join_zh}」染出相近色",
+                f"可用已解鎖色盤「{p_join_zh}」染出相近色",
+                f"Can dye close using unlocked palettes \"{p_join_en}\"",
+                f"解放済みパレット「{p_join_zh}」で近い色に染色可",
+            )
         return score, text, matched_palettes[:2]
 
     def _extract_target_dye_colors(self, target_item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1623,8 +1646,20 @@ class SubstituteRecommender:
         if not rec_palettes:
             return ""
         if len(rec_palettes) == 1:
-            return f"若保留原件不换件，可尝试用已解锁色盘「{rec_palettes[0]}」中的相近色过渡。"
-        return f"若保留原件不换件，可尝试用已解锁色盘「{'」「'.join(rec_palettes[:2])}」中的相近色过渡。"
+            return ui_text(
+                f"若保留原件不换件，可尝试用已解锁色盘「{rec_palettes[0]}」中的相近色过渡。",
+                f"若保留原件不換件，可嘗試用已解鎖色盤「{rec_palettes[0]}」中的相近色過渡。",
+                f"If keeping the original item, try a close shade from unlocked palette \"{rec_palettes[0]}\".",
+                f"原件をそのまま使う場合は、解放済みパレット「{rec_palettes[0]}」の近い色を試せます。",
+            )
+        p_join_zh = "」「".join(rec_palettes[:2])
+        p_join_en = "\", \"".join(rec_palettes[:2])
+        return ui_text(
+            f"若保留原件不换件，可尝试用已解锁色盘「{p_join_zh}」中的相近色过渡。",
+            f"若保留原件不換件，可嘗試用已解鎖色盤「{p_join_zh}」中的相近色過渡。",
+            f"If keeping the original item, try close shades from unlocked palettes \"{p_join_en}\".",
+            f"原件をそのまま使う場合は、解放済みパレット「{p_join_zh}」の近い色を試せます。",
+        )
 
     def recommend(
         self,
@@ -2000,27 +2035,29 @@ class SubstituteRecommender:
             # 纯观感与色盘推荐理由（不出现游戏属性/标签废话）
             reasons: list[str] = []
             if entry["s_shape"] >= 0.78:
-                reasons.append("版型轮廓高度相似")
+                reasons.append(ui_text("版型轮廓高度相似", "版型輪廓高度相似", "Very similar silhouette", "シルエットが非常に近い"))
             elif entry["s_shape"] >= 0.64:
-                reasons.append("版型轮廓接近")
+                reasons.append(ui_text("版型轮廓接近", "版型輪廓接近", "Similar silhouette", "シルエットが近い"))
 
             if entry["s_struct"] >= 0.66:
-                reasons.append("剪裁与光影层次相近")
+                reasons.append(ui_text("剪裁与光影层次相近", "剪裁與光影層次相近", "Similar cut & shading", "カッティング・質感が近い"))
             elif entry["s_struct"] >= 0.54 and len(reasons) < 2:
-                reasons.append("结构细节接近")
+                reasons.append(ui_text("结构细节接近", "結構細節接近", "Similar details", "ディテールが近い"))
 
             if entry["use_dye_advice"] and entry["dye_pal_names"]:
-                if entry["dye_pal_names"][0] == "自由调色盘":
-                    reasons.append("满进可自由调色")
+                p0 = entry["dye_pal_names"][0]
+                if p0 in ("自由调色盘", "自由調色盤", "Free Palette", "自由パレット"):
+                    reasons.append(ui_text("满进可自由调色", "滿進可自由調色", "Free dye available", "完凸・自由調色可"))
                 else:
-                    reasons.append(f"可染「{entry['dye_pal_names'][0]}」")
+                    reasons.append(ui_text(f"可染「{p0}」", f"可染「{p0}」", f"Dyeable: {p0}", f"染色可「{p0}」"))
             elif entry["s_color_nat"] >= 0.72:
-                reasons.append(f"{vinfo['variant_label']}配色相近")
+                vl = vinfo["variant_label"]
+                reasons.append(ui_text(f"{vl}配色相近", f"{vl}配色相近", "Close natural color", "元の色味が近い"))
 
             if len(reasons) < 2 and entry["s_rarity"] >= 0.99:
-                r_str = format_rarity(cfull.get("version") or cfull.get("rarity"))
+                r_str = get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else ""
                 if r_str:
-                    reasons.append(f"同{r_str}精细度")
+                    reasons.append(ui_text(f"同{r_str}精细度", f"同{r_str}精細度", "Same rarity tier", "同レアリティ帯"))
 
             results.append(
                 {
@@ -2033,7 +2070,7 @@ class SubstituteRecommender:
                     "variant_label": vinfo["variant_label"],
                     "variant_stamp": vinfo["variant_stamp"],
                     "category_name": str(cfull.get("category_name") or target_cat_name),
-                    "rarity_str": format_rarity(cfull.get("version") or cfull.get("rarity")),
+                    "rarity_str": get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else "",
                     "style_zh": entry["cand_style"],
                     "tags_zh": entry["cand_tags"],
                     "suit_name": entry["cand_suit_name"],
@@ -2059,7 +2096,7 @@ class SubstituteRecommender:
                 "base_name": target_item.get("base_name") or target_full.get("name") or "",
                 "variant_label": target_item.get("variant_label") or "原色",
                 "category_name": target_cat_name,
-                "rarity_str": format_rarity(target_full.get("version") or target_full.get("rarity")),
+                "rarity_str": get_item_locale_manager().rarity_label(target_full.get("version") or target_full.get("rarity"), get_active_ui_lang()) if (target_full.get("version") or target_full.get("rarity")) else "",
                 "style_zh": target_style,
                 "tags_zh": target_tags,
                 "suit_name": target_item.get("suit_name") or "",
@@ -2513,7 +2550,7 @@ class MakeupSubstituteRecommender:
                     "is_makeup": True,
                     "name": str(target_full.get("name") or target_id),
                     "category_name": f"妆容/{cat_name}",
-                    "rarity_str": format_rarity(target_full.get("rarity")),
+                    "rarity_str": get_item_locale_manager().rarity_label(target_full.get("rarity"), get_active_ui_lang()) if target_full.get("rarity") else "",
                     "style_zh": target_style,
                     "suit_name": str(target_full.get("set_name") or ""),
                     "match_status": "red",
@@ -2539,15 +2576,15 @@ class MakeupSubstituteRecommender:
 
             reasons: list[str] = []
             if e["s_color"] >= 0.76:
-                reasons.append("上脸妆色高度相近")
+                reasons.append(ui_text("上脸妆色高度相近", "上臉妝色高度相近", "Very close makeup shade", "メイクの色味が非常に近い"))
             elif e["s_color"] >= 0.62:
-                reasons.append("妆色色系接近")
+                reasons.append(ui_text("妆色色系接近", "妝色色系接近", "Similar shade family", "色系が近い"))
             if e["s_shape"] >= 0.74:
-                reasons.append("妆形与落位贴合")
+                reasons.append(ui_text("妆形与落位贴合", "妝形與落位貼合", "Close shape & placement", "形と配置が近い"))
             elif e["s_shape"] >= 0.60:
-                reasons.append("落位范围接近")
+                reasons.append(ui_text("落位范围接近", "落位範圍接近", "Similar placement area", "配置範囲が近い"))
             if e["s_tex"] >= 0.68:
-                reasons.append("浓淡与光影质感相近")
+                reasons.append(ui_text("浓淡与光影质感相近", "濃淡與光影質感相近", "Similar intensity & finish", "濃淡・質感が近い"))
 
             thumb_url = f"/images/makeups/{cid}.webp" if has_image("makeups", f"{cid}.webp") else ""
             results.append(
@@ -2562,7 +2599,7 @@ class MakeupSubstituteRecommender:
                     "variant_label": "已拥有",
                     "variant_stamp": "",
                     "category_name": f"妆容/{cat_name}",
-                    "rarity_str": format_rarity(cfull.get("rarity")),
+                    "rarity_str": get_item_locale_manager().rarity_label(cfull.get("rarity"), get_active_ui_lang()) if cfull.get("rarity") else "",
                     "style_zh": str(cfull.get("style_zh") or ""),
                     "tags_zh": [],
                     "suit_name": str(cfull.get("set_name") or ""),
@@ -2588,7 +2625,7 @@ class MakeupSubstituteRecommender:
                 "is_makeup": True,
                 "name": str(target_full.get("name") or target_id),
                 "category_name": f"妆容/{cat_name}",
-                "rarity_str": format_rarity(target_full.get("rarity")),
+                "rarity_str": get_item_locale_manager().rarity_label(target_full.get("rarity"), get_active_ui_lang()) if target_full.get("rarity") else "",
                 "style_zh": target_style,
                 "suit_name": str(target_full.get("set_name") or ""),
                 "match_status": "red",
