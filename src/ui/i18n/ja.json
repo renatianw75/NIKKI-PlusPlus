@@ -780,5 +780,12 @@
   "code.match_result_label": "一致結果：{label}",
   "wh.join_container_title": "ボックスに追加",
   "wh.join_container_short": "ボックスへ",
-  "home.update_check_failed": "確認失敗"
+  "home.update_check_failed": "確認失敗",
+  "src.抽阁/卡池": "ガチャ/共鳴",
+  "src.商城/商店": "ショップ",
+  "src.活动/限时": "イベント/限定",
+  "src.探索/收集": "探索/収集",
+  "src.任务/剧情": "クエスト/物語",
+  "src.暂未收录": "未収録",
+  "src.其他来源": "その他"
 }
