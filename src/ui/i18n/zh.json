@@ -780,5 +780,12 @@
   "code.match_result_label": "匹配结果：{label}",
   "wh.join_container_title": "加入集装箱分组",
   "wh.join_container_short": "加入集装箱",
-  "home.update_check_failed": "检查失败"
+  "home.update_check_failed": "检查失败",
+  "src.抽阁/卡池": "抽阁/卡池",
+  "src.商城/商店": "商城/商店",
+  "src.活动/限时": "活动/限时",
+  "src.探索/收集": "探索/收集",
+  "src.任务/剧情": "任务/剧情",
+  "src.暂未收录": "暂未收录",
+  "src.其他来源": "其他来源"
 }
