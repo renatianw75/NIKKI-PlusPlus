@@ -7,19 +7,22 @@ NIKKI++
 from __future__ import annotations
 
 import ctypes
+import hmac
 import json
 import mimetypes
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 def _unblock_motw_streams() -> None:
     """清除浏览器下载解压后附带的 Zone.Identifier 标记，防止 .NET Framework 拦截 Python.Runtime.dll。"""
@@ -28,8 +31,8 @@ def _unblock_motw_streams() -> None:
     try:
         app_root = Path(sys.executable).resolve().parent
         internal_dir = app_root / "_internal"
-        scan_dirs = [internal_dir / "pythonnet", internal_dir / "webview", internal_dir]
-        exts = {".dll", ".pyd", ".exe", ".jar"}
+        scan_dirs = [internal_dir]
+        exts = {".dll"}
         delete_file_w = ctypes.windll.kernel32.DeleteFileW
         for d in scan_dirs:
             if not d.is_dir():
@@ -48,6 +51,7 @@ _unblock_motw_streams()
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageTk
+Image.MAX_IMAGE_PIXELS = 40_000_000
 import webview
 
 from core.accounts import (
@@ -65,9 +69,13 @@ from core.i18n import (
     LANG_LABELS,
     SUPPORTED_LANGS,
     detect_system_language,
+    get_active_ui_lang,
     get_item_locale_manager,
     normalize_lang_code,
+    set_active_ui_lang,
+    ui_text as _core_ui_text,
 )
+from core.io_utils import safe_child_file, safe_unlink_under
 import csv
 from core.gallery import (
     CAT_FILTER_OPTIONS,
@@ -92,6 +100,7 @@ from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_
 from core.updater import (
     APP_VERSION,
     apply_update,
+    select_update_package,
     check_for_updates,
     cleanup_old_update_files,
     export_personal_data,
@@ -181,6 +190,42 @@ SOURCE_GROUP_OPTIONS: list[str] = [
     "任务/剧情",
     "暂未收录",
 ]
+
+
+SOURCE_NAME_I18N: dict[str, tuple[str, str, str]] = {
+    "限定卡池": ("限定卡池", "Limited Banner", "限定共鳴"),
+    "常驻卡池": ("常駐卡池", "Permanent Banner", "常設共鳴"),
+    "惊喜滚滚机好运之礼": ("驚喜滾滾機好運之禮", "Surprise-O-Matic", "サプライズマシーン"),
+    "美鸭梨商城精品": ("美鴨梨商城精品", "Pear-Pal Store", "ピアパルショップ"),
+    "服装商店": ("服裝商店", "Clothing Shop", "衣装ショップ"),
+    "星光小铺": ("星光小鋪", "Starlight Shop", "スターライトショップ"),
+    "奇珍纪行": ("奇珍紀行", "Mira Journey", "奇跡の旅"),
+    "活动": ("活動", "Event", "イベント"),
+    "散落各处的宝箱": ("散落各處的寶箱", "World Chests", "フィールド宝箱"),
+    "唱诗蓝龙的赠礼": ("唱詩藍龍的贈禮", "Kilo's Gift", "キロの贈り物"),
+    "无限之心的感悟": ("無限之心的感悟", "Heart of Infinity", "インフィニティハート"),
+    "奇迹之冠": ("奇蹟之冠", "Mira Crown", "ミラクラウン"),
+    "奇迹套装": ("奇蹟套裝", "Miracle Outfit", "ミラクルセット"),
+    "任务": ("任務", "Quest", "クエスト"),
+    "世界逸事": ("世界逸事", "World Quest", "ワールドクエスト"),
+    "家园": ("家園", "Home", "ホーム"),
+}
+
+
+def _localize_sources(sources: list[str], lang: str | None = None) -> list[str]:
+    cur = normalize_lang_code(lang, get_active_ui_lang()) if lang else get_active_ui_lang()
+    clean = [str(s).strip() for s in (sources or []) if str(s).strip()]
+    if cur == "zh":
+        return clean
+    out: list[str] = []
+    for s in clean:
+        tup = SOURCE_NAME_I18N.get(s)
+        if tup:
+            idx = 0 if cur == "tw" else (1 if cur == "en" else 2)
+            out.append(tup[idx])
+        else:
+            out.append(s)
+    return out
 
 
 def _classify_source_groups(sources: list[str]) -> list[str]:
@@ -461,7 +506,7 @@ class _WardrobeStore:
                 else:
                     if not any(t in item_tags for t in target_tags):
                         continue
-            item_sources = [str(s).strip() for s in (full.get("sources_zh") or []) if str(s).strip()]
+            item_sources = _localize_sources(full.get("sources_zh") or [])
             item_sgroups = _classify_source_groups(item_sources)
             if target_sgroups and not any(g in target_sgroups for g in item_sgroups):
                 continue
@@ -501,7 +546,7 @@ class _WardrobeStore:
             rarity_val = item.get("rarity") or full.get("rarity") or full.get("version")
             cname = item.get("category_name", "")
             cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
-            item_sources = [str(s).strip() for s in (full.get("sources_zh") or []) if str(s).strip()]
+            item_sources = _localize_sources(full.get("sources_zh") or [])
             cname_custom = str(custom_names.get(cid) or "")
             suit_obj = full.get("suit") or item.get("suit")
             loc_name = loc.item_name(cid, lang, item.get("name", ""))
@@ -678,7 +723,7 @@ class _WardrobeStore:
             "variants": variants,
             "unlocked_palettes": unlocked_palettes,
             "locked_palettes": locked_palettes,
-            "sources": [str(s).strip() for s in (info.get("sources_zh") or []) if str(s).strip()],
+            "sources": _localize_sources(info.get("sources_zh") or [], lang),
             "is_accessory": bool(str(raw_cname).startswith("饰品/")),
         }
 
@@ -901,7 +946,7 @@ class _MakeupStore:
                 continue
             if target_styles and full.get("style_zh") not in target_styles:
                 continue
-            item_sources = [str(s).strip() for s in (full.get("sources_zh") or []) if str(s).strip()]
+            item_sources = _localize_sources(full.get("sources_zh") or [])
             item_sgroups = _classify_source_groups(item_sources)
             if target_sgroups and not any(g in target_sgroups for g in item_sgroups):
                 continue
@@ -943,7 +988,7 @@ class _MakeupStore:
                     "style_label": loc.style_name(m.get("style_zh", ""), lang),
                     "is_evolved": bool(m.get("is_evolved")),
                     "owned": mid_s in self.my_by_id,
-                    "sources": [str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()],
+                    "sources": _localize_sources(m.get("sources_zh") or [], lang),
                     "source_groups": _classify_source_groups([str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()]),
                     "thumb_url": f"/images/makeups/{m['id']}.webp",
                 }
@@ -1007,7 +1052,7 @@ class _MakeupStore:
             "badges": badges,
             "img_url": f"/images/makeups/{m['id']}.webp",
             "set_pieces": set_pieces,
-            "sources": [str(s).strip() for s in (m.get("sources_zh") or []) if str(s).strip()],
+            "sources": _localize_sources(m.get("sources_zh") or [], lang),
         }
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
@@ -1044,6 +1089,7 @@ class _AssetHTTPServer:
         self._get_active_icon_png = get_active_icon_png
         self._ensure_detail_image = ensure_detail_image
         self._ensure_makeup_detail_image = ensure_makeup_detail_image
+        self.token = secrets.token_urlsafe(24)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1062,16 +1108,45 @@ class _AssetHTTPServer:
                 except Exception:
                     return None
 
+            def _check_request_auth(self, parsed: Any) -> bool:
+                expected_host = f"127.0.0.1:{outer.port}"
+                host_hdr = (self.headers.get("Host") or "").strip().lower()
+                if host_hdr != expected_host.lower():
+                    return False
+                origin_hdr = (self.headers.get("Origin") or "").strip()
+                if origin_hdr and origin_hdr != f"http://{expected_host}":
+                    return False
+                provided = ""
+                q_tokens = parse_qs(parsed.query).get("token")
+                if q_tokens:
+                    provided = str(q_tokens[0] or "")
+                if not provided:
+                    raw_cookie = self.headers.get("Cookie") or ""
+                    if raw_cookie:
+                        try:
+                            c = SimpleCookie()
+                            c.load(raw_cookie)
+                            if "nikki_token" in c:
+                                provided = str(c["nikki_token"].value or "")
+                        except Exception:
+                            provided = ""
+                return bool(provided and hmac.compare_digest(provided, outer.token))
+
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)
                 req_path = unquote(parsed.path)
+                if not self._check_request_auth(parsed):
+                    self.send_error(403)
+                    return
 
                 target: Path | None = None
                 raw_bytes: bytes | None = None
                 raw_ctype: str | None = None
                 no_cache = False
+                set_token_cookie = False
                 if req_path in ("/", "/index.html"):
                     target = UI_DIR / "index.html"
+                    set_token_cookie = True
                 elif req_path == "/custom-backdrop":
                     cp = outer._get_custom_backdrop()
                     target = Path(cp) if cp else None
@@ -1157,6 +1232,11 @@ class _AssetHTTPServer:
                 self.send_header("Content-Type", ctype or "application/octet-stream")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-cache" if no_cache else "max-age=3600")
+                if set_token_cookie:
+                    self.send_header(
+                        "Set-Cookie",
+                        f"nikki_token={outer.token}; HttpOnly; SameSite=Strict; Path=/",
+                    )
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -1795,6 +1875,7 @@ class Nikki5App:
         self.warehouse_store = _WarehouseStore()
         self.appearance = self._load_appearance()
         self.app_settings = self._load_app_settings()
+        set_active_ui_lang(self.app_settings.get("ui_language"))
         self._update_status: dict[str, Any] | None = None
 
         self.server = _AssetHTTPServer(
@@ -2009,6 +2090,7 @@ class Nikki5App:
     def set_ui_language(self, lang: str) -> dict[str, Any]:
         norm = normalize_lang_code(lang, "zh")
         self.app_settings["ui_language"] = norm
+        set_active_ui_lang(norm)
         self._save_app_settings_file()
         if self.overlay.ball:
             self.overlay.post(lambda: self.overlay.ball.set_language(norm))
@@ -2125,7 +2207,10 @@ class Nikki5App:
         picked = self.window.create_file_dialog(
             open_mode,
             allow_multiple=False,
-            file_types=("个人数据备份 (*.zip)", "所有文件 (*.*)"),
+            file_types=(
+                self._ui_text("个人数据备份 (*.zip)", "個人資料備份 (*.zip)", "Personal Data Backup (*.zip)", "個人データバックアップ (*.zip)"),
+                self._ui_text("所有文件 (*.*)", "所有檔案 (*.*)", "All Files (*.*)", "すべてのファイル (*.*)"),
+            ),
         )
         if not picked:
             return {"ok": False, "cancelled": True}
@@ -2163,16 +2248,16 @@ class Nikki5App:
 
     def perform_update(self) -> dict[str, Any]:
         if self._updating:
-            return {"ok": False, "error": "正在更新中，请稍候..."}
+            return {"ok": False, "error": self._ui_text("正在更新中，请稍候...", "正在更新中，請稍候...", "Updating, please wait...", "更新中です。しばらくお待ちください...")}
         self._updating = True
         try:
             status = self.get_update_status(force_check=True)
             if not status.get("enabled", True):
-                return {"ok": False, "error": "已关闭获取更新，请先在「服务」页开启"}
+                return {"ok": False, "error": self._ui_text("已关闭获取更新，请先在「服务」页开启", "已關閉取得更新，請先在「服務」頁開啟", "Updates are disabled. Enable them in Services.", "更新が無効です。サービスページで有効にしてください。")}
             if not status.get("configured"):
-                return {"ok": False, "error": "暂未配置远程更新库地址，框架已就绪"}
+                return {"ok": False, "error": self._ui_text("暂未配置远程更新库地址，框架已就绪", "暫未設定遠端更新庫位址，框架已就緒", "Update repository URL is not configured.", "更新リポジトリ URL が未設定です。")}
             if not status.get("has_update"):
-                return {"ok": False, "error": "当前已是最新版本"}
+                return {"ok": False, "error": self._ui_text("当前已是最新版本", "目前已是最新版本", "Already up to date", "すでに最新バージョンです")}
 
             def _emit_progress(stage: str, pct: int, text: str) -> None:
                 payload = {"stage": stage, "percent": pct, "text": text}
@@ -2180,11 +2265,10 @@ class Nikki5App:
                     f"window.__nikki_update_progress && window.__nikki_update_progress({json.dumps(payload, ensure_ascii=False)});"
                 )
 
+            selected = select_update_package(status)
             res = apply_update(
-                str(status.get("package_url") or ""),
-                str(status.get("sha256") or ""),
-                progress_cb=_emit_progress,
-                fallback_urls=status.get("fallback_urls") or [],
+                selected["package_url"], selected["sha256"],
+                progress_cb=_emit_progress, fallback_urls=selected["fallback_urls"],
             )
             if res.get("ok"):
                 reload_image_pack()
@@ -2199,10 +2283,10 @@ class Nikki5App:
                     **status,
                     "has_update": False,
                     "status": "up_to_date",
-                    "label": "重启中...",
+                    "label": self._ui_text("重启中...", "重啟中...", "Restarting...", "再起動中..."),
                     "app_version": new_ver,
                     "data_version": new_data_ver,
-                    "message": "更新已完成，正在重启软件",
+                    "message": self._ui_text("更新已完成，正在重启软件", "更新已完成，正在重啟軟體", "Update complete, restarting...", "更新完了、再起動しています..."),
                 }
                 self._push_stats()
                 res["update_status"] = dict(self._update_status)
@@ -2254,7 +2338,7 @@ class Nikki5App:
 
     def rematch_unmatched_clothes(self) -> dict[str, Any]:
         if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
-            return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
+            return {"ok": False, "error": self._ui_text("当前正在进行录入或匹配任务，请稍后再试", "目前正在進行錄入或匹配任務，請稍後再試", "A capture or match task is currently running. Please try again later.", "スキャンまたは照合タスクが実行中です。しばらくしてから再試行してください。")}
         self.busy = True
         try:
             res = rematch_unmatched()
@@ -2336,11 +2420,28 @@ class Nikki5App:
         except Exception:
             pass
 
+    _CUSTOM_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+    @classmethod
+    def _validate_custom_image_path(cls, raw: str) -> str:
+        val = str(raw or "").strip()
+        if not val:
+            return ""
+        try:
+            root = ASSETS_DIR.resolve()
+            cand = Path(val).resolve()
+            if not cand.is_relative_to(root):
+                return ""
+            if cand.suffix.lower() not in cls._CUSTOM_IMG_EXTS:
+                return ""
+            if not cand.is_file():
+                return ""
+            return str(cand)
+        except Exception:
+            return ""
+
     def _get_custom_backdrop_path(self) -> str:
-        p = self.appearance.get("custom_image", "")
-        if p and Path(p).exists():
-            return p
-        return ""
+        return self._validate_custom_image_path(self.appearance.get("custom_image", ""))
 
     def _get_active_icon_ico_path(self) -> Path:
         if self.appearance.get("custom_icon") and CUSTOM_APP_ICON_ICO.exists():
@@ -2545,7 +2646,14 @@ class Nikki5App:
                 "card_alpha", "fit_mode", "pet_scale", "anim_intensity", "anim_fps",
             ):
                 if k in cfg:
-                    self.appearance[k] = cfg[k]
+                    if k == "custom_image":
+                        raw_ci = str(cfg[k] or "").strip()
+                        validated = self._validate_custom_image_path(raw_ci)
+                        if raw_ci and not validated:
+                            continue
+                        self.appearance[k] = validated
+                    else:
+                        self.appearance[k] = cfg[k]
             self._save_appearance_file()
             self.overlay.apply_visual(self._resolve_overlay_theme(), self.appearance)
             self._apply_main_window_chrome()
@@ -2566,20 +2674,29 @@ class Nikki5App:
         files = self.window.create_file_dialog(
             open_mode,
             allow_multiple=False,
-            file_types=("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "所有文件 (*.*)"),
+            file_types=(
+                self._ui_text("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "圖片檔案 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "Image Files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "画像ファイル (*.png;*.jpg;*.jpeg;*.webp;*.bmp)"),
+                self._ui_text("所有文件 (*.*)", "所有檔案 (*.*)", "All Files (*.*)", "すべてのファイル (*.*)"),
+            ),
         )
         if not files:
             return {"ok": False}
         src = Path(files[0])
         if not src.exists():
             return {"ok": False}
+        ext = src.suffix.lower() or ".png"
+        if ext not in self._CUSTOM_IMG_EXTS:
+            return {"ok": False, "error": "Unsupported image format"}
         ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-        dst = ASSETS_DIR / f"custom_backdrop{src.suffix.lower() or '.png'}"
+        dst = ASSETS_DIR / f"custom_backdrop{ext}"
         try:
             shutil.copy2(src, dst)
         except Exception:
-            dst = src
-        self.appearance["custom_image"] = str(dst)
+            return {"ok": False, "error": "Failed to copy backdrop image"}
+        validated = self._validate_custom_image_path(str(dst))
+        if not validated:
+            return {"ok": False, "error": "Invalid backdrop image path"}
+        self.appearance["custom_image"] = validated
         self.appearance["preset"] = "custom"
         self._save_appearance_file()
         return {"ok": True, "appearance": self._appearance_payload()}
@@ -2588,6 +2705,8 @@ class Nikki5App:
     def _build_rounded_icon_pair(src_path: Path, dst_png: Path, dst_ico: Path) -> None:
         """将任意本地图片居中裁方并应用平滑圆角，同时输出 256px PNG 与多尺寸 Windows ICO。"""
         with Image.open(src_path) as raw_im:
+            if raw_im.width * raw_im.height > 40_000_000:
+                raise ValueError("Image resolution exceeds limit")
             im = raw_im.convert("RGBA")
         w, h = im.size
         s = min(w, h)
@@ -2666,7 +2785,10 @@ class Nikki5App:
         files = self.window.create_file_dialog(
             open_mode,
             allow_multiple=False,
-            file_types=("图标/图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)", "所有文件 (*.*)"),
+            file_types=(
+                self._ui_text("图标/图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)", "圖示/圖片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)", "Icon / Image (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)", "アイコン/画像 (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.ico)"),
+                self._ui_text("所有文件 (*.*)", "所有檔案 (*.*)", "All Files (*.*)", "すべてのファイル (*.*)"),
+            ),
         )
         if not files:
             return {"ok": False}
@@ -2688,8 +2810,12 @@ class Nikki5App:
                 "synced_desktop": synced_desk,
                 "appearance": self._appearance_payload(),
             }
-        except Exception as exc:
-            return {"ok": False, "error": f"生成圆角图标失败：{exc}"}
+        except Exception:
+            return {"ok": False, "error": self._ui_text("生成圆角图标失败", "產生圓角圖示失敗", "Failed to create rounded icon", "アイコン生成に失敗しました")}
+
+    def _ui_text(self, zh: str, tw: str, en: str, ja: str) -> str:
+        raw_lang = (getattr(self, "app_settings", None) or {}).get("ui_language") or get_active_ui_lang()
+        return _core_ui_text(zh, tw, en, ja, lang=raw_lang)
 
     def reset_custom_icon(self) -> dict[str, Any]:
         self.appearance["custom_icon"] = ""
@@ -2717,7 +2843,10 @@ class Nikki5App:
             files = self.window.create_file_dialog(
                 open_mode,
                 allow_multiple=False,
-                file_types=("Windows 快捷方式 (*.lnk)", "所有文件 (*.*)"),
+                file_types=(
+                    self._ui_text("Windows 快捷方式 (*.lnk)", "Windows 捷徑 (*.lnk)", "Windows Shortcut (*.lnk)", "Windows ショートカット (*.lnk)"),
+                    self._ui_text("所有文件 (*.*)", "所有檔案 (*.*)", "All Files (*.*)", "すべてのファイル (*.*)"),
+                ),
             )
             if not files:
                 return {"ok": False}
@@ -2751,7 +2880,7 @@ class Nikki5App:
 
         ap = get_account_paths()
         my_base = my_glow = my_evo = my_total_bg = my_variants = my_unmatched = 0
-        latest_cap = "暂无"
+        latest_cap = self._ui_text("暂无", "暫無", "None", "なし")
         captures_count = 0
         if ap.captures_dir.exists():
             cdirs = sorted([d for d in ap.captures_dir.iterdir() if d.is_dir()])
@@ -2790,7 +2919,7 @@ class Nikki5App:
             except Exception:
                 pass
         mk_my_total = mk_unmatched = 0
-        mk_latest_cap = "暂无"
+        mk_latest_cap = self._ui_text("暂无", "暫無", "None", "なし")
         mk_captures_count = 0
         if ap.captures_makeup_dir.exists():
             mdirs = sorted([d for d in ap.captures_makeup_dir.iterdir() if d.is_dir()])
@@ -2839,15 +2968,28 @@ class Nikki5App:
             "source_groups": list(SOURCE_GROUP_OPTIONS),
         }
 
+    @staticmethod
+    def _clamp_paging(params: dict[str, Any], default_size: int = 36) -> tuple[int, int]:
+        try:
+            page = int(params.get("page", 0) or 0)
+        except (TypeError, ValueError):
+            page = 0
+        try:
+            page_size = int(params.get("page_size", default_size) or default_size)
+        except (TypeError, ValueError):
+            page_size = default_size
+        return max(0, page), max(1, min(120, page_size))
+
     def query_makeup_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        page, page_size = self._clamp_paging(params or {})
         return self.makeup_store.query(
             source=params.get("source", "my"),
             cat=params.get("cat", "全部"),
             rarity=params.get("rarity", "全部星级"),
             style=params.get("style", "全部风格"),
             search=params.get("search", ""),
-            page=int(params.get("page", 0) or 0),
-            page_size=int(params.get("page_size", 36) or 36),
+            page=page,
+            page_size=page_size,
             force=bool(params.get("force", False)),
             rarities=params.get("rarities"),
             styles=params.get("styles"),
@@ -3215,7 +3357,7 @@ class Nikki5App:
                             "id": iid,
                             "code": iid,
                             "display_name": rec.get("title") or iid,
-                            "sub_label": "外部搭配码",
+                            "sub_label": self._ui_text("外部搭配码", "外部搭配碼", "External Code", "外部コーデ"),
                             "thumb_url": prevs[0].get("thumb_url", "") if prevs else "",
                         })
                     elif k == "custom_code":
@@ -3228,7 +3370,7 @@ class Nikki5App:
                             "id": iid,
                             "code": str(rec.get("code") or ""),
                             "display_name": rec.get("title") or str(rec.get("code") or iid),
-                            "sub_label": "自定义搭配码",
+                            "sub_label": self._ui_text("自定义搭配码", "自訂搭配碼", "Custom Code", "カスタムコーデ"),
                             "thumb_url": prevs[0].get("thumb_url", "") if prevs else "",
                         })
                     elif k == "cloth":
@@ -3267,10 +3409,16 @@ class Nikki5App:
                             continue
                         tags_txt = []
                         if ps.get("highlighted_palettes"):
-                            tags_txt.append(f"染×{len(ps['highlighted_palettes'])}")
+                            tags_txt.append(self._ui_text(
+                                f"染×{len(ps['highlighted_palettes'])}",
+                                f"染×{len(ps['highlighted_palettes'])}",
+                                f"Dye×{len(ps['highlighted_palettes'])}",
+                                f"染×{len(ps['highlighted_palettes'])}",
+                            ))
                         if ps.get("custom_params"):
-                            tags_txt.append("含参数")
-                        sub_lbl = full.get("category_name", "服装")
+                            tags_txt.append(self._ui_text("含参数", "含參數", "Custom Params", "カスタム値"))
+                        raw_cat = full.get("category_name", "服装")
+                        sub_lbl = loc.category_name(raw_cat, lang) if raw_cat else self._ui_text("服装", "服裝", "Outfit", "衣装")
                         if tags_txt:
                             sub_lbl += " · " + " / ".join(tags_txt)
                         resolved_items.append({
@@ -3775,10 +3923,7 @@ class Nikki5App:
             rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
             fname = str(target.get("file") or "")
             if fname:
-                try:
-                    (ap.unmatched_dir / fname).unlink(missing_ok=True)
-                except Exception:
-                    pass
+                safe_unlink_under(ap.unmatched_dir, fname)
             tmp_u = ap.unmatched_json.with_suffix(".tmp")
             tmp_u.write_text(
                 json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
@@ -3789,8 +3934,8 @@ class Nikki5App:
             self.store.reload(force=True)
             self._push_stats()
             return {"ok": True, "remaining": len(rem_items), "message": msg}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+        except Exception:
+            return {"ok": False, "error": self._ui_text("操作失败", "操作失敗", "Operation failed", "操作に失敗しました")}
 
     def resolve_unmatched_makeup(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -3825,10 +3970,7 @@ class Nikki5App:
             rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
             fname = str(target.get("file") or "")
             if fname:
-                try:
-                    (ap.unmatched_makeups_dir / fname).unlink(missing_ok=True)
-                except Exception:
-                    pass
+                safe_unlink_under(ap.unmatched_makeups_dir, fname)
             tmp_u = ap.unmatched_makeups_json.with_suffix(".tmp")
             tmp_u.write_text(
                 json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
@@ -3839,8 +3981,8 @@ class Nikki5App:
             self.makeup_store.reload(force=True)
             self._push_stats()
             return {"ok": True, "remaining": len(rem_items), "message": msg}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+        except Exception:
+            return {"ok": False, "error": self._ui_text("操作失败", "操作失敗", "Operation failed", "操作に失敗しました")}
 
     # ---------- 手动录入（衣柜 + 妆容总和） ----------
     def get_manual_catalog_meta(self) -> dict[str, Any]:
@@ -4113,7 +4255,7 @@ class Nikki5App:
                     "name": nm,
                     "rarity": rar,
                     "style": style_zh,
-                    "sources": sources_zh,
+                    "sources": _localize_sources(sources_zh, lang),
                     "total_pieces": total_cnt,
                     "owned_pieces": owned_cnt,
                     "completed": completed,
@@ -4175,7 +4317,7 @@ class Nikki5App:
                     "id": sid,
                     "name": loc.suit_name(sid, lang, str(suit.get("name") or sid)),
                     "style": str(suit.get("style_zh") or ""),
-                    "sources": [str(x) for x in (suit.get("sources_zh") or []) if x],
+                    "sources": _localize_sources(suit.get("sources_zh") or [], lang),
                     "total_pieces": len(pieces_out),
                     "owned_pieces": owned_cnt,
                     "completed": bool(pieces_out) and owned_cnt >= len(pieces_out),
@@ -4346,13 +4488,13 @@ class Nikki5App:
 
     def preview_cleanup_old_makeup_captures(self) -> dict[str, Any]:
         if self.makeup_capture.is_running() or self.makeup_busy:
-            return {"can_clean": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
+            return {"can_clean": False, "message": self._ui_text("当前有妆容录入或匹配任务正在进行，请完成后再清理。", "目前有妝容錄入或匹配任務正在進行，請完成後再清理。", "Makeup capture or matching is running. Please wait until it finishes.", "メイクのスキャン/照合が実行中です。完了後に整理してください。")}
         cap_dir = get_account_paths().captures_makeup_dir
         if not cap_dir.exists():
-            return {"can_clean": False, "message": "暂无任何妆容录入数据。"}
+            return {"can_clean": False, "message": self._ui_text("暂无任何妆容录入数据。", "暫無任何妝容錄入資料。", "No makeup capture data found.", "メイクのスキャンデータがありません。")}
         dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
-            return {"can_clean": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
+            return {"can_clean": False, "message": self._ui_text("当前仅有一份最新妆容录入，无需清理。", "目前僅有一份最新妝容錄入，無需清理。", "Only the latest makeup capture exists; nothing to clean.", "最新のスキャン1件のみのため、整理は不要です。")}
         return {"can_clean": True, "latest": dirs[-1].name, "old_count": len(dirs) - 1}
 
     def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
@@ -4388,14 +4530,15 @@ class Nikki5App:
         }
 
     def query_gallery(self, params: dict[str, Any]) -> dict[str, Any]:
+        page, page_size = self._clamp_paging(params or {})
         return self.store.query(
             source=params.get("source", "my"),
             cat=params.get("cat", "全部"),
             rarity=params.get("rarity", "全部星级"),
             tag=params.get("tag", "全部标签"),
             search=params.get("search", ""),
-            page=int(params.get("page", 0) or 0),
-            page_size=int(params.get("page_size", 36) or 36),
+            page=page,
+            page_size=page_size,
             force=bool(params.get("force", False)),
             rarities=params.get("rarities"),
             tags=params.get("tags"),
@@ -4594,11 +4737,16 @@ class Nikki5App:
         sm = self._stream_matcher
 
         def _finalize_job() -> None:
+            set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             res = None
             err_txt = None
             if sm is not None:
                 rem = max(0, self._stream_submitted - self._stream_matched_done)
-                fin_title = f"录入完毕，收尾匹配最后 {rem} 区..." if rem > 0 else "正在汇总导出我的衣柜..."
+                fin_title = (
+                    self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
+                    if rem > 0
+                    else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
+                )
                 self.update_progress(96.0, fin_title)
                 try:
                     res = sm.finalize()
@@ -4612,27 +4760,65 @@ class Nikki5App:
 
             if res is not None:
                 if res.get("incremental"):
+                    nb = res.get("newly_added_base_count", 0)
+                    nv = res.get("newly_added_variants_count", 0)
+                    tot = res["base_plus_glow_count"]
                     final_msg = (
-                        f"{'更新录入已中断并完成合并' if interrupted else '更新录入与增量匹配全部完成'}！"
-                        f"本次新增原件 {res.get('newly_added_base_count', 0)} 件（含形态 +{res.get('newly_added_variants_count', 0)}）"
-                        f" → 当前共 {res['base_plus_glow_count']} 件"
+                        self._ui_text(
+                            f"更新录入已中断并完成合并！本次新增原件 {nb} 件（含形态 +{nv}） → 当前共 {tot} 件",
+                            f"更新錄入已中斷並完成合併！本次新增原件 {nb} 件（含形態 +{nv}） → 目前共 {tot} 件",
+                            f"Incremental capture stopped & merged! +{nb} items (+{nv} variants) → {tot} total",
+                            f"差分スキャンを中断して統合しました！+{nb}件（形態+{nv}）→ 合計{tot}件",
+                        )
+                        if interrupted
+                        else self._ui_text(
+                            f"更新录入与增量匹配全部完成！本次新增原件 {nb} 件（含形态 +{nv}） → 当前共 {tot} 件",
+                            f"更新錄入與增量匹配全部完成！本次新增原件 {nb} 件（含形態 +{nv}） → 目前共 {tot} 件",
+                            f"Incremental capture & matching complete! +{nb} items (+{nv} variants) → {tot} total",
+                            f"差分スキャンと照合が完了しました！+{nb}件（形態+{nv}）→ 合計{tot}件",
+                        )
                     )
                 else:
+                    mc = res["matched_clothes_count"]
+                    gc = res["glowed_up_count"]
+                    tot = res["base_plus_glow_count"]
+                    um = res["unmatched_count"]
                     final_msg = (
-                        f"{'录入已中断并完成残留区匹配' if interrupted else '录入与并发匹配全部完成'}！"
-                        f"共 {cat_count} 区 / {total_saved} 屏 → "
-                        f"原件 {res['matched_clothes_count']} + 焕新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件"
-                        f"（未匹配 {res['unmatched_count']} 张）"
+                        self._ui_text(
+                            f"录入已中断并完成残留区匹配！共 {cat_count} 区 / {total_saved} 屏 → 原件 {mc} + 焕新 {gc} = 共 {tot} 件（未匹配 {um} 张）",
+                            f"錄入已中斷並完成殘留區匹配！共 {cat_count} 區 / {total_saved} 屏 → 原件 {mc} + 煥新 {gc} = 共 {tot} 件（未匹配 {um} 張）",
+                            f"Capture stopped & matched! {cat_count} sections / {total_saved} screens → {mc} base + {gc} glow = {tot} ({um} unmatched)",
+                            f"スキャンを中断して照合完了！{cat_count}区間/{total_saved}画面 → 原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
+                        )
+                        if interrupted
+                        else self._ui_text(
+                            f"录入与并发匹配全部完成！共 {cat_count} 区 / {total_saved} 屏 → 原件 {mc} + 焕新 {gc} = 共 {tot} 件（未匹配 {um} 张）",
+                            f"錄入與並發匹配全部完成！共 {cat_count} 區 / {total_saved} 屏 → 原件 {mc} + 煥新 {gc} = 共 {tot} 件（未匹配 {um} 張）",
+                            f"Capture & matching complete! {cat_count} sections / {total_saved} screens → {mc} base + {gc} glow = {tot} ({um} unmatched)",
+                            f"スキャンと照合が完了！{cat_count}区間/{total_saved}画面 → 原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
+                        )
                     )
                 self._push_progress(100.0, final_msg, False)
                 self.store.reload(force=True)
                 self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
-                title = "录入已中断（已自动匹配残留数据）" if interrupted else "录入与匹配全部完成！"
+                title = (
+                    self._ui_text("录入已中断（已自动匹配残留数据）", "錄入已中斷（已自動匹配殘留資料）", "Capture Interrupted (Matched)", "スキャン中断（照合済み）")
+                    if interrupted
+                    else self._ui_text("录入与匹配全部完成！", "錄入與匹配全部完成！", "Capture & Match Complete!", "スキャンと照合が完了！")
+                )
                 toast_msg = final_msg
             else:
                 self._push_progress(self._last_prog_pct, msg, False)
-                toast_msg = f"{msg}\n（后台匹配失败：{err_txt}，可点击重新匹配）" if err_txt else msg
-                title = "录入已中断" if interrupted else "衣柜录入完成！"
+                toast_msg = (
+                    self._ui_text(f"{msg}\n（后台匹配失败：{err_txt}，可点击重新匹配）", f"{msg}\n（背景匹配失敗：{err_txt}，可點擊重新匹配）", f"{msg}\n(Background match failed: {err_txt})", f"{msg}\n（照合に失敗：{err_txt}）")
+                    if err_txt
+                    else msg
+                )
+                title = (
+                    self._ui_text("录入已中断", "錄入已中斷", "Capture Interrupted", "スキャン中断")
+                    if interrupted
+                    else self._ui_text("衣柜录入完成！", "衣櫃錄入完成！", "Wardrobe Capture Complete!", "ワードローブスキャン完了！")
+                )
 
             self._push_stats()
             self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
@@ -4703,12 +4889,13 @@ class Nikki5App:
 
     def start_match(self) -> None:
         if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
-            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候...")
+            self._on_notify(self._ui_text("提示", "提示", "Notice", "お知らせ"), self._ui_text("当前已有录入或匹配任务在运行，请稍候...", "目前已有錄入或匹配任務在執行，請稍候...", "A capture or match task is already running...", "スキャンまたは照合タスクが実行中です..."))
             return
         self.busy = True
-        self._push_progress(1.0, "正在准备匹配最新录入数据...", True)
+        self._push_progress(1.0, self._ui_text("正在准备匹配最新录入数据...", "正在準備匹配最新錄入資料...", "Preparing to match latest capture...", "最新データの照合を準備中..."), True)
 
         def job() -> None:
+            set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             try:
                 res = run_match(
                     rebuild_cache=False,
@@ -4716,15 +4903,20 @@ class Nikki5App:
                     progress_cb=self.update_progress,
                 )
                 self._on_notify(
-                    "总库匹配完成！",
-                    f"原件 {res['matched_clothes_count']} + 焕新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件（未匹配 {res['unmatched_count']} 张）",
+                    self._ui_text("总库匹配完成！", "總庫匹配完成！", "Catalog Match Complete!", "図鑑照合が完了！"),
+                    self._ui_text(
+                        f"原件 {res['matched_clothes_count']} + 焕新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件（未匹配 {res['unmatched_count']} 张）",
+                        f"原件 {res['matched_clothes_count']} + 煥新 {res['glowed_up_count']} = 共 {res['base_plus_glow_count']} 件（未匹配 {res['unmatched_count']} 張）",
+                        f"{res['matched_clothes_count']} base + {res['glowed_up_count']} glow = {res['base_plus_glow_count']} items ({res['unmatched_count']} unmatched)",
+                        f"原件{res['matched_clothes_count']}+煥新{res['glowed_up_count']}={res['base_plus_glow_count']}件（未照合{res['unmatched_count']}枚）",
+                    ),
                 )
                 self.store.reload(force=True)
                 self._push_stats()
                 self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
             except Exception as e:
-                self._push_progress(0.0, f"匹配失败：{e}", False)
-                self._on_notify("匹配失败", str(e))
+                self._push_progress(0.0, self._ui_text(f"匹配失败：{e}", f"匹配失敗：{e}", f"Match failed: {e}", f"照合失敗：{e}"), False)
+                self._on_notify(self._ui_text("匹配失败", "匹配失敗", "Match Failed", "照合失敗"), str(e))
             finally:
                 self.busy = False
                 self._push_progress(self._last_prog_pct, self._last_prog_title, False)
@@ -4737,8 +4929,13 @@ class Nikki5App:
         if self._stream_makeup_matcher is None:
             return ""
         if self._mk_stream_sub == 0:
-            return "妆容边录边匹配 · 预热 48×48 妆容库..."
-        return f"妆容边录边匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 区"
+            return self._ui_text("妆容边录边匹配 · 预热 48×48 妆容库...", "妝容邊錄邊匹配 · 預熱 48×48 妝容庫...", "Makeup live match · Warming up...", "メイク同時照合 · 準備中...")
+        return self._ui_text(
+            f"妆容边录边匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 区",
+            f"妝容邊錄邊匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 區",
+            f"Makeup live match · {self._mk_stream_done}/{self._mk_stream_sub} done",
+            f"メイク同時照合 · {self._mk_stream_done}/{self._mk_stream_sub} 完了",
+        )
 
     def update_makeup_progress(self, pct: float, text: str) -> None:
         pct_c = max(0.0, min(100.0, float(pct)))
@@ -4797,10 +4994,11 @@ class Nikki5App:
         sm = self._stream_makeup_matcher
 
         def _fin() -> None:
+            set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             res = None
             err_txt = None
             if sm is not None:
-                self.update_makeup_progress(96.0, "正在汇总导出我的妆容...")
+                self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
                 try:
                     res = sm.finalize()
                 except Exception as e:
@@ -4811,24 +5009,62 @@ class Nikki5App:
                 self.overlay.post(self.overlay.ball.hide_mini_progress)
             if res is not None:
                 if res.get("incremental"):
+                    na = res.get("newly_added_count", 0)
+                    tot = res["matched_makeups_count"]
                     final_msg = (
-                        f"{'妆容更新录入已中断并合并' if interrupted else '妆容更新录入与增量匹配完成'}！"
-                        f"本次新增 {res.get('newly_added_count', 0)} 件 → 当前共 {res['matched_makeups_count']} 件"
+                        self._ui_text(
+                            f"妆容更新录入已中断并合并！本次新增 {na} 件 → 当前共 {tot} 件",
+                            f"妝容更新錄入已中斷並合併！本次新增 {na} 件 → 目前共 {tot} 件",
+                            f"Makeup update stopped & merged! +{na} → {tot} total",
+                            f"メイク差分スキャンを中断・統合！+{na}件 → 合計{tot}件",
+                        )
+                        if interrupted
+                        else self._ui_text(
+                            f"妆容更新录入与增量匹配完成！本次新增 {na} 件 → 当前共 {tot} 件",
+                            f"妝容更新錄入與增量匹配完成！本次新增 {na} 件 → 目前共 {tot} 件",
+                            f"Makeup update & matching complete! +{na} → {tot} total",
+                            f"メイク差分スキャンと照合完了！+{na}件 → 合計{tot}件",
+                        )
                     )
                 else:
+                    tot = res["matched_makeups_count"]
+                    um = res["unmatched_count"]
                     final_msg = (
-                        f"{'妆容录入已中断并完成残留匹配' if interrupted else '妆容录入与高精匹配完成'}！"
-                        f"共 {res['matched_makeups_count']} 件妆容（未匹配 {res['unmatched_count']} 张）"
+                        self._ui_text(
+                            f"妆容录入已中断并完成残留匹配！共 {tot} 件妆容（未匹配 {um} 张）",
+                            f"妝容錄入已中斷並完成殘留匹配！共 {tot} 件妝容（未匹配 {um} 張）",
+                            f"Makeup capture stopped & matched! {tot} items ({um} unmatched)",
+                            f"メイクスキャン中断・照合完了！{tot}件（未照合{um}枚）",
+                        )
+                        if interrupted
+                        else self._ui_text(
+                            f"妆容录入与高精匹配完成！共 {tot} 件妆容（未匹配 {um} 张）",
+                            f"妝容錄入與高精匹配完成！共 {tot} 件妝容（未匹配 {um} 張）",
+                            f"Makeup capture & matching complete! {tot} items ({um} unmatched)",
+                            f"メイクスキャンと照合完了！{tot}件（未照合{um}枚）",
+                        )
                     )
                 self._push_makeup_progress(100.0, final_msg, False)
                 self.makeup_store.reload(force=True)
                 self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
-                title = "妆容录入与匹配完成！" if not interrupted else "妆容录入已中断"
+                title = (
+                    self._ui_text("妆容录入已中断", "妝容錄入已中斷", "Makeup Capture Interrupted", "メイクスキャン中断")
+                    if interrupted
+                    else self._ui_text("妆容录入与匹配完成！", "妝容錄入與匹配完成！", "Makeup Capture & Match Complete!", "メイクスキャン・照合完了！")
+                )
                 toast_msg = final_msg
             else:
                 self._push_makeup_progress(self._last_mk_pct, msg, False)
-                title = "妆容录入已中断" if interrupted else "妆容录入完成"
-                toast_msg = f"{msg}\n（匹配失败：{err_txt}）" if err_txt else msg
+                title = (
+                    self._ui_text("妆容录入已中断", "妝容錄入已中斷", "Makeup Capture Interrupted", "メイクスキャン中断")
+                    if interrupted
+                    else self._ui_text("妆容录入完成", "妝容錄入完成", "Makeup Capture Complete", "メイクスキャン完了")
+                )
+                toast_msg = (
+                    self._ui_text(f"{msg}\n（匹配失败：{err_txt}）", f"{msg}\n（匹配失敗：{err_txt}）", f"{msg}\n(Match failed: {err_txt})", f"{msg}\n（照合失敗：{err_txt}）")
+                    if err_txt
+                    else msg
+                )
             self._push_stats()
             self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
             self.show_main()
@@ -4893,24 +5129,30 @@ class Nikki5App:
 
     def start_makeup_match(self) -> None:
         if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
-            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候...")
+            self._on_notify(self._ui_text("提示", "提示", "Notice", "お知らせ"), self._ui_text("当前已有录入或匹配任务在运行，请稍候...", "目前已有錄入或匹配任務在執行，請稍候...", "A capture or match task is already running...", "スキャンまたは照合タスクが実行中です..."))
             return
         self.makeup_busy = True
-        self._push_makeup_progress(2.0, "正在准备高精匹配最新妆容录入...", True)
+        self._push_makeup_progress(2.0, self._ui_text("正在准备高精匹配最新妆容录入...", "正在準備高精匹配最新妝容錄入...", "Preparing to match latest makeup capture...", "最新メイクデータの照合を準備中..."), True)
 
         def job() -> None:
+            set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             try:
                 res = run_makeup_match(rebuild_cache=False, progress_cb=self.update_makeup_progress)
                 self._on_notify(
-                    "妆容总库匹配完成！",
-                    f"共匹配 {res.get('matched_makeups_count', 0)} 件妆容（未匹配 {res.get('unmatched_count', 0)} 张）",
+                    self._ui_text("妆容总库匹配完成！", "妝容總庫匹配完成！", "Makeup Match Complete!", "メイク照合が完了！"),
+                    self._ui_text(
+                        f"共匹配 {res.get('matched_makeups_count', 0)} 件妆容（未匹配 {res.get('unmatched_count', 0)} 张）",
+                        f"共匹配 {res.get('matched_makeups_count', 0)} 件妝容（未匹配 {res.get('unmatched_count', 0)} 張）",
+                        f"Matched {res.get('matched_makeups_count', 0)} makeup items ({res.get('unmatched_count', 0)} unmatched)",
+                        f"メイク{res.get('matched_makeups_count', 0)}件を照合（未照合{res.get('unmatched_count', 0)}枚）",
+                    ),
                 )
                 self.makeup_store.reload(force=True)
                 self._push_stats()
                 self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
             except Exception as e:
-                self._push_makeup_progress(0.0, f"妆容匹配失败：{e}", False)
-                self._on_notify("妆容匹配失败", str(e))
+                self._push_makeup_progress(0.0, self._ui_text(f"妆容匹配失败：{e}", f"妝容匹配失敗：{e}", f"Makeup match failed: {e}", f"メイク照合失敗：{e}"), False)
+                self._on_notify(self._ui_text("妆容匹配失败", "妝容匹配失敗", "Makeup Match Failed", "メイク照合失敗"), str(e))
             finally:
                 self.makeup_busy = False
                 self._push_makeup_progress(self._last_mk_pct, self._last_mk_title, False)
@@ -4944,24 +5186,59 @@ class Nikki5App:
     def run(self) -> None:
         smoke = "--smoke-test" in sys.argv
         if not self._check_webview2_runtime():
-            msg = (
-                "检测到当前电脑缺少 Microsoft Edge WebView2 运行环境，暂时无法显示主界面。\n\n"
-                "【小白 3 步安装指南】\n"
-                "1. 点击下方「确定」，自动打开微软官方下载页；\n"
-                "2. 找到「常青引导程序 (Evergreen Bootstrapper)」点击下载（约 2 MB）；\n"
-                "3. 双击运行安装完成后，重新打开 NIKKI++.exe 即可正常使用！"
+            sys_lang = detect_system_language()
+            title_map = {
+                "zh": "NIKKI++ · 缺少运行环境",
+                "tw": "NIKKI++ · 缺少執行環境",
+                "en": "NIKKI++ · Missing Runtime",
+                "ja": "NIKKI++ · ランタイム不足",
+            }
+            msg_map = {
+                "zh": (
+                    "检测到当前电脑缺少 Microsoft Edge WebView2 运行环境，暂时无法显示主界面。\n\n"
+                    "【3 步安装指南】\n"
+                    "1. 点击下方「确定」，自动打开微软官方下载页；\n"
+                    "2. 找到「Evergreen Bootstrapper」点击下载（约 2 MB）；\n"
+                    "3. 安装完成后重新打开 NIKKI++.exe 即可！"
+                ),
+                "tw": (
+                    "偵測到目前電腦缺少 Microsoft Edge WebView2 執行環境，暫時無法顯示主介面。\n\n"
+                    "【3 步安裝指南】\n"
+                    "1. 點擊下方「確定」，自動開啟微軟官方下載頁；\n"
+                    "2. 找到「Evergreen Bootstrapper」點擊下載（約 2 MB）；\n"
+                    "3. 安裝完成後重新開啟 NIKKI++.exe 即可！"
+                ),
+                "en": (
+                    "Microsoft Edge WebView2 Runtime is missing on this PC.\n\n"
+                    "How to install:\n"
+                    "1. Click OK to open the official Microsoft download page.\n"
+                    "2. Download the 'Evergreen Bootstrapper' (~2 MB).\n"
+                    "3. Run it, then relaunch NIKKI++.exe."
+                ),
+                "ja": (
+                    "この PC に Microsoft Edge WebView2 ランタイムが見つかりません。\n\n"
+                    "【インストール手順】\n"
+                    "1.「OK」を押して Microsoft 公式ダウンロードページを開きます。\n"
+                    "2.「Evergreen Bootstrapper」（約 2 MB）をダウンロードして実行します。\n"
+                    "3. 完了後、NIKKI++.exe を再起動してください。"
+                ),
+            }
+            ret = ctypes.windll.user32.MessageBoxW(
+                0,
+                msg_map.get(sys_lang, msg_map["en"]),
+                title_map.get(sys_lang, title_map["en"]),
+                0x00000041,
             )
-            ret = ctypes.windll.user32.MessageBoxW(0, msg, "NIKKI++ · 缺少运行环境", 0x00000041)
             if ret == 1:
                 import webbrowser
 
-                webbrowser.open("https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/#download-section")
+                webbrowser.open("https://developer.microsoft.com/microsoft-edge/webview2/#download-section")
             self.overlay.shutdown()
             self.server.stop()
             return
         self.window = webview.create_window(
             title="NIKKI++",
-            url=f"{self.server.base_url}/",
+            url=f"{self.server.base_url}/?token={self.server.token}",
             js_api=_WebApi(self),
             width=1024,
             height=680,
@@ -5015,8 +5292,11 @@ def _ensure_admin_or_relaunch() -> None:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
         if ret > 32:
             sys.exit(0)
+        # 用户拒绝 UAC 时不允许以非管理员继续运行，避免录入静默失效。
+        ctypes.windll.user32.MessageBoxW(None, "NIKKI++ 需要管理员权限才能模拟点击并保持悬浮球置顶。请选择‘重试提权’，或关闭程序。\n\nNIKKI++ requires administrator permission for simulated clicks and the always-on-top overlay.", "NIKKI++", 0x10)
+        sys.exit(1)
     except Exception:
-        pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":
