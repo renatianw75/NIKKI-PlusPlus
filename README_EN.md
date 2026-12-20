@@ -2,13 +2,13 @@
 
 [简体中文](README.md) | [English](README_EN.md)
 
-> Offline Local Storage · All 5 Servers & 4 Languages · Cross-Server Outfit Code Decoder & Substitutes · Vault Self-Editing
+> Local-First Storage · All 5 Servers & 4 Languages · Cross-Server Outfit Code Decoder & Substitutes · Vault Self-Editing
 
 NIKKI++ is a lightweight Windows desktop companion for **Infinity Nikki**. All image matching, wardrobe/makeup tracking, outfit code substitute scoring, and personal data stay **100% local on your PC**—no game login required, and zero memory reading or game file modification.
 
 ---
 
-## Key Features (v1.2.4)
+## Key Features (v1.2.6)
 
 - **All 5 Servers & 4 Languages**: Supports **CN, HK/TW/MO, Asia, EU, and NA** servers with **Simplified Chinese, Traditional Chinese, English, and Japanese** UI and item display. Switch UI language anytime on Home or Settings, customize item display language independently, and search items across all languages.
 - **Cross-Server Outfit Code Decoding**: Even though the game blocks cross-server code imports, NIKKI++ decodes share codes from any server, tags the source server, and generates dye palette references plus ranked local wardrobe substitutes so you can recreate any look.
@@ -28,11 +28,9 @@ NIKKI-PlusPlus/
 │   ├── ui/                     # Frontend (HTML / CSS / JS / 4-language i18n bundles)
 │   ├── assets/                 # Default icons, backdrops & floating star assets
 │   └── service/                # Localized privacy notice, guide, changelog & contacts
-├── client/
-│   └── NIKKI++/                # Portable Windows build directory & offline catalog data
-├── update/
-│   └── update_manifest.json    # Remote update manifest (version, URLs & SHA-256)
-├── release/                    # Packaged release archives (distributed via GitHub Releases)
+├── update/                     # Update manifests (update_manifest.json / .jsonc compat file: version, URLs & SHA-256)
+├── release/                    # Release manifest copy (zip archives are not tracked; distributed via GitHub Releases & website)
+├── RELEASE_RULES.md            # Release rules (manifest compatibility, update package layout; read before releasing)
 ├── .gitignore
 ├── README.md
 └── README_EN.md
@@ -42,7 +40,7 @@ NIKKI-PlusPlus/
 
 ## Quick Start
 
-1. Download `NIKKI++_v1.2.4_Windows.zip` from the **Releases** page.
+1. Download `NIKKI++_v1.2.6_Windows.zip` from the **Releases** page.
 2. Extract it to a non-system folder (e.g., `D:\NIKKI++`).
 3. Run `NIKKI++.exe`:
    - **Administrator privileges required**: Infinity Nikki runs elevated, so simulated clicks during auto-capture must run at the same privilege level or Windows UIPI will block them. The same applies to keeping the floating star above the game window.
@@ -56,7 +54,7 @@ NIKKI-PlusPlus/
 ## Build from Source (Developers)
 
 - **Requirements**: Windows 10 / 11 (x64), Python 3.12+, Microsoft Edge WebView2 Runtime.
-- **Run from source** (with catalog files in `client/NIKKI++/data/`):
+- **Run from source**: catalog data (item images & database) is too large for the repo; take `data/` from the full release package and place it in a local `client/NIKKI++/data/` folder (local build output, gitignored), then run:
 
 ```powershell
 cd src
@@ -74,6 +72,6 @@ pyinstaller --noconfirm --clean --onedir --contents-directory _internal --nocons
 
 ## Privacy & Disclaimer
 
-- **Local-First & Offline**: NIKKI++ never uploads screenshots, wardrobe data, or personal settings. Network requests are strictly read-only for update checks or fetching public outfit share codes.
+- **Local-First**: NIKKI++ never uploads screenshots, wardrobe data, or personal settings. Network requests are strictly read-only for update checks or fetching public outfit share codes.
 - **Non-Intrusive**: Uses standard desktop screenshots and human-paced input simulation only—never injects into the game process or modifies game files.
 - Unofficial fan-made open-source tool; all game names and visual assets belong to Infold Games / Papergames.
