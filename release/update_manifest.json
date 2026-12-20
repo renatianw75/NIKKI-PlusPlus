@@ -1,37 +1,37 @@
 {
   "app_version": "1.2.5",
   "data_version": "3.0.2",
-  "notes": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n",
+  "notes": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n2. 修复在线更新时因临时目录权限与运行中文件占用导致的更新失败及权限异常问题，并跳过未变更文件以提升更新稳定性。\n",
   "notes_i18n": {
-    "zh": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n",
-    "tw": "v1.2.5 更新事項：\n1. 緊急修復 v1.2.4 在錄入儲存截圖時報錯（name 'os' is not defined）導致錄入失敗的問題。\n",
-    "en": "v1.2.5 Release Notes:\n1. Hotfix for a v1.2.4 bug where saving capture screenshots failed with `name 'os' is not defined` during recording.\n",
-    "ja": "v1.2.5 アップデート内容：\n1. v1.2.4 で取り込み時のスクリーンショット保存が「name 'os' is not defined」エラーで失敗する不具合を緊急修正しました。\n"
+    "zh": "v1.2.5 更新事项：\n1. 紧急修复 v1.2.4 在录入保存截图时报错（name 'os' is not defined）导致录入失败的问题。\n2. 修复在线更新时因临时目录权限与运行中文件占用导致的更新失败及权限异常问题，并跳过未变更文件以提升更新稳定性。\n",
+    "tw": "v1.2.5 更新事項：\n1. 緊急修復 v1.2.4 在錄入儲存截圖時報錯（name 'os' is not defined）導致錄入失敗的問題。\n2. 修復線上更新時因暫存目錄權限與執行中檔案占用導致的更新失敗及權限異常問題，並跳過未變更檔案以提升更新穩定性。\n",
+    "en": "v1.2.5 Release Notes:\n1. Hotfix for a v1.2.4 bug where saving capture screenshots failed with `name 'os' is not defined` during recording.\n2. Fixed in-app update failures and Windows permission lockouts caused by temporary staging directory ACLs and locked runtime files, and skipped unchanged files for safer updates.\n",
+    "ja": "v1.2.5 アップデート内容：\n1. v1.2.4 で取り込み時のスクリーンショット保存が「name 'os' is not defined」エラーで失敗する不具合を緊急修正しました。\n2. アプリ内更新時に一時フォルダの権限や実行中ファイルのロックで更新失敗・起動不能になる不具合を修正し、未変更ファイルをスキップするよう改善しました。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "d4c90fb35bfe24a0a23dffd83065e70a70a6b665450f49d8b3dcfdb631cd5de5",
+  "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "d4c90fb35bfe24a0a23dffd83065e70a70a6b665450f49d8b3dcfdb631cd5de5"
+      "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f"
     },
     {
       "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.5/NIKKI++_v1.2.5_Windows.zip",
-      "sha256": "d4c90fb35bfe24a0a23dffd83065e70a70a6b665450f49d8b3dcfdb631cd5de5"
+      "sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f"
     }
   ],
   "wincheng": {
     "version": "1.2.5",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "4a7715fe3ea2628b07bc3e34c5a05e2eaa5fa1646a4350406e6db2b84472c049",
+    "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "4a7715fe3ea2628b07bc3e34c5a05e2eaa5fa1646a4350406e6db2b84472c049"
+        "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e"
       },
       {
         "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.5/wincheng.zip",
-        "sha256": "4a7715fe3ea2628b07bc3e34c5a05e2eaa5fa1646a4350406e6db2b84472c049"
+        "sha256": "85a2b10c4f8dae31a00c30838d6193bc08c7a4c4793d0fad29f4cf54f21ae03e"
       }
     ]
   },
@@ -44,6 +44,6 @@
   "version": "1.2.5",
   "latest_version": "1.2.5",
   "latest_data_version": "3.0.2",
-  "full_sha256": "d4c90fb35bfe24a0a23dffd83065e70a70a6b665450f49d8b3dcfdb631cd5de5",
-  "updated_at": "2026-12-20T07:44:41+00:00"
+  "full_sha256": "3fd14d5dc7ebb1abd16339f88dcd55d18f55e2f46196a54aef36cd890a3fc36f",
+  "updated_at": "2026-12-20T08:24:07+00:00"
 }

@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -588,12 +589,32 @@ def apply_update(
         skipped_protected = 0
         replaced_locked = 0
         root_resolved = ROOT_DIR.resolve()
-        import tempfile
-        stage_root = Path(tempfile.mkdtemp(prefix=".nikki-update-", dir=str(root_resolved)))
+        stage_root = root_resolved / f".nikki-update-{os.getpid()}-{secrets.token_hex(4)}"
+        stage_root.mkdir(parents=True, exist_ok=False)
         staged_dir = stage_root / "staged"
         backup_dir = stage_root / "backup"
-        staged_dir.mkdir(); backup_dir.mkdir()
-        applied: list[tuple[Path, Path | None]] = []
+        staged_dir.mkdir()
+        backup_dir.mkdir()
+        applied: list[tuple[Path, Path | None, Path | None]] = []
+
+        def _files_identical(a: Path, b: Path) -> bool:
+            try:
+                if a.stat().st_size != b.stat().st_size:
+                    return False
+                ha, hb = hashlib.sha256(), hashlib.sha256()
+                with a.open("rb") as fa, b.open("rb") as fb:
+                    while True:
+                        ca = fa.read(1024 * 1024)
+                        cb = fb.read(1024 * 1024)
+                        if not ca and not cb:
+                            break
+                        if ca != cb:
+                            return False
+                        ha.update(ca)
+                        hb.update(cb)
+                return ha.digest() == hb.digest()
+            except OSError:
+                return False
         try:
             with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
                 corrupt_member = zf.testzip()
@@ -640,14 +661,24 @@ def apply_update(
                             last_emit = now
                             progress_cb("staging", int(idx * 40 / total_members), f"正在校验并暂存更新文件 {idx}/{total_members}")
 
-            # 所有文件已解压并通过 CRC 校验后才开始替换；每个文件以同卷 os.replace 原子切换。
+            # 所有文件已解压并通过 CRC 校验后才开始替换；跳过未变更文件，避免无意义触碰运行中资源。
             for idx, (_, rel) in enumerate(safe_members, start=1):
                 staged = staged_dir / rel
                 target = (root_resolved / rel).resolve()
                 if not target.is_relative_to(root_resolved):
                     continue
+                if target.is_file() and _files_identical(staged, target):
+                    try:
+                        staged.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    if progress_cb:
+                        pct = 40 + int(idx * 60 / max(1, len(safe_members)))
+                        progress_cb("extracting", pct, f"正在安全替换更新文件 {pct}%")
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 backup = None
+                old_path_created: Path | None = None
                 if target.is_file():
                     backup = backup_dir / rel
                     backup.parent.mkdir(parents=True, exist_ok=True)
@@ -659,46 +690,65 @@ def apply_update(
                         old_path = target.with_name(target.name + ".old")
                         try:
                             old_path.unlink(missing_ok=True)
+                        except PermissionError:
+                            old_path = target.with_name(f"{target.name}.old.{os.getpid()}")
+                        try:
                             os.replace(target, old_path)
+                            old_path_created = old_path
                             try:
                                 os.replace(staged, target)
                             except Exception:
                                 if old_path.exists():
                                     os.replace(old_path, target)
+                                    old_path_created = None
                                 raise
                             replaced_locked += 1
-                        except Exception:
-                            raise
+                        except PermissionError:
+                            # 某些只读共享打开的运行中文件（如 base_library.zip）禁止改名，回退原位覆盖写入。
+                            shutil.copyfile(staged, target)
+                            try:
+                                staged.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                            replaced_locked += 1
                     else:
                         raise
-                applied.append((target, backup))
+                applied.append((target, backup, old_path_created))
                 updated_files += 1
                 if progress_cb:
                     pct = 40 + int(idx * 60 / max(1, len(safe_members)))
                     progress_cb("extracting", pct, f"正在安全替换更新文件 {pct}%")
         except Exception:
             # 发生磁盘错误或文件占用时，按相反顺序恢复已替换文件。
-            for target, backup in reversed(applied):
+            for target, backup, old_path_created in reversed(applied):
                 displaced = target.with_name(target.name + ".rollback-new")
                 moved_current = False
                 try:
                     if backup and backup.is_file():
-                        if target.exists():
-                            os.replace(target, displaced)
-                            moved_current = True
                         try:
-                            os.replace(backup, target)
-                        except Exception:
-                            if moved_current and displaced.exists():
-                                os.replace(displaced, target)
-                            raise
-                        if displaced.exists():
-                            displaced.unlink()
+                            if target.exists():
+                                os.replace(target, displaced)
+                                moved_current = True
+                            try:
+                                os.replace(backup, target)
+                            except Exception:
+                                if moved_current and displaced.exists():
+                                    os.replace(displaced, target)
+                                raise
+                            if displaced.exists():
+                                displaced.unlink()
+                        except PermissionError:
+                            shutil.copyfile(backup, target)
                     elif target.exists():
                         target.unlink()
                 except Exception:
                     # Keep the backup inside the transaction directory if Windows refuses a locked-file rollback.
                     pass
+                if old_path_created and old_path_created.exists():
+                    try:
+                        old_path_created.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             raise
         finally:
             shutil.rmtree(stage_root, ignore_errors=True)
