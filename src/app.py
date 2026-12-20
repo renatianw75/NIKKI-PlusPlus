@@ -17,6 +17,21 @@ import subprocess
 import sys
 import threading
 import time
+def _set_process_dpi_awareness() -> bool:
+    if sys.platform != "win32":
+        return True
+    try:
+        hr = int(ctypes.windll.shcore.SetProcessDpiAwareness(2))
+        return hr == 0 or hr & 0xFFFFFFFF == 0x80070005
+    except Exception:
+        try:
+            return bool(ctypes.windll.user32.SetProcessDPIAware())
+        except Exception:
+            return False
+
+
+_set_process_dpi_awareness()
+
 import tkinter as tk
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,7 +115,7 @@ from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_
 from core.updater import (
     APP_VERSION,
     apply_update,
-    select_update_package,
+    select_update_packages,
     check_for_updates,
     cleanup_old_update_files,
     export_personal_data,
@@ -506,8 +521,9 @@ class _WardrobeStore:
                 else:
                     if not any(t in item_tags for t in target_tags):
                         continue
-            item_sources = _localize_sources(full.get("sources_zh") or [])
-            item_sgroups = _classify_source_groups(item_sources)
+            source_names_zh = [str(x).strip() for x in (full.get("sources_zh") or []) if str(x).strip()]
+            item_sources = _localize_sources(source_names_zh)
+            item_sgroups = _classify_source_groups(source_names_zh)
             if target_sgroups and not any(g in target_sgroups for g in item_sgroups):
                 continue
             cname_custom = str(custom_names.get(cid) or "")
@@ -546,7 +562,8 @@ class _WardrobeStore:
             rarity_val = item.get("rarity") or full.get("rarity") or full.get("version")
             cname = item.get("category_name", "")
             cshort = loc.category_name(cname, lang) if lang != "zh" else (cname.split("/")[-1] if "/" in cname else cname)
-            item_sources = _localize_sources(full.get("sources_zh") or [])
+            source_names_zh = [str(x).strip() for x in (full.get("sources_zh") or []) if str(x).strip()]
+            item_sources = _localize_sources(source_names_zh)
             cname_custom = str(custom_names.get(cid) or "")
             suit_obj = full.get("suit") or item.get("suit")
             loc_name = loc.item_name(cid, lang, item.get("name", ""))
@@ -569,7 +586,7 @@ class _WardrobeStore:
                     "glowed_up": glowed,
                     "evolution_stage": evo,
                     "sources": item_sources,
-                    "source_groups": _classify_source_groups(item_sources),
+                    "source_groups": _classify_source_groups(source_names_zh),
                     "thumb_url": f"/images/clothes/{cid}.webp",
                 }
             )
@@ -946,8 +963,9 @@ class _MakeupStore:
                 continue
             if target_styles and full.get("style_zh") not in target_styles:
                 continue
-            item_sources = _localize_sources(full.get("sources_zh") or [])
-            item_sgroups = _classify_source_groups(item_sources)
+            source_names_zh = [str(x).strip() for x in (full.get("sources_zh") or []) if str(x).strip()]
+            item_sources = _localize_sources(source_names_zh)
+            item_sgroups = _classify_source_groups(source_names_zh)
             if target_sgroups and not any(g in target_sgroups for g in item_sgroups):
                 continue
             mname_custom = str(custom_names.get(mid) or "")
@@ -2249,6 +2267,8 @@ class Nikki5App:
     def perform_update(self) -> dict[str, Any]:
         if self._updating:
             return {"ok": False, "error": self._ui_text("正在更新中，请稍候...", "正在更新中，請稍候...", "Updating, please wait...", "更新中です。しばらくお待ちください...")}
+        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+            return {"ok": False, "error": self._ui_text("录入或匹配正在进行，请完成后再更新。", "錄入或匹配正在進行，請完成後再更新。", "Recording or matching is running. Update after it finishes.", "取り込みまたは照合中です。完了後に更新してください。")}
         self._updating = True
         try:
             status = self.get_update_status(force_check=True)
@@ -2265,18 +2285,16 @@ class Nikki5App:
                     f"window.__nikki_update_progress && window.__nikki_update_progress({json.dumps(payload, ensure_ascii=False)});"
                 )
 
-            selected = select_update_package(status)
-            res = apply_update(
-                selected["package_url"], selected["sha256"],
-                progress_cb=_emit_progress, fallback_urls=selected["fallback_urls"],
-            )
+            selected_packages = select_update_packages(status)
+            res = {"ok": True, "updated_files": 0}
+            for selected in selected_packages:
+                one = apply_update(selected["package_url"], selected["sha256"], progress_cb=_emit_progress, fallback_urls=selected["fallback_urls"])
+                if not one.get("ok"):
+                    res = one
+                    break
+                res["updated_files"] += int(one.get("updated_files", 0) or 0)
             if res.get("ok"):
-                reload_image_pack()
-                self.store.reload(force=True)
-                self.makeup_store.reload(force=True)
-                self.outfit_analyzer.reload_static()
-                self.recommender.invalidate_cache()
-                self.makeup_recommender.invalidate_cache()
+                # 新文件只在重启后的新进程中加载，避免旧代码读取新数据格式。
                 new_ver = str(status.get("latest_version") or APP_VERSION)
                 new_data_ver = str(status.get("latest_data_version") or status.get("data_version") or "")
                 self._update_status = {
@@ -4759,6 +4777,7 @@ class Nikki5App:
                 self.overlay.post(self.overlay.ball.hide_mini_progress)
 
             if res is not None:
+                low_match = False
                 if res.get("incremental"):
                     nb = res.get("newly_added_base_count", 0)
                     nv = res.get("newly_added_variants_count", 0)
@@ -4798,14 +4817,26 @@ class Nikki5App:
                             f"スキャンと照合が完了！{cat_count}区間/{total_saved}画面 → 原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
                         )
                     )
+                    scanned = int(res.get("total_cards_scanned", 0) or 0)
+                    raw_hits = int(res.get("raw_crop_matches_count", 0) or 0)
+                    low_match = scanned == 0 or (scanned >= 10 and raw_hits * 100 < scanned * 10)
+                    if low_match:
+                        final_msg = self._ui_text(
+                            f"录入已结束，但识别结果过少（扫描 {scanned} 张，命中 {raw_hits} 张）。请检查游戏页面、框选区域、窗口遮挡、HDR/亮度和管理员权限后再重试。",
+                            f"錄入已結束，但辨識結果過少（掃描 {scanned} 張，命中 {raw_hits} 張）。請檢查遊戲頁面、框選區域、視窗遮擋、HDR/亮度與管理員權限後重試。",
+                            f"Capture finished, but too few items were recognized ({raw_hits}/{scanned}). Check the wardrobe page, capture area, occlusion, HDR/brightness, and administrator permission before retrying.",
+                            f"取り込みは終了しましたが、認識結果が少なすぎます（{raw_hits}/{scanned}）。衣装画面、範囲選択、遮蔽、HDR/明るさ、管理者権限を確認して再試行してください。",
+                        )
+                        title = self._ui_text("识别结果过少，请检查后重试", "辨識結果過少，請檢查後重試", "Too few results; check and retry", "認識結果が少なすぎます。確認して再試行してください")
                 self._push_progress(100.0, final_msg, False)
                 self.store.reload(force=True)
                 self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
-                title = (
-                    self._ui_text("录入已中断（已自动匹配残留数据）", "錄入已中斷（已自動匹配殘留資料）", "Capture Interrupted (Matched)", "スキャン中断（照合済み）")
-                    if interrupted
-                    else self._ui_text("录入与匹配全部完成！", "錄入與匹配全部完成！", "Capture & Match Complete!", "スキャンと照合が完了！")
-                )
+                if interrupted:
+                    title = self._ui_text("录入已中断（已自动匹配残留数据）", "錄入已中斷（已自動匹配殘留資料）", "Capture Interrupted (Matched)", "スキャン中断（照合済み）")
+                elif low_match:
+                    title = self._ui_text("识别结果过少，请检查后重试", "辨識結果過少，請檢查後重試", "Too few results; check and retry", "認識結果が少なすぎます。確認して再試行してください")
+                else:
+                    title = self._ui_text("录入与匹配全部完成！", "錄入與匹配全部完成！", "Capture & Match Complete!", "スキャンと照合が完了！")
                 toast_msg = final_msg
             else:
                 self._push_progress(self._last_prog_pct, msg, False)
@@ -5289,11 +5320,11 @@ def _ensure_admin_or_relaunch() -> None:
         params = subprocess.list2cmdline([str(Path(__file__).resolve()), *sys.argv[1:]])
 
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path(sys.executable).resolve().parent), 1)
         if ret > 32:
             sys.exit(0)
         # 用户拒绝 UAC 时不允许以非管理员继续运行，避免录入静默失效。
-        ctypes.windll.user32.MessageBoxW(None, "NIKKI++ 需要管理员权限才能模拟点击并保持悬浮球置顶。请选择‘重试提权’，或关闭程序。\n\nNIKKI++ requires administrator permission for simulated clicks and the always-on-top overlay.", "NIKKI++", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, "NIKKI++ 需要管理员权限才能模拟点击并保持悬浮球置顶。权限被拒，程序将退出；请重新启动并选择允许。\n\nNIKKI++ requires administrator permission for simulated clicks and the always-on-top overlay. The program will exit; restart it and choose Allow.\n\nNIKKI++ 需要管理員權限；程式將退出，請重新啟動並選擇允許。\nNIKKI++ には管理者権限が必要です。再起動して許可してください。", "NIKKI++", 0x10)
         sys.exit(1)
     except Exception:
         sys.exit(1)

@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -249,13 +250,19 @@ def cleanup_old_update_files(base_dir: Path | None = None) -> int:
     """清理上次热更新替换可执行文件/DLL 后遗留的 .old 临时文件及旧版废弃文件。"""
     root = (base_dir or ROOT_DIR).resolve()
     removed = 0
-    for old_p in root.rglob("*.old"):
+    for old_p in (root / "_internal").rglob("*.old") if (root / "_internal").is_dir() else ():
         try:
             if old_p.is_file():
-                old_p.unlink()
-                removed += 1
+                old_p.unlink(); removed += 1
         except Exception:
             pass
+    # 只有确认主程序存在时才清理根目录遗留副本。
+    exe = root / "NIKKI++.exe"
+    if exe.is_file() and exe.stat().st_size > 1024:
+        for old_p in root.glob("*.old"):
+            try:
+                old_p.unlink(); removed += 1
+            except Exception: pass
     for rel_name in OBSOLETE_UPDATE_FILES:
         obs_p = (root / rel_name).resolve()
         if not obs_p.is_relative_to(root):
@@ -335,6 +342,30 @@ def get_local_version_info() -> dict[str, Any]:
     }
 
 
+
+def _fetch_manifest_bounded(url: str, timeout: float) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    done = threading.Event()
+    def worker() -> None:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
+            with urllib.request.build_opener().open(req, timeout=timeout) as resp:
+                result["raw"] = resp.read()
+        except Exception as exc:
+            result["error"] = exc
+        finally:
+            done.set()
+    threading.Thread(target=worker, name="nikki-manifest-check", daemon=True).start()
+    if not done.wait(max(0.1, timeout)):
+        raise TimeoutError("manifest request deadline exceeded")
+    if "error" in result:
+        raise result["error"]
+    parsed = json.loads(result.get("raw", b"").decode("utf-8", errors="replace"))
+    if not isinstance(parsed, dict):
+        raise ValueError("invalid update manifest")
+    return parsed
+
+
 def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "zh") -> dict[str, Any]:
     global _LAST_MANIFEST_SOURCE
     local_data_ver = _read_local_data_version()
@@ -374,15 +405,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         if not m_url:
             continue
         try:
-            req = urllib.request.Request(
-                m_url,
-                headers={"User-Agent": f"NIKKI++/{APP_VERSION}"},
-            )
-            raw = _open_url_resilient(req, timeout=p_timeout).decode("utf-8", errors="replace")
-            parsed = json.loads(raw)
-            if not isinstance(parsed, dict):
-                raise ValueError("更新清单格式无效")
-            remote = parsed
+            remote = _fetch_manifest_bounded(m_url, p_timeout)
             _LAST_MANIFEST_SOURCE = src_name
             break
         except Exception as exc:
@@ -458,7 +481,8 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         return base
     except Exception as exc:
         base["ok"] = False
-        base["status"] = "up_to_date"
+        base["status"] = "check_failed"
+        base["label"] = "检查失败"
         base["message"] = "检查更新失败，请稍后重试"
         return base
 
@@ -473,6 +497,18 @@ def _is_safe_rel_path(member_name: str) -> Path | None:
     if any(p in ("", ".", "..") for p in parts):
         return None
     return Path(*parts)
+
+
+def select_update_packages(status: dict[str, Any]) -> list[dict[str, Any]]:
+    plan = list(status.get("update_plan") or [])
+    if _parse_ver(APP_VERSION) >= _parse_ver("1.2.4") and plan:
+        out=[]
+        for kind in plan:
+            item = status.get(kind) if isinstance(status.get(kind), dict) else {}
+            if item.get("url"):
+                out.append({"kind":kind,"package_url":str(item.get("url") or ""),"sha256":str(item.get("sha256") or ""),"fallback_urls":item.get("fallback_urls") or []})
+        if out: return out
+    return [{"kind":"full","package_url":str(status.get("package_url") or ""),"sha256":str(status.get("sha256") or ""),"fallback_urls":status.get("fallback_urls") or []}]
 
 
 def select_update_package(status: dict[str, Any]) -> dict[str, Any]:
@@ -552,60 +588,121 @@ def apply_update(
         skipped_protected = 0
         replaced_locked = 0
         root_resolved = ROOT_DIR.resolve()
-        with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
-            members = [info for info in zf.infolist() if not info.is_dir()]
-            # 若发布包把所有文件放在单一顶层目录（例如 NIKKI++/）内，自动剥离该前缀
-            top_segments = {
-                info.filename.replace("\\", "/").lstrip("/").split("/")[0]
-                for info in members
-                if "/" in info.filename.replace("\\", "/").lstrip("/")
-            }
-            strip_prefix = ""
-            if len(top_segments) == 1:
-                only_top = next(iter(top_segments))
-                if all(
-                    info.filename.replace("\\", "/").lstrip("/").startswith(only_top + "/")
+        import tempfile
+        stage_root = Path(tempfile.mkdtemp(prefix=".nikki-update-", dir=str(root_resolved)))
+        staged_dir = stage_root / "staged"
+        backup_dir = stage_root / "backup"
+        staged_dir.mkdir(); backup_dir.mkdir()
+        applied: list[tuple[Path, Path | None]] = []
+        try:
+            with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
+                corrupt_member = zf.testzip()
+                if corrupt_member:
+                    raise zipfile.BadZipFile("update archive CRC validation failed")
+                members = [info for info in zf.infolist() if not info.is_dir()]
+                top_segments = {
+                    info.filename.replace("\\", "/").lstrip("/").split("/")[0]
                     for info in members
-                ):
-                    strip_prefix = only_top + "/"
+                    if "/" in info.filename.replace("\\", "/").lstrip("/")
+                }
+                strip_prefix = ""
+                if len(top_segments) == 1:
+                    only_top = next(iter(top_segments))
+                    if all(info.filename.replace("\\", "/").lstrip("/").startswith(only_top + "/") for info in members):
+                        strip_prefix = only_top + "/"
 
-            total_members = max(1, len(members))
-            last_ext_emit = 0.0
-            for idx, info in enumerate(members, start=1):
-                raw_name = info.filename.replace("\\", "/").lstrip("/")
-                if strip_prefix and raw_name.startswith(strip_prefix):
-                    raw_name = raw_name[len(strip_prefix) :]
-                rel = _is_safe_rel_path(raw_name)
-                if rel is None:
-                    continue
-                if _is_protected_user_path(rel.as_posix()):
-                    skipped_protected += 1
-                    continue
+                safe_members: list[tuple[zipfile.ZipInfo, Path]] = []
+                for info in members:
+                    raw_name = info.filename.replace("\\", "/").lstrip("/")
+                    if strip_prefix and raw_name.startswith(strip_prefix):
+                        raw_name = raw_name[len(strip_prefix):]
+                    rel = _is_safe_rel_path(raw_name)
+                    if rel is None:
+                        continue
+                    if _is_protected_user_path(rel.as_posix()):
+                        skipped_protected += 1
+                        continue
+                    target = (root_resolved / rel).resolve()
+                    if not target.is_relative_to(root_resolved):
+                        continue
+                    safe_members.append((info, rel))
+
+                total_members = max(1, len(safe_members))
+                last_emit = 0.0
+                for idx, (info, rel) in enumerate(safe_members, start=1):
+                    staged = staged_dir / rel
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, staged.open("wb") as dst:
+                        shutil.copyfileobj(src, dst, length=1024 * 1024)
+                    if progress_cb:
+                        now = time.monotonic()
+                        if now - last_emit >= 0.15 or idx == total_members:
+                            last_emit = now
+                            progress_cb("staging", int(idx * 40 / total_members), f"正在校验并暂存更新文件 {idx}/{total_members}")
+
+            # 所有文件已解压并通过 CRC 校验后才开始替换；每个文件以同卷 os.replace 原子切换。
+            for idx, (_, rel) in enumerate(safe_members, start=1):
+                staged = staged_dir / rel
                 target = (root_resolved / rel).resolve()
                 if not target.is_relative_to(root_resolved):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                data_bytes = zf.read(info.filename)
+                backup = None
+                if target.is_file():
+                    backup = backup_dir / rel
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, backup)
                 try:
-                    target.write_bytes(data_bytes)
+                    os.replace(staged, target)
                 except PermissionError:
-                    # Windows 下正在运行的 exe/pyd/dll 无法直接覆盖，先改名为 .old 再写入新文件
-                    backup = target.with_name(target.name + ".old")
-                    try:
-                        if backup.exists():
-                            backup.unlink()
-                    except Exception:
-                        pass
-                    target.rename(backup)
-                    target.write_bytes(data_bytes)
-                    replaced_locked += 1
+                    if target.is_file():
+                        old_path = target.with_name(target.name + ".old")
+                        try:
+                            old_path.unlink(missing_ok=True)
+                            os.replace(target, old_path)
+                            try:
+                                os.replace(staged, target)
+                            except Exception:
+                                if old_path.exists():
+                                    os.replace(old_path, target)
+                                raise
+                            replaced_locked += 1
+                        except Exception:
+                            raise
+                    else:
+                        raise
+                applied.append((target, backup))
                 updated_files += 1
                 if progress_cb:
-                    now = time.monotonic()
-                    if now - last_ext_emit >= 0.15 or idx == total_members:
-                        last_ext_emit = now
-                        pct = int(idx * 100 / total_members)
-                        progress_cb("extracting", pct, f"正在更新 {pct}%")
+                    pct = 40 + int(idx * 60 / max(1, len(safe_members)))
+                    progress_cb("extracting", pct, f"正在安全替换更新文件 {pct}%")
+        except Exception:
+            # 发生磁盘错误或文件占用时，按相反顺序恢复已替换文件。
+            for target, backup in reversed(applied):
+                displaced = target.with_name(target.name + ".rollback-new")
+                moved_current = False
+                try:
+                    if backup and backup.is_file():
+                        if target.exists():
+                            os.replace(target, displaced)
+                            moved_current = True
+                        try:
+                            os.replace(backup, target)
+                        except Exception:
+                            if moved_current and displaced.exists():
+                                os.replace(displaced, target)
+                            raise
+                        if displaced.exists():
+                            displaced.unlink()
+                    elif target.exists():
+                        target.unlink()
+                except Exception:
+                    # Keep the backup inside the transaction directory if Windows refuses a locked-file rollback.
+                    pass
+            raise
+        finally:
+            shutil.rmtree(stage_root, ignore_errors=True)
+
         for rel_name in OBSOLETE_UPDATE_FILES:
             obs_p = (root_resolved / rel_name).resolve()
             if not obs_p.is_relative_to(root_resolved):
@@ -627,8 +724,8 @@ def apply_update(
             "requires_restart": replaced_locked > 0,
             "message": msg,
         }
-    except Exception as exc:
-        return {"ok": False, "error": f"更新失败：{exc}"}
+    except Exception:
+        return {"ok": False, "error": "更新失败，文件暂时无法安全应用；请重试或使用完整安装包。"}
 
 
 def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:

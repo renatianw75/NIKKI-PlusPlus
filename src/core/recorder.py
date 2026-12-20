@@ -17,15 +17,6 @@ from PIL import Image, ImageGrab
 from .accounts import get_account_paths
 from .paths import CAPTURES_DIR, CAPTURES_MAKEUP_DIR, CAT_ICONS_NPZ, CONFIG_PATH
 
-# 开启 Per-Monitor DPI 感知
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
-
 user32 = ctypes.windll.user32
 
 GWL_EXSTYLE = -20

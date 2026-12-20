@@ -1,33 +1,33 @@
 {
   "app_version": "1.2.4",
   "data_version": "3.0.2",
-  "notes": "v1.2.4 更新事项：\n1. 修复旧版本更新兼容：1.0.0–1.1.3 可通过兼容清单升级，1.2.3 及以前会使用完整包一次升到位。\n2. 更新链路为后续程序包与数据包分离做好准备，个人数据继续保留。\n3. 加强管理员拒绝、框选越界、录入超时与本地化提示处理。\n",
+  "notes": "v1.2.4 更新事项：\n1. 修复旧版本更新兼容：1.0.0–1.1.3 可通过兼容清单升级，1.2.3 及以前会使用完整包一次升到位。\n2. 更新包先完整暂存并校验，再安全替换；中途失败会恢复已替换文件。录入或匹配期间会阻止更新。\n3. 框选或识别结果异常时给出排查提示；补全非中文来源筛选、DPI 初始化和手动录入标签即时切语言。\n4. 更新检查限制总等待时间，支持按计划顺序安装程序包与数据包。\n",
   "notes_i18n": {
-    "zh": "v1.2.4 更新事项：\n1. 修复旧版本更新兼容：1.0.0–1.1.3 可通过兼容清单升级，1.2.3 及以前会使用完整包一次升到位。\n2. 更新链路为后续程序包与数据包分离做好准备，个人数据继续保留。\n3. 加强管理员拒绝、框选越界、录入超时与本地化提示处理。\n",
-    "tw": "v1.2.4 更新事項：\n1. 修復舊版本更新相容性：1.0.0–1.1.3 可透過相容清單升級，1.2.3 及以前會使用完整包一次升級。\n2. 更新鏈路為後續程式包與資料包分離做好準備，個人資料持續保留。\n3. 強化管理員拒絕、框選越界、錄入逾時與在地化提示處理。\n",
-    "en": "v1.2.4 Release Notes:\n1. Fixed update compatibility for older releases: 1.0.0–1.1.3 can use the compatibility manifest, while 1.2.3 and earlier upgrade through the full package.\n2. Prepared the update chain for separate program and data packages while preserving personal data.\n3. Improved handling for declined administrator prompts, out-of-bounds capture areas, recording timeouts, and localized messages.\n",
-    "ja": "v1.2.4 アップデート内容：\n1. 旧バージョンの更新互換性を修正しました。1.0.0–1.1.3 は互換マニフェストを使用し、1.2.3 以前は完全パッケージで一度に更新します。\n2. 個人データを保持したまま、今後のプログラムとデータの分離更新に備えました。\n3. 管理者権限の拒否、範囲外のキャプチャ領域、取り込みタイムアウト、多言語メッセージを改善しました。\n"
+    "zh": "v1.2.4 更新事项：\n1. 修复旧版本更新兼容：1.0.0–1.1.3 可通过兼容清单升级，1.2.3 及以前会使用完整包一次升到位。\n2. 更新包先完整暂存并校验，再安全替换；中途失败会恢复已替换文件。录入或匹配期间会阻止更新。\n3. 框选或识别结果异常时给出排查提示；补全非中文来源筛选、DPI 初始化和手动录入标签即时切语言。\n4. 更新检查限制总等待时间，支持按计划顺序安装程序包与数据包。\n",
+    "tw": "v1.2.4 更新事項：\n1. 修復舊版本更新相容性：1.0.0–1.1.3 可透過相容清單升級，1.2.3 及以前會使用完整包一次升級。\n2. 更新包會先完整暫存並驗證，再安全替換；中途失敗會還原已替換檔案。錄入或匹配期間會阻止更新。\n3. 框選或辨識結果異常時提供排查提示；補全非中文來源篩選、DPI 初始化與手動錄入標籤即時切換語言。\n4. 更新檢查設有總等待時間，並支援依序安裝程式包與資料包。\n",
+    "en": "v1.2.4 Release Notes:\n1. Fixed update compatibility for older releases: 1.0.0–1.1.3 can use the compatibility manifest, while 1.2.3 and earlier upgrade through the full package.\n2. Update files are fully staged and verified before replacement; failed updates roll back files already replaced. Updates are blocked while recording or matching is active.\n3. Added guidance for unusually low capture results and fixed non-Chinese source filters, DPI initialization, and live language refresh for manual-entry tags.\n4. Bounded manifest-check time and added ordered installation for program and data packages.\n",
+    "ja": "v1.2.4 アップデート内容：\n1. 旧バージョンの更新互換性を修正しました。1.0.0–1.1.3 は互換マニフェストを使用し、1.2.3 以前は完全パッケージで一度に更新します。\n2. 更新ファイルを完全に一時展開して検証してから置換し、途中で失敗した場合は置換済みファイルを復元します。取り込みまたは照合中は更新を開始できません。\n3. 認識結果が極端に少ない場合の案内を追加し、非中国語の入手元フィルター、DPI初期化、手動入力タグの言語即時更新を修正しました。\n4. マニフェスト確認の待ち時間を制限し、プログラムとデータの順次更新に対応しました。\n"
   },
   "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/NIKKI++_v1.2.4_Windows.zip",
-  "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6",
+  "sha256": "ac3d56435f5002586016796281871a9820adc5b11da8080986277858f4e7cd73",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6"
+      "sha256": "ac3d56435f5002586016796281871a9820adc5b11da8080986277858f4e7cd73"
     },
     {
       "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/NIKKI++_v1.2.4_Windows.zip",
-      "sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6"
+      "sha256": "ac3d56435f5002586016796281871a9820adc5b11da8080986277858f4e7cd73"
     }
   ],
   "wincheng": {
     "version": "1.2.4",
     "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.4/wincheng.zip",
-    "sha256": "a5de7b7d022070ecd91ab36e0e7fe139843314d82f7d33eb7a2ae4d3fba2b2fe",
+    "sha256": "2d5f36c12772c67a8536158b92ea5c186d8e2d8a25ef6bd629329148da2ae0f8",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "a5de7b7d022070ecd91ab36e0e7fe139843314d82f7d33eb7a2ae4d3fba2b2fe"
+        "sha256": "2d5f36c12772c67a8536158b92ea5c186d8e2d8a25ef6bd629329148da2ae0f8"
       }
     ]
   },
@@ -40,6 +40,6 @@
   "version": "1.2.4",
   "latest_version": "1.2.4",
   "latest_data_version": "3.0.2",
-  "full_sha256": "b2e74f1633b36846b04b03778b2b6f96d34e4453dc730c637a5a7a0b33f9f1a6",
+  "full_sha256": "ac3d56435f5002586016796281871a9820adc5b11da8080986277858f4e7cd73",
   "updated_at": "2026-12-20T00:00:00+00:00"
 }

@@ -381,6 +381,7 @@
       _manualMetaCache = null;
       populateLanguageSelectors();
       applyI18n();
+      if (_refreshOpenManualPicker) await _refreshOpenManualPicker();
       loadAccounts();
       loadStats();
       loadServiceContent();
@@ -1385,6 +1386,7 @@
   }
 
   let _manualMetaCache = null;
+  let _refreshOpenManualPicker = null;
   async function getManualMeta() {
     if (_manualMetaCache) return _manualMetaCache;
     const a = api();
@@ -2500,6 +2502,29 @@
       });
     };
 
+    const renderManualTagChips = (meta) => {
+      const tagWrap = $('um-tag-chips');
+      if (!tagWrap) return;
+      tagWrap.innerHTML = (meta.tags || []).map((tag) =>
+        `<button type="button" class="manual-chip ${selectedTags.has(Number(tag.id)) ? 'active' : ''}" data-tid="${escapeAttr(tag.id)}">${escapeHtml(tag.name)}</button>`
+      ).join('');
+      tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
+        ch.addEventListener('click', () => {
+          const tid = Number(ch.dataset.tid);
+          if (selectedTags.has(tid)) selectedTags.delete(tid); else selectedTags.add(tid);
+          renderManualTagChips(meta);
+          runSearch();
+        });
+      });
+    };
+    _refreshOpenManualPicker = async () => {
+      const panel = $('um-picker-panel');
+      if (!panel || panel.classList.contains('hidden')) return;
+      const meta = await getManualMeta();
+      renderManualTagChips(meta);
+      await runSearch();
+    };
+
     $('btn-um-toggle-pick').addEventListener('click', async () => {
       const panel = $('um-picker-panel');
       panel.classList.toggle('hidden');
@@ -2514,20 +2539,7 @@
         } else if (u.detected_category && (meta.cloth_categories || []).includes(u.detected_category)) {
           sel.value = u.detected_category;
         }
-        const tagWrap = $('um-tag-chips');
-        if (true) {
-          tagWrap.innerHTML = (meta.tags || []).map((t) =>
-            `<button type="button" class="manual-chip" data-tid="${escapeAttr(t.id)}">${escapeHtml(t.name)}</button>`
-          ).join('');
-          tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
-            ch.addEventListener('click', () => {
-              const tid = Number(ch.dataset.tid);
-              if (selectedTags.has(tid)) { selectedTags.delete(tid); ch.classList.remove('active'); }
-              else { selectedTags.add(tid); ch.classList.add('active'); }
-              runSearch();
-            });
-          });
-        }
+        renderManualTagChips(meta);
         runSearch();
       }
     });

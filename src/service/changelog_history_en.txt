@@ -1,7 +1,8 @@
 v1.2.4 Release Notes:
 1. Fixed update compatibility for older releases: 1.0.0–1.1.3 can use the compatibility manifest, while 1.2.3 and earlier upgrade through the full package.
-2. Prepared the update chain for separate program and data packages while preserving personal data.
-3. Improved handling for declined administrator prompts, out-of-bounds capture areas, recording timeouts, and localized messages.
+2. Update files are fully staged and verified before replacement; failed updates roll back files already replaced. Updates are blocked while recording or matching is active.
+3. Added guidance for unusually low capture results and fixed non-Chinese source filters, DPI initialization, and live language refresh for manual-entry tags.
+4. Bounded manifest-check time and added ordered installation for program and data packages.
 
 v1.2.3 Release Notes:
 1. Strengthened local data protection: damaged data is restored from backups when possible, and personal data is backed up before import.
