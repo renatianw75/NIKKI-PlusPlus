@@ -247,6 +247,25 @@
     return s;
   }
 
+  function tBadge(b) {
+    const s = String(b || '').trim();
+    const lang = (state.i18n && state.i18n.lang) || 'zh';
+    if (s === '已拥有') return t('common.owned');
+    if (s === '未拥有') return t('common.unowned');
+    if (s === '已焕新') return t('cloth.stamp_glow');
+    if (s === '可染色') return ({ zh: '可染色', tw: '可染色', en: 'Dyeable', ja: '染色可' }[lang] || 'Dyeable');
+    if (s === '进化满进妆') return ({ zh: '进化满进妆', tw: '進化滿進妝', en: 'Evolved Makeup', ja: '進化メイク' }[lang] || 'Evolved Makeup');
+    if (s === '未知') return ({ zh: '未知', tw: '未知', en: 'Unknown', ja: '不明' }[lang] || 'Unknown');
+    const evoM = s.match(/^(\d+)进$/);
+    if (evoM) return t('cloth.stamp_evo', { n: evoM[1] });
+    const scoreM = s.match(/^匹配度\s+(.+)$/);
+    if (scoreM) {
+      const lbl = ({ zh: '匹配度', tw: '匹配度', en: 'Match', ja: '一致度' }[lang] || 'Match');
+      return `${lbl} ${scoreM[1]}`;
+    }
+    return s;
+  }
+
   function tSourceGroup(sg) {
     const k = `src.${sg}`;
     const v = t(k);
@@ -280,6 +299,9 @@
   }
 
   function applyI18n() {
+    const langCode = (state.i18n && state.i18n.lang) || 'zh';
+    const htmlLangMap = { zh: 'zh-CN', tw: 'zh-TW', en: 'en', ja: 'ja' };
+    document.documentElement.lang = htmlLangMap[langCode] || langCode;
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const k = el.getAttribute('data-i18n');
       if (k) {
@@ -356,6 +378,7 @@
       if (res.settings && res.settings.supported_languages) {
         state.i18n.supportedLanguages = res.settings.supported_languages;
       }
+      _manualMetaCache = null;
       populateLanguageSelectors();
       applyI18n();
       loadAccounts();
@@ -451,9 +474,10 @@
     const miniBg = $('mini-preview-bg');
     let bgStyle = 'none';
     if (a.preset === 'custom' && a.custom_image_url) {
-      bgStyle = `url("${a.custom_image_url}")`;
+      const cu = safeCssUrl(a.custom_image_url);
+      bgStyle = cu ? `url("${cu}")` : 'none';
     } else if (a.preset === 'atelier') {
-      bgStyle = `url("/assets/default_backdrop.png")`;
+      bgStyle = `url("${safeCssUrl('/assets/default_backdrop.png')}")`;
     } else if (a.preset === 'starlight') {
       bgStyle = 'radial-gradient(circle at 22% 18%, #36295A 0%, #171429 52%, #0E0C1A 100%)';
     } else if (a.preset === 'wishing') {
@@ -886,20 +910,21 @@
     }
     if (!chipsBox) return;
 
+    const isMkScope = scope === 'makeup';
     const chips = [];
     sec1.forEach((r) => {
       chips.push(
-        `<button class="active-chip is-rarity" type="button" data-rm-scope="${scope}" data-rm-sec="1" data-rm-val="${escapeHtml(r)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(r)}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip is-rarity" type="button" data-rm-scope="${escapeAttr(scope)}" data-rm-sec="1" data-rm-val="${escapeAttr(r)}" title="${escapeAttr(t('common.click_remove'))}">${escapeHtml(tRarity(r))}<span class="active-chip-x">×</span></button>`
       );
     });
     sec2.forEach((tg) => {
       chips.push(
-        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="2" data-rm-val="${escapeHtml(tg)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(tg)}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip" type="button" data-rm-scope="${escapeAttr(scope)}" data-rm-sec="2" data-rm-val="${escapeAttr(tg)}" title="${escapeAttr(t('common.click_remove'))}">${escapeHtml(isMkScope ? tStyle(tg) : tTag(tg))}<span class="active-chip-x">×</span></button>`
       );
     });
     sec3.forEach((g) => {
       chips.push(
-        `<button class="active-chip" type="button" data-rm-scope="${scope}" data-rm-sec="3" data-rm-val="${escapeHtml(g)}" title="${escapeHtml(t('common.click_remove'))}">${escapeHtml(t('common.source_chip', { val: g }))}<span class="active-chip-x">×</span></button>`
+        `<button class="active-chip" type="button" data-rm-scope="${escapeAttr(scope)}" data-rm-sec="3" data-rm-val="${escapeAttr(g)}" title="${escapeAttr(t('common.click_remove'))}">${escapeHtml(t('common.source_chip', { val: tSourceGroup(g) }))}<span class="active-chip-x">×</span></button>`
       );
     });
     chipsBox.innerHTML = chips.join('');
@@ -932,12 +957,12 @@
 
     $('filter-sec1-grid').innerHTML = opts1.map((val) => {
       const sel = fm.draftSec1.includes(val);
-      return `<button class="filter-chip rarity-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="1" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+      return `<button class="filter-chip rarity-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="1" data-chip-val="${escapeAttr(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(tRarity(val))}</button>`;
     }).join('');
 
     $('filter-sec2-grid').innerHTML = opts2.map((val) => {
       const sel = fm.draftSec2.includes(val);
-      return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="2" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+      return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="2" data-chip-val="${escapeAttr(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(isMk ? tStyle(val) : tTag(val))}</button>`;
     }).join('');
 
     const sec3Wrap = $('filter-sec3-wrap');
@@ -949,7 +974,7 @@
         $('btn-clear-sec3').classList.toggle('hidden', d3.length === 0);
         $('filter-sec3-grid').innerHTML = opts3.map((val) => {
           const sel = d3.includes(val);
-          return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="3" data-chip-val="${escapeHtml(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(val)}</button>`;
+          return `<button class="filter-chip ${sel ? 'selected' : ''}" type="button" data-chip-sec="3" data-chip-val="${escapeAttr(val)}">${sel ? '<span class="filter-chip-check">✓</span>' : ''}${escapeHtml(tSourceGroup(val))}</button>`;
         }).join('');
       }
     }
@@ -1083,9 +1108,9 @@
   function buildImgAttrs(imgInfo, baseCls) {
     const cls = imgInfo.isOnbody ? `${baseCls} is-onbody-thumb` : baseCls;
     const fbAttr = imgInfo.isOnbody && imgInfo.fb
-      ? ` data-fb="${escapeHtml(imgInfo.fb)}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.classList.remove('is-onbody-thumb');this.dataset.fb='';}"`
+      ? ` data-fb="${escapeAttr(safeUrl(imgInfo.fb))}" data-fb-mode="gallery"`
       : '';
-    return `class="${cls}" src="${escapeHtml(imgInfo.src)}"${fbAttr}`;
+    return `class="${cls}" src="${escapeAttr(safeUrl(imgInfo.src))}"${fbAttr}`;
   }
 
   // ==================== 页面 2.5：妆容室（独立库） ====================
@@ -1171,7 +1196,7 @@
       if (res.source === 'unmatched') {
         return `
           <div class="cloth-card" data-mk-unmatched-id="${escapeHtml(it.id)}">
-            <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
+            <img class="cloth-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
             <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
             <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
           </div>
@@ -1218,14 +1243,14 @@
     if (!a) return;
     const d = await a.get_makeup_detail(mid);
     if (!d) return;
-    const badgesHtml = d.badges.map((b, i) => `<span class="tag-pill ${i === 0 && d.owned ? 'accent' : ''}">${escapeHtml(b)}</span>`).join('');
+    const badgesHtml = d.badges.map((b, i) => `<span class="tag-pill ${i === 0 && d.owned ? 'accent' : ''}">${escapeHtml(tBadge(b))}</span>`).join('');
     const heroImg = resolveDisplayImg(d.id, d.img_url, true);
     const setHtml = (d.set_pieces || []).map((p) => {
       const pImg = resolveDisplayImg(p.id, p.img_url, true);
       return `
-        <div class="variant-card ${p.owned ? 'owned' : 'unowned'} ${p.id === d.id ? 'selected' : ''}" data-jump-makeup="${escapeHtml(p.id)}">
+        <div class="variant-card ${p.owned ? 'owned' : 'unowned'} ${p.id === d.id ? 'selected' : ''}" data-jump-makeup="${escapeAttr(p.id)}">
           <img ${buildImgAttrs(pImg, '')} alt="">
-          <div class="variant-tag">${escapeHtml(p.category_name)}</div>
+          <div class="variant-tag">${escapeHtml(p.category_label || tCat(p.category_name))}</div>
           <div class="variant-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
           <span class="variant-state ${p.owned ? 'yes' : 'no'}">${p.owned ? t('common.owned') : t('common.unowned')}</span>
         </div>
@@ -1444,11 +1469,11 @@
       <div class="unmatched-compare">
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
-          <img src="${u.crop_url}" alt="">
+          <img src="${escapeAttr(safeUrl(u.crop_url))}" alt="">
         </div>
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_mk_guess'))}</div>
-          ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
+          ${u.guess_url ? `<img src="${escapeAttr(safeUrl(u.guess_url))}" alt="">` : ''}
           <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
           <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
@@ -1537,7 +1562,7 @@
       }
       box.innerHTML = res.items.map((it) => `
         <button type="button" class="um-pick-card ${pickedMk && pickedMk.id === it.id ? 'is-selected' : ''}" data-mk-id="${escapeHtml(it.id)}" data-mk-name="${escapeHtml(it.name)}">
-          <img src="${it.thumb_url}" alt="">
+          <img src="${escapeAttr(safeUrl(it.thumb_url))}" alt="">
           <span class="um-pick-name">${escapeHtml(it.name)}</span>
           <span class="um-pick-cat">${escapeHtml(it.category_name.replace('妆容/', ''))}</span>
         </button>
@@ -1595,7 +1620,7 @@
         return `
           <div class="${cls.join(' ')}" data-suit-id="${escapeHtml(s.id)}">
             <span class="suit-progress-pill mono">${escapeHtml(badgeTxt)}</span>
-            <img class="cloth-thumb" src="${s.thumb_url}" loading="lazy" alt="">
+            <img class="cloth-thumb" src="${escapeAttr(safeUrl(s.thumb_url))}" loading="lazy" alt="">
             <div class="cloth-name">${escapeHtml(s.name)}</div>
             <div class="cloth-meta">${escapeHtml(s.rarity ? `${s.rarity}★` : '')}${srcStr ? ' · ' + escapeHtml(srcStr) : ''}</div>
           </div>
@@ -1636,7 +1661,7 @@
       if (source === 'unmatched') {
         return `
           <div class="cloth-card" data-unmatched-id="${escapeHtml(it.id)}">
-            <img class="cloth-thumb" src="${it.thumb_url}" loading="lazy" alt="">
+            <img class="cloth-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
             <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
             <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
           </div>
@@ -1936,7 +1961,7 @@
           if (it.custom_params) badges.push(`<span class="picker-mini-badge custom">${escapeHtml(t('code.badge_custom'))}</span>`);
           return `
             <div class="picker-item" data-pick-snapshot-id="${escapeHtml(it.state_id)}" data-pick-cloth-id="${escapeHtml(it.cloth_id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
-              <img src="${it.thumb_url}" loading="lazy" alt="">
+              <img src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
               <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
               <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
               ${badges.length ? `<div class="picker-item-badges">${badges.join('')}</div>` : ''}
@@ -1960,7 +1985,7 @@
       }
       gridEl.innerHTML = items.map((it) => `
         <div class="picker-item${String(it.id) === String(c.selectedClothId) ? ' is-selected' : ''}" data-pick-cloth-id="${escapeHtml(it.id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
-          <img src="${it.thumb_url}" loading="lazy" alt="">
+          <img src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
           <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
           <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
         </div>
@@ -2033,14 +2058,14 @@
 
     const previewBoxClass = d.evolution_stage > 0 ? 'owned-evo' : (d.glowed_up ? 'owned-glow' : '');
     const badgesHtml = d.badges.map((b, idx) =>
-      `<span class="tag-pill ${idx === 0 && d.owned ? 'accent' : ''}">${escapeHtml(b)}</span>`
+      `<span class="tag-pill ${idx === 0 && d.owned ? 'accent' : ''}">${escapeHtml(tBadge(b))}</span>`
     ).join('');
     const tagsHtml = (d.tags || []).map((t) => `<span class="tag-pill">${escapeHtml(t)}</span>`).join('');
 
     const variantsHtml = (d.variants || []).map((v, idx) => `
       <div class="variant-card ${v.owned ? 'owned' : 'unowned'} ${idx === 0 ? 'selected' : ''}"
-           data-variant-img="${v.img_url}" data-variant-label="${escapeHtml(tVariantTag(v.tag))}">
-        <img src="${v.img_url}" alt="">
+           data-variant-img="${escapeAttr(safeUrl(v.img_url))}" data-variant-label="${escapeHtml(tVariantTag(v.tag))}">
+        <img src="${escapeAttr(safeUrl(v.img_url))}" alt="">
         <div class="variant-tag">${escapeHtml(tVariantTag(v.tag))}</div>
         <div class="variant-name" title="${escapeHtml(v.name)}">${escapeHtml(v.name)}</div>
         <span class="variant-state ${v.owned ? 'yes' : 'no'}">${v.owned ? t('common.owned') : t('common.unowned')}</span>
@@ -2059,7 +2084,7 @@
           <span class="palette-name" title="${escapeHtml(p.name)}">${locked ? '🔒 ' : ''}${escapeHtml(p.name)}${isHl ? `<span class="palette-hl-tag">${escapeHtml(t('wh.pal_selected'))}</span>` : ''}</span>
           <span class="palette-tier ${locked ? 'locked' : 'unlocked'}">${escapeHtml(p.tier_label)}</span>
           <div class="swatch-strip">
-            ${p.colors.map((hex) => `<span class="swatch-chip" style="background:${hex};" title="${hex}"></span>`).join('')}
+            ${p.colors.map((hex) => { const sh = safeHexColor(hex); return `<span class="swatch-chip" style="background:${sh};" title="${escapeAttr(sh)}"></span>`; }).join('')}
           </div>
         </div>
       `;
@@ -2090,7 +2115,7 @@
         excludedCats = exInfo.excluded;
         const catOpts = PICKER_CATEGORIES.map((cat) => {
           const dis = cat !== '全部' && exInfo.reasons[cat];
-          return `<option value="${escapeHtml(cat)}"${dis ? ' disabled' : ''}>${escapeHtml(cat)}${dis ? `（${escapeHtml(exInfo.reasons[cat])}）` : ''}</option>`;
+          return `<option value="${escapeAttr(cat)}"${dis ? ' disabled' : ''}>${escapeHtml(tCat(cat))}${dis ? ` (${escapeHtml(exInfo.reasons[cat])})` : ''}</option>`;
         }).join('');
         pickerBlock = `
           <div class="detail-edit-title">${escapeHtml(t('detail.picker_replace_title'))}</div>
@@ -2148,7 +2173,7 @@
       <div class="detail-hero">
         <div id="detail-preview-box" class="detail-preview-box ${previewBoxClass}">
           ${isPartState ? '' : buildFavCornerBtn('cloth', d.id, d.favorited)}
-          <img id="detail-preview-img" src="${d.img_url}" alt="">
+          <img id="detail-preview-img" src="${escapeAttr(safeUrl(d.img_url))}" alt="">
         </div>
         <div class="detail-meta">
           <div class="detail-kicker">
@@ -2333,11 +2358,11 @@
       <div class="unmatched-compare">
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
-          <img src="${u.crop_url}" alt="">
+          <img src="${escapeAttr(safeUrl(u.crop_url))}" alt="">
         </div>
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_guess'))}</div>
-          ${u.guess_url ? `<img src="${u.guess_url}" alt="">` : ''}
+          ${u.guess_url ? `<img src="${escapeAttr(safeUrl(u.guess_url))}" alt="">` : ''}
           <div class="cloth-name">${escapeHtml(u.best_guess_name || t('unmatched.no_guess'))}</div>
           <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
@@ -2421,7 +2446,7 @@
       }
       box.innerHTML = res.items.map((it) => `
         <button type="button" class="um-pick-card ${pickedItem && pickedItem.id === it.id ? 'is-selected' : ''}" data-cid="${escapeHtml(it.id)}">
-          <img src="${it.thumb_url}" alt="">
+          <img src="${escapeAttr(safeUrl(it.thumb_url))}" alt="">
           <span class="um-pick-name">${escapeHtml(it.name)}</span>
           <span class="um-pick-cat">${escapeHtml(it.category_name)}</span>
         </button>
@@ -2481,17 +2506,18 @@
       if (!panel.classList.contains('hidden')) {
         const meta = await getManualMeta();
         const sel = $('um-cat-sel');
-        if (!sel.options.length) {
-          sel.innerHTML = `<option value="">${escapeHtml(t('unmatched.all_cloth_cats'))}</option>` +
-            (meta.cloth_categories || []).map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`).join('');
-          if (u.detected_category && (meta.cloth_categories || []).includes(u.detected_category)) {
-            sel.value = u.detected_category;
-          }
+        const prevCat = sel.value;
+        sel.innerHTML = `<option value="">${escapeHtml(t('unmatched.all_cloth_cats'))}</option>` +
+          (meta.cloth_categories || []).map((c) => `<option value="${escapeAttr(c)}">${escapeHtml(tCat(c))}</option>`).join('');
+        if (prevCat && (meta.cloth_categories || []).includes(prevCat)) {
+          sel.value = prevCat;
+        } else if (u.detected_category && (meta.cloth_categories || []).includes(u.detected_category)) {
+          sel.value = u.detected_category;
         }
         const tagWrap = $('um-tag-chips');
-        if (!tagWrap.children.length) {
+        if (true) {
           tagWrap.innerHTML = (meta.tags || []).map((t) =>
-            `<button type="button" class="manual-chip" data-tid="${t.id}">${escapeHtml(t.name)}</button>`
+            `<button type="button" class="manual-chip" data-tid="${escapeAttr(t.id)}">${escapeHtml(t.name)}</button>`
           ).join('');
           tagWrap.querySelectorAll('.manual-chip').forEach((ch) => {
             ch.addEventListener('click', () => {
@@ -2510,6 +2536,10 @@
     $('um-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
   }
 
+  const ASSET_TOKEN = (() => {
+    try { return new URLSearchParams(window.location.search).get('token') || ''; } catch (_e) { return ''; }
+  })();
+
   function escapeHtml(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;')
@@ -2517,6 +2547,52 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
+
+  function escapeAttr(s) {
+    return escapeHtml(s).replace(/'/g, '&#39;');
+  }
+
+  function safeHexColor(c, fallback = '#d8c8d4') {
+    const v = String(c == null ? '' : c).trim();
+    return /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
+  }
+
+  function safeUrl(u) {
+    const raw = String(u == null ? '' : u).trim();
+    if (!raw) return '';
+    if (/[\x00-\x1f\x7f"'<>\\]/.test(raw)) return '';
+    const low = raw.toLowerCase();
+    if (low.startsWith('javascript:') || low.startsWith('vbscript:') || low.startsWith('data:text/html')) return '';
+    if (raw.startsWith('//')) return '';
+    if (raw.startsWith('/')) {
+      if (ASSET_TOKEN && !/[?&]token=/.test(raw)) {
+        return raw + (raw.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(ASSET_TOKEN);
+      }
+      return raw;
+    }
+    if (low.startsWith('data:image/') || low.startsWith('blob:')) return raw;
+    if (low.startsWith('https://') || low.startsWith('http://')) return raw;
+    return '';
+  }
+
+  function safeCssUrl(u) {
+    const s = safeUrl(u);
+    if (!s) return '';
+    return s.replace(/["'()\\]/g, (ch) => ({ '"': '%22', "'": '%27', '(': '%28', ')': '%29', '\\': '%5C' }[ch] || ''));
+  }
+
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG' || !img.dataset || !img.dataset.fb) return;
+    const fb = safeUrl(img.dataset.fb);
+    img.dataset.fb = '';
+    if (img.dataset.fbMode === 'gallery') {
+      img.classList.remove('is-onbody-thumb');
+    } else if (img.dataset.fbMode === 'contain') {
+      img.style.objectFit = 'contain';
+    }
+    if (fb) img.src = fb;
+  }, true);
 
   async function copyText(text, okMsg) {
     const val = String(text || '');
@@ -3086,7 +3162,7 @@
           const rolePrefix = sw.role ? `${sw.role} ` : '';
           return `
             <span class="hover-swatch-item">
-              <i class="hover-swatch-dot" style="background:${escapeHtml(sw.hex)};"></i>
+              <i class="hover-swatch-dot" style="background:${safeHexColor(sw.hex)};"></i>
               <span>${escapeHtml(rolePrefix)}${escapeHtml(slotTxt)}（${escapeHtml(sw.area_text)}）</span>
             </span>
           `;
@@ -3339,7 +3415,7 @@
         const expanded = !!state.warehouse.expandedContainers[con.id];
         const prevs = (con.items || []).slice(0, 6).map((it) =>
           it.thumb_url
-            ? `<img class="wh-preview-thumb" src="${it.thumb_url}" title="${escapeHtml(it.display_name)}" alt="">`
+            ? `<img class="wh-preview-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" title="${escapeAttr(it.display_name)}" alt="">`
             : `<div class="wh-preview-thumb tile-thumb-fallback" title="${escapeHtml(it.display_name)}">?</div>`
         ).join('');
         const extra = Math.max(0, (con.items || []).length - 6);
@@ -3347,7 +3423,7 @@
           ? `<div class="wh-container-items">
               ${(con.items || []).length ? con.items.map((it) => `
                 <div class="wh-container-item-row" data-box-open-kind="${escapeHtml(it.kind)}" data-box-open-id="${escapeHtml(it.id)}" data-box-open-code="${escapeHtml(it.code || '')}">
-                  ${it.thumb_url ? `<img class="wh-container-item-thumb" src="${it.thumb_url}" alt="">` : '<div class="wh-container-item-thumb tile-thumb-fallback">?</div>'}
+                  ${it.thumb_url ? `<img class="wh-container-item-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" alt="">` : '<div class="wh-container-item-thumb tile-thumb-fallback">?</div>'}
                   <div class="wh-container-item-info">
                     <div class="wh-container-item-name">${escapeHtml(it.display_name)}</div>
                     <div class="wh-container-item-sub">${escapeHtml(it.sub_label || '')}</div>
@@ -3478,7 +3554,7 @@
       const previewHtml = previews.map((p) => {
         const repCls = p.is_replaced ? ' is-replaced' : '';
         return p.thumb_url
-          ? `<img class="wh-preview-thumb${repCls}" src="${p.thumb_url}" title="${escapeHtml(p.name)}" alt="">`
+          ? `<img class="wh-preview-thumb${repCls}" src="${escapeAttr(safeUrl(p.thumb_url))}" title="${escapeAttr(p.name)}" alt="">`
           : `<div class="wh-preview-thumb tile-thumb-fallback${repCls}" title="${escapeHtml(p.name)}">?</div>`;
       }).join('') + (extraCnt > 0 ? `<span class="wh-preview-more mono">+${extraCnt}</span>` : '');
 
@@ -3827,12 +3903,12 @@
 
     let visualHtml = '';
     if (useOnbody && onbodyUrl) {
-      const mainImg = `<img class="onbody-img" src="${escapeHtml(onbodyUrl)}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.style.objectFit='contain';this.dataset.fb='';}" data-fb="${escapeHtml(fallbackThumb)}" alt="">`;
-      const insetIcon = !isMk && fallbackThumb ? `<img class="sub-inset-icon" src="${escapeHtml(fallbackThumb)}" alt="">` : '';
+      const mainImg = `<img class="onbody-img" src="${escapeAttr(safeUrl(onbodyUrl))}" data-fb="${escapeAttr(safeUrl(fallbackThumb))}" data-fb-mode="contain" alt="">`;
+      const insetIcon = !isMk && fallbackThumb ? `<img class="sub-inset-icon" src="${escapeAttr(safeUrl(fallbackThumb))}" alt="">` : '';
       visualHtml = `<div class="sub-target-onbody status-${statusCls}">${mainImg}${insetIcon}</div>`;
     } else {
       const thumbImg = fallbackThumb
-        ? `<img src="${escapeHtml(fallbackThumb)}" alt="">`
+        ? `<img src="${escapeAttr(safeUrl(fallbackThumb))}" alt="">`
         : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
       visualHtml = `<div class="sub-target-thumb-wrap status-${statusCls}">${thumbImg}</div>`;
     }
@@ -3855,7 +3931,7 @@
         (g.swatches || []).forEach((sw) => {
           if (sw.hex && !seen.has(sw.hex) && targetDots.length < 6) {
             seen.add(sw.hex);
-            targetDots.push(`<i class="hover-swatch-dot" style="background:${escapeHtml(sw.hex)};" title="${escapeHtml(g.palette_name || '')}"></i>`);
+            targetDots.push(`<i class="hover-swatch-dot" style="background:${safeHexColor(sw.hex)};" title="${escapeAttr(g.palette_name || '')}"></i>`);
           }
         });
       });
@@ -3963,11 +4039,11 @@
 
       let thumbBoxHtml = '';
       if (useOnbody && obUrl) {
-        const mainImg = `<img class="onbody-img" src="${escapeHtml(obUrl)}" loading="lazy" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.style.objectFit='contain';this.dataset.fb='';}" data-fb="${escapeHtml(fbUrl)}" alt="">`;
-        const insetIcon = !isMk && fbUrl ? `<img class="sub-inset-icon" src="${escapeHtml(fbUrl)}" loading="lazy" alt="">` : '';
+        const mainImg = `<img class="onbody-img" src="${escapeAttr(safeUrl(obUrl))}" loading="lazy" data-fb="${escapeAttr(safeUrl(fbUrl))}" data-fb-mode="contain" alt="">`;
+        const insetIcon = !isMk && fbUrl ? `<img class="sub-inset-icon" src="${escapeAttr(safeUrl(fbUrl))}" loading="lazy" alt="">` : '';
         thumbBoxHtml = `<div class="sub-onbody-wrap">${mainImg}${insetIcon}${stampHtml}</div>`;
       } else {
-        const iconImg = fbUrl ? `<img src="${escapeHtml(fbUrl)}" loading="lazy" alt="">` : '<div class="tile-thumb-fallback">?</div>';
+        const iconImg = fbUrl ? `<img src="${escapeAttr(safeUrl(fbUrl))}" loading="lazy" alt="">` : '<div class="tile-thumb-fallback">?</div>';
         thumbBoxHtml = `<div class="sub-thumb-wrap">${iconImg}${stampHtml}</div>`;
       }
 
@@ -5776,7 +5852,7 @@
           ? escapeHtml(bodyRaw)
           : `<span style="opacity:0.6;">${escapeHtml(t('service.contact_empty'))}</span>`;
         const copyBtn = bodyRaw
-          ? `<button class="btn btn-secondary btn-sm service-contact-copy" type="button" data-contact-idx="${item.index}">${escapeHtml(t('common.copy'))}</button>`
+          ? `<button class="btn btn-secondary btn-sm service-contact-copy" type="button" data-contact-idx="${escapeAttr(item.index)}">${escapeHtml(t('common.copy'))}</button>`
           : '';
         return `
           <div class="service-contact-card">
@@ -5853,7 +5929,7 @@
   function renderTutorialDocHtml() {
     const imgUrl = state.service.tutorialGuideImg || '/service/tutorial/box_guide.png';
     const imgBlock = imgUrl
-      ? `<div class="tutorial-doc-img-wrap"><img class="tutorial-doc-img" src="${escapeHtml(imgUrl)}" alt=""><div class="tutorial-doc-caption">${escapeHtml(t('tut.s1_caption'))}</div></div>`
+      ? `<div class="tutorial-doc-img-wrap"><img class="tutorial-doc-img" src="${escapeAttr(safeUrl(imgUrl))}" alt=""><div class="tutorial-doc-caption">${escapeHtml(t('tut.s1_caption'))}</div></div>`
       : '';
     const sections = [
       { title: t('tut.s1_title'), body: t('tut.s1_body'), extra: imgBlock },
@@ -6507,7 +6583,7 @@
         return `
           <button type="button" class="${cls.join(' ')}" data-suit-id="${escapeHtml(s.id)}">
             <div class="manual-card-img-wrap">
-              <img src="${s.thumb_url}" loading="lazy" alt="">
+              <img src="${escapeAttr(safeUrl(s.thumb_url))}" loading="lazy" alt="">
             </div>
             <div class="manual-card-name">${escapeHtml(s.name)}</div>
             <div class="manual-card-cat">${escapeHtml(s.rarity ? `${s.rarity}★` : '')}${s.sources && s.sources[0] ? ' · ' + escapeHtml(s.sources[0]) : ''}</div>
@@ -6564,9 +6640,9 @@
         statusBadges.push(`<span class="manual-badge is-unowned">${escapeHtml(t('common.unowned'))}</span>`);
       }
       return `
-        <button type="button" class="manual-card ${it.owned ? 'is-owned' : ''}" data-kind="${it.kind}" data-id="${escapeHtml(it.id)}">
+        <button type="button" class="manual-card ${it.owned ? 'is-owned' : ''}" data-kind="${escapeAttr(it.kind)}" data-id="${escapeAttr(it.id)}">
           <div class="manual-card-img-wrap">
-            <img src="${it.thumb_url}" loading="lazy" alt="">
+            <img src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
             <span class="manual-kind-tag">${escapeHtml(t(it.kind === 'makeup' ? 'common.kind_makeup_short' : 'common.kind_cloth_short'))}</span>
           </div>
           <div class="manual-card-name">${escapeHtml(it.name)}</div>
@@ -6604,8 +6680,8 @@
           evoOpts.push(`<option value="${i}"${p.evolution_stage === i ? ' selected' : ''}>${i === 0 ? escapeHtml(t('suits.evo_none')) : escapeHtml(t('cloth.stamp_evo', { n: i }))}</option>`);
         }
         return `
-          <div class="manual-suit-row" data-cloth-id="${escapeHtml(p.id)}" data-has-glow="${p.has_glow_up ? '1' : '0'}" data-max-evo="${p.max_evo || 0}">
-            <img src="${p.thumb_url}" alt="">
+          <div class="manual-suit-row" data-cloth-id="${escapeAttr(p.id)}" data-has-glow="${p.has_glow_up ? '1' : '0'}" data-max-evo="${escapeAttr(p.max_evo || 0)}">
+            <img src="${escapeAttr(safeUrl(p.thumb_url))}" alt="">
             <div class="manual-suit-row-info">
               <div class="manual-suit-row-name">${escapeHtml(p.name)}</div>
               <div class="manual-suit-row-cat">${escapeHtml(p.category_label || p.category_name)}</div>
@@ -6620,7 +6696,7 @@
       }).join('');
       body.innerHTML = `
         <div class="manual-item-hero">
-          <img src="${s.thumb_url}" alt="">
+          <img src="${escapeAttr(safeUrl(s.thumb_url))}" alt="">
           <div class="manual-item-meta">
             <div class="manual-item-name">${escapeHtml(s.name)}</div>
             <div class="manual-card-cat">${escapeHtml(s.owned_pieces + ' / ' + s.total_pieces)}${s.sources && s.sources[0] ? ' · ' + escapeHtml(s.sources[0]) : ''}</div>
@@ -6730,7 +6806,7 @@
         $('manual-item-title').textContent = t('modal.manual_item_cloth', { name: d.name });
         body.innerHTML = `
           <div class="manual-item-hero">
-            <img src="${d.img_url}" alt="">
+            <img src="${escapeAttr(safeUrl(d.img_url))}" alt="">
             <div class="manual-item-meta">
               <div class="manual-item-name">${escapeHtml(d.name)}</div>
               <div class="manual-item-sub">${escapeHtml(d.category_label || tCat(d.category_name))} · ${escapeHtml(d.set_name || t('common.standalone_makeup'))} · ID ${escapeHtml(d.id)}</div>
@@ -6786,7 +6862,7 @@
         return `
           <label class="manual-var-card">
             <input type="checkbox" data-var-chk="${key}" ${stageAttr} ${v.owned ? 'checked' : ''}>
-            <img src="${v.img_url}" alt="">
+            <img src="${escapeAttr(safeUrl(v.img_url))}" alt="">
             <span class="manual-var-tag">${escapeHtml(tVariantTag(v.tag))}</span>
             <span class="manual-var-name">${escapeHtml(v.name || '')}</span>
           </label>
@@ -6794,7 +6870,7 @@
       }).join('');
       body.innerHTML = `
         <div class="manual-item-hero">
-          <img src="${d.img_url}" alt="">
+          <img src="${escapeAttr(safeUrl(d.img_url))}" alt="">
           <div class="manual-item-meta">
             <div class="manual-item-name">${escapeHtml(d.name)}</div>
             <div class="manual-item-sub">${escapeHtml(d.category_label || tCat(d.category_name))} · ${escapeHtml(d.suit_display || t('common.single_item'))} · ID ${escapeHtml(d.id)}</div>
