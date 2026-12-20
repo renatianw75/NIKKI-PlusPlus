@@ -62,6 +62,27 @@ def detect_system_language() -> str:
     return "en"
 
 
+_ACTIVE_UI_LANG: str | None = None
+
+
+def set_active_ui_lang(lang: str | None) -> str:
+    global _ACTIVE_UI_LANG
+    _ACTIVE_UI_LANG = normalize_lang_code(lang, detect_system_language())
+    return _ACTIVE_UI_LANG
+
+
+def get_active_ui_lang() -> str:
+    global _ACTIVE_UI_LANG
+    if _ACTIVE_UI_LANG is None:
+        _ACTIVE_UI_LANG = detect_system_language()
+    return _ACTIVE_UI_LANG
+
+
+def ui_text(zh: str, tw: str, en: str, ja: str, lang: str | None = None) -> str:
+    norm = normalize_lang_code(lang, "en") if lang else get_active_ui_lang()
+    return {"zh": zh, "tw": tw, "en": en, "ja": ja}.get(norm, en)
+
+
 class ItemLocaleManager:
     """管理 4 种官方部件/套装/妆容/标签/色盘多语言词典与多语种互搜索引。"""
 
@@ -123,7 +144,13 @@ class ItemLocaleManager:
         self._ensure_loaded()
         norm = normalize_lang_code(lang, "zh")
         skey = str(key)
-        for cand_lang in (norm, "zh", "en"):
+        if norm == "zh":
+            order = ("zh", "en")
+        elif norm == "tw":
+            order = ("tw", "zh", "en")
+        else:
+            order = (norm, "en", "zh")
+        for cand_lang in order:
             pack = self._packs.get(cand_lang)
             if pack:
                 val = (pack.get(section) or {}).get(skey)
@@ -190,17 +217,23 @@ class ItemLocaleManager:
         self._ensure_loaded()
         norm = normalize_lang_code(lang, "zh")
         pack = self._packs.get(norm) or {}
+        en_pack = self._packs.get("en") or {}
         zh_pack = self._packs.get("zh") or {}
         zh_tags = zh_pack.get("tags") or {}
         loc_tags = pack.get("tags") or {}
+        en_tags = en_pack.get("tags") or {}
         tags_by_zh: dict[str, str] = {}
         for tid, zname in zh_tags.items():
             if zname:
-                tags_by_zh[str(zname)] = str(loc_tags.get(tid) or zname)
+                if norm in ("zh", "tw"):
+                    tags_by_zh[str(zname)] = str(loc_tags.get(tid) or zname)
+                else:
+                    tags_by_zh[str(zname)] = str(loc_tags.get(tid) or en_tags.get(tid) or zname)
+        q8 = pack.get("quality8") or (zh_pack.get("quality8") if norm in ("zh", "tw") else (en_pack.get("quality8") or "Miracle"))
         return {
             "categories": dict(pack.get("categories") or {}),
             "styles": dict(pack.get("styles") or {}),
-            "quality8": str(pack.get("quality8") or "星冕"),
+            "quality8": str(q8 or ("星冕" if norm in ("zh", "tw") else "Miracle")),
             "tags_by_zh": tags_by_zh,
         }
 
