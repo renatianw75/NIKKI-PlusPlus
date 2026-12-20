@@ -4,3 +4,13 @@
 - `package_url` and `fallback_urls` are the legacy full-package route for <=1.2.3.
 - Starting with 1.2.5, `wincheng` is the program package and `winshu` is the data package. Keep names unchanged.
 - Personal data paths must remain protected during updates.
+
+
+## v1.2.4 结构性 Bug 与更新教训（务必遵守）
+
+`1.2.4` 软件自带的“自动更新功能”存在两处缺陷：
+
+1. **不能动 `_internal/` 里的系统库**：`1.2.4` 运行时会锁死 `_internal/base_library.zip`。如果更新包 `wincheng.zip` 包含 `_internal/`，`1.2.4` 更新到一半试图替换它时会直接报错退出。→ **以后打 `wincheng.zip` 不要放 `_internal/`**（平时改代码只变 `NIKKI++.exe`、`ui/`、`service/`、`assets/`），只有以后升级 Python 或新增第三方依赖库时才需要放回。
+2. **更新完会把文件权限锁死**：`1.2.4` 更新时使用 `tempfile.mkdtemp()` 创建了受限权限的临时目录，在管理员权限下把新文件移回安装目录会剥离 NTFS 继承权限，导致普通双击打不开，并残留 `.old` 垃圾文件。→ **必须在 `src/app.py` 永久保留 `_repair_update_permissions_and_cleanup()` 启动自愈代码**，确保从 `1.2.4` / 早期 `1.2.5` 自动重启后立刻恢复继承权限并清理 `.old`。
+
+**一句话规则**：只要 `wincheng.zip` 不带 `_internal/` 且 `src/app.py` 保留启动自愈代码，`1.2.4` 就能一路顺利升到 `1.2.6`、`1.2.7` 及后续版本并自动修好。
