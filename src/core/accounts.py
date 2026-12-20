@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .io_utils import atomic_write_json, backup_corrupt_file, load_json_with_backup
+from .i18n import ui_text
 from .paths import (
     ACCOUNTS_DIR,
     ACCOUNTS_JSON,
@@ -27,7 +29,7 @@ from .paths import (
 )
 
 DEFAULT_ACCOUNT_ID = "acc_1"
-DEFAULT_ACCOUNT_NAME = "账号 1"
+DEFAULT_ACCOUNT_NAME = ui_text("账号 1", "帳號 1", "Account 1", "アカウント 1")
 VALID_REGIONS: tuple[str, ...] = ("cn", "tw", "asia", "eu", "na")
 _SAFE_ACC_RE = re.compile(r"^acc_[a-zA-Z0-9_]+$")
 
@@ -59,6 +61,7 @@ _MTIME = -1.0
 _REGISTRY: dict[str, Any] = {
     "version": 2,
     "active_id": "",
+    "next_id": 1,
     "accounts": [],
 }
 
@@ -83,10 +86,11 @@ def _default_registry() -> tuple[dict[str, Any], bool]:
             {
                 "version": 2,
                 "active_id": DEFAULT_ACCOUNT_ID,
+                "next_id": 2,
                 "accounts": [
                     {
                         "id": DEFAULT_ACCOUNT_ID,
-                        "name": DEFAULT_ACCOUNT_NAME,
+                        "name": ui_text("账号 1", "帳號 1", "Account 1", "アカウント 1"),
                         "region": "cn",
                         "region_locked": True,
                     }
@@ -94,95 +98,125 @@ def _default_registry() -> tuple[dict[str, Any], bool]:
             },
             True,
         )
-    return {"version": 2, "active_id": "", "accounts": []}, False
+    return {"version": 2, "active_id": "", "next_id": 1, "accounts": []}, False
+
+
+def _compute_next_id(raw_next: Any, accounts: list[dict[str, Any]]) -> int:
+    max_num = 0
+    for a in accounts:
+        m = re.match(r"^acc_(\d+)$", str(a.get("id") or ""))
+        if m:
+            try:
+                max_num = max(max_num, int(m.group(1)))
+            except ValueError:
+                pass
+    try:
+        cand = int(raw_next or 0)
+    except (TypeError, ValueError):
+        cand = 0
+    return max(cand, max_num + 1, 1)
 
 
 def _ensure_loaded_locked(force: bool = False) -> dict[str, Any]:
     global _LOADED, _MTIME, _REGISTRY
     if not ACCOUNTS_JSON.is_file():
-        reg, should_persist = _default_registry()
-        _REGISTRY = reg
-        _LOADED = True
-        _MTIME = -1.0
-        if should_persist:
-            _save_locked()
-        return _REGISTRY
+        bak = ACCOUNTS_JSON.with_name(f"{ACCOUNTS_JSON.name}.bak")
+        if bak.is_file():
+            try:
+                raw_bak = json.loads(bak.read_text(encoding="utf-8"))
+                if isinstance(raw_bak, dict) and isinstance(raw_bak.get("accounts"), list):
+                    pass
+            except Exception:
+                raw_bak = None
+        else:
+            raw_bak = None
+        if not raw_bak:
+            reg, should_persist = _default_registry()
+            _REGISTRY = reg
+            _LOADED = True
+            _MTIME = -1.0
+            if should_persist:
+                _save_locked()
+            return _REGISTRY
     try:
         mt = ACCOUNTS_JSON.stat().st_mtime
     except OSError:
         mt = -1.0
     if _LOADED and not force and mt == _MTIME:
         return _REGISTRY
-    try:
-        raw = json.loads(ACCOUNTS_JSON.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and isinstance(raw.get("accounts"), list):
-            raw_ver = int(raw.get("version") or 1)
-            migrated = raw_ver < 2
-            clean_accs: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            for item in raw["accounts"]:
-                if not isinstance(item, dict):
-                    continue
-                aid = str(item.get("id") or "").strip()
-                if not aid or not _SAFE_ACC_RE.match(aid) or aid in seen:
-                    continue
-                name = str(item.get("name") or aid).strip()[:24] or aid
-                reg_code = str(item.get("region") or "").strip().lower()
-                if reg_code not in VALID_REGIONS:
-                    reg_code = "cn"
-                    migrated = True
-                if not item.get("region_locked"):
-                    migrated = True
-                clean_accs.append(
-                    {
-                        "id": aid,
-                        "name": name,
-                        "region": reg_code,
-                        "region_locked": True,
-                    }
-                )
-                seen.add(aid)
-            if not clean_accs and raw_ver < 2 and _has_legacy_root_data():
-                clean_accs = [
-                    {
-                        "id": DEFAULT_ACCOUNT_ID,
-                        "name": DEFAULT_ACCOUNT_NAME,
-                        "region": "cn",
-                        "region_locked": True,
-                    }
-                ]
-                seen = {DEFAULT_ACCOUNT_ID}
+    raw, status = load_json_with_backup(ACCOUNTS_JSON)
+    if status == "corrupt":
+        backup_corrupt_file(ACCOUNTS_JSON)
+        reg, _should_persist = _default_registry()
+        _REGISTRY = reg
+        _LOADED = True
+        _MTIME = -1.0
+        # Never silently overwrite the corrupt file; leave backup saved on disk.
+        return _REGISTRY
+    if isinstance(raw, dict) and isinstance(raw.get("accounts"), list):
+        raw_ver = int(raw.get("version") or 1)
+        migrated = raw_ver < 2 or status == "recovered_bak" or "next_id" not in raw
+        clean_accs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in raw["accounts"]:
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("id") or "").strip()
+            if not aid or not _SAFE_ACC_RE.match(aid) or aid in seen:
+                continue
+            name = str(item.get("name") or aid).strip()[:24] or aid
+            reg_code = str(item.get("region") or "").strip().lower()
+            if reg_code not in VALID_REGIONS:
+                reg_code = "cn"
                 migrated = True
-            active_id = str(raw.get("active_id") or "").strip()
-            if active_id not in seen:
-                active_id = clean_accs[0]["id"] if clean_accs else ""
-            _REGISTRY = {
-                "version": 2,
-                "active_id": active_id,
-                "accounts": clean_accs,
-            }
-            _LOADED = True
-            _MTIME = mt
-            if migrated:
-                _save_locked()
-            return _REGISTRY
-    except Exception:
-        pass
-    reg, should_persist = _default_registry()
+            if not item.get("region_locked"):
+                migrated = True
+            clean_accs.append(
+                {
+                    "id": aid,
+                    "name": name,
+                    "region": reg_code,
+                    "region_locked": True,
+                }
+            )
+            seen.add(aid)
+        if not clean_accs and raw_ver < 2 and _has_legacy_root_data():
+            clean_accs = [
+                {
+                    "id": DEFAULT_ACCOUNT_ID,
+                    "name": ui_text("账号 1", "帳號 1", "Account 1", "アカウント 1"),
+                    "region": "cn",
+                    "region_locked": True,
+                }
+            ]
+            seen = {DEFAULT_ACCOUNT_ID}
+            migrated = True
+        active_id = str(raw.get("active_id") or "").strip()
+        if active_id not in seen:
+            active_id = clean_accs[0]["id"] if clean_accs else ""
+        next_id = _compute_next_id(raw.get("next_id"), clean_accs)
+        _REGISTRY = {
+            "version": 2,
+            "active_id": active_id,
+            "next_id": next_id,
+            "accounts": clean_accs,
+        }
+        _LOADED = True
+        _MTIME = mt
+        if migrated:
+            _save_locked()
+        return _REGISTRY
+    backup_corrupt_file(ACCOUNTS_JSON)
+    reg, _should_persist = _default_registry()
     _REGISTRY = reg
     _LOADED = True
-    _MTIME = mt
-    if should_persist:
-        _save_locked()
+    _MTIME = -1.0
     return _REGISTRY
 
 
 def _save_locked() -> None:
     global _MTIME
-    ACCOUNTS_JSON.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ACCOUNTS_JSON.with_suffix(".tmp")
-    tmp.write_text(json.dumps(_REGISTRY, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(ACCOUNTS_JSON)
+    atomic_write_json(ACCOUNTS_JSON, _REGISTRY, make_backup=True, trailing_newline=True)
     try:
         _MTIME = ACCOUNTS_JSON.stat().st_mtime
     except OSError:
@@ -263,50 +297,61 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
     )
 
 
-def _read_account_stats(ap: AccountPaths, makeup_lib_total: int) -> dict[str, int]:
+def _read_account_stats(ap: AccountPaths, makeup_lib_total: int) -> dict[str, Any]:
+    corrupt_files: list[str] = []
     clothes_full = 0
     if ap.my_wardrobe_json.is_file():
-        try:
-            mj = json.loads(ap.my_wardrobe_json.read_text(encoding="utf-8"))
-            w_list = mj.get("wardrobe", mj.get("clothes", []))
-            if isinstance(w_list, list) and w_list:
-                my_base = len(w_list)
-                my_glow = sum(1 for x in w_list if isinstance(x, dict) and x.get("glowed_up"))
-                my_evo = sum(int(x.get("evolution_stage", 0) or 0) for x in w_list if isinstance(x, dict))
-                clothes_full = my_base + my_glow + my_evo
-            else:
-                clothes_full = int(mj.get("total_variants", mj.get("matched_clothes_count", 0)) or 0)
-        except Exception:
-            clothes_full = 0
+        mj, st = load_json_with_backup(ap.my_wardrobe_json)
+        if st == "corrupt" or not isinstance(mj, dict):
+            corrupt_files.append("my_wardrobe.json")
+        else:
+            try:
+                w_list = mj.get("wardrobe", mj.get("clothes", []))
+                if isinstance(w_list, list) and w_list:
+                    my_base = len(w_list)
+                    my_glow = sum(1 for x in w_list if isinstance(x, dict) and x.get("glowed_up"))
+                    my_evo = sum(int(x.get("evolution_stage", 0) or 0) for x in w_list if isinstance(x, dict))
+                    clothes_full = my_base + my_glow + my_evo
+                else:
+                    clothes_full = int(mj.get("total_variants", mj.get("matched_clothes_count", 0)) or 0)
+            except Exception:
+                corrupt_files.append("my_wardrobe.json")
 
     makeup_count = 0
     if ap.my_makeups_json.is_file():
-        try:
-            mmj = json.loads(ap.my_makeups_json.read_text(encoding="utf-8"))
-            mk_list = mmj.get("makeups", [])
-            makeup_count = len(mk_list) if isinstance(mk_list, list) else int(mmj.get("matched_makeups_count", 0) or 0)
-        except Exception:
-            makeup_count = 0
+        mmj, st = load_json_with_backup(ap.my_makeups_json)
+        if st == "corrupt" or not isinstance(mmj, dict):
+            corrupt_files.append("my_makeups.json")
+        else:
+            try:
+                mk_list = mmj.get("makeups", [])
+                makeup_count = len(mk_list) if isinstance(mk_list, list) else int(mmj.get("matched_makeups_count", 0) or 0)
+            except Exception:
+                corrupt_files.append("my_makeups.json")
 
     warehouse_count = 0
     if ap.warehouse_json.is_file():
-        try:
-            wj = json.loads(ap.warehouse_json.read_text(encoding="utf-8"))
-            if isinstance(wj, dict):
+        wj, st = load_json_with_backup(ap.warehouse_json)
+        if st == "corrupt" or not isinstance(wj, dict):
+            corrupt_files.append("warehouse.json")
+        else:
+            try:
                 codes = wj.get("outfit_codes")
                 customs = wj.get("custom_outfit_codes")
                 warehouse_count = (
                     (len(codes) if isinstance(codes, list) else 0)
                     + (len(customs) if isinstance(customs, list) else 0)
                 )
-        except Exception:
-            warehouse_count = 0
+            except Exception:
+                corrupt_files.append("warehouse.json")
 
     return {
         "clothes_full": clothes_full,
         "makeup_count": makeup_count,
         "makeup_total": makeup_lib_total,
         "warehouse_count": warehouse_count,
+        "corrupt": bool(corrupt_files),
+        "corrupt_files": corrupt_files,
     }
 
 
@@ -355,15 +400,16 @@ def list_accounts_with_stats() -> dict[str, Any]:
 def create_account(name: str = "", region: str = "cn") -> dict[str, Any]:
     reg_code = str(region or "").strip().lower()
     if reg_code not in VALID_REGIONS:
-        return {"ok": False, "error": "无效的区服选择"}
+        return {"ok": False, "error": "INVALID_REGION"}
     with _LOCK:
         reg = _ensure_loaded_locked()
         existing_ids = {a["id"] for a in reg["accounts"]}
-        idx = 1
+        idx = _compute_next_id(reg.get("next_id"), reg["accounts"])
         while f"acc_{idx}" in existing_ids:
             idx += 1
         new_id = f"acc_{idx}"
-        clean_name = str(name or "").strip()[:24] or f"账号 {idx}"
+        reg["next_id"] = idx + 1
+        clean_name = str(name or "").strip()[:24] or f"Account {idx}"
         reg["accounts"].append(
             {
                 "id": new_id,
@@ -387,7 +433,7 @@ def switch_account(account_id: str) -> dict[str, Any]:
     with _LOCK:
         reg = _ensure_loaded_locked()
         if not any(a["id"] == target for a in reg["accounts"]):
-            return {"ok": False, "error": "账号不存在"}
+            return {"ok": False, "error": ui_text("账号不存在", "帳號不存在", "Account not found", "アカウントが見つかりません")}
         reg["active_id"] = target
         _save_locked()
     return list_accounts_with_stats()
@@ -397,7 +443,7 @@ def rename_account(account_id: str, name: str) -> dict[str, Any]:
     target = str(account_id or "").strip()
     clean_name = str(name or "").strip()[:24]
     if not clean_name:
-        return {"ok": False, "error": "账号名称不能为空"}
+        return {"ok": False, "error": ui_text("账号名称不能为空", "帳號名稱不能為空", "Account name cannot be empty", "アカウント名は空にできません")}
     with _LOCK:
         reg = _ensure_loaded_locked()
         found = False
@@ -418,7 +464,7 @@ def delete_account(account_id: str) -> dict[str, Any]:
         reg = _ensure_loaded_locked()
         new_list = [a for a in reg["accounts"] if a["id"] != target]
         if len(new_list) == len(reg["accounts"]):
-            return {"ok": False, "error": "账号不存在"}
+            return {"ok": False, "error": ui_text("账号不存在", "帳號不存在", "Account not found", "アカウントが見つかりません")}
         reg["accounts"] = new_list
         if not new_list:
             reg["active_id"] = ""
@@ -440,6 +486,18 @@ def delete_account(account_id: str) -> dict[str, Any]:
             try:
                 if fp.is_file():
                     fp.unlink()
+            except OSError:
+                pass
+            bak_fp = fp.with_name(f"{fp.name}.bak")
+            try:
+                if bak_fp.is_file():
+                    bak_fp.unlink()
+            except OSError:
+                pass
+            try:
+                for cf in fp.parent.glob(f"{fp.name}.corrupt.*"):
+                    if cf.is_file():
+                        cf.unlink(missing_ok=True)
             except OSError:
                 pass
         for dp in (UNMATCHED_DIR, UNMATCHED_MAKEUPS_DIR, CAPTURES_DIR, CAPTURES_MAKEUP_DIR):
