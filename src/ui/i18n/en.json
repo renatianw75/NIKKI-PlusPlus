@@ -780,5 +780,12 @@
   "code.match_result_label": "Status: {label}",
   "wh.join_container_title": "Add to collection box",
   "wh.join_container_short": "Add to Box",
-  "home.update_check_failed": "Check Failed"
+  "home.update_check_failed": "Check Failed",
+  "src.抽阁/卡池": "Banner / Gacha",
+  "src.商城/商店": "Shop / Store",
+  "src.活动/限时": "Event / Limited",
+  "src.探索/收集": "Exploration / Collect",
+  "src.任务/剧情": "Quest / Story",
+  "src.暂未收录": "Unlisted",
+  "src.其他来源": "Other"
 }
