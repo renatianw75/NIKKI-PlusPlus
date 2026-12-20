@@ -14,7 +14,7 @@ from typing import Any
 
 from .accounts import get_account_paths, get_active_account_region, region_to_cluster
 from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
-from .i18n import get_item_locale_manager, normalize_lang_code
+from .i18n import get_item_locale_manager, normalize_lang_code, ui_text
 from .image_pack import has_image
 from .paths import (
     ICON_INDEX_JSON,
@@ -1078,13 +1078,23 @@ class OutfitCodeAnalyzer:
         cat_short_loc = loc.category_name(cat_name, lang) if lang != "zh" else cat_name
 
         status = "ok" if owned else "red"
-        status_label = "已拥有" if owned else "未拥有"
+        status_label = ui_text("已拥有", "已擁有", "Owned", "所持済み") if owned else ui_text("未拥有", "未擁有", "Unowned", "未所持")
         if owned:
             missing_reasons = []
         else:
-            mk_hint = f"未拥有该妆容（{cat_name}）"
+            mk_hint = ui_text(
+                f"未拥有该妆容（{cat_name}）",
+                f"未擁有該妝容（{cat_name}）",
+                f"Missing makeup ({cat_short_loc})",
+                f"未所持メイク（{cat_short_loc}）",
+            )
             if set_name:
-                mk_hint += f"，所属《{set_name}》"
+                mk_hint += ui_text(
+                    f"，所属《{set_name}》",
+                    f"，所屬《{set_name}》",
+                    f", set: {set_name}",
+                    f"・セット「{set_name}」",
+                )
             missing_reasons = [mk_hint]
 
         return {
@@ -1220,7 +1230,11 @@ class OutfitCodeAnalyzer:
         )
 
         is_dyed = bool(dye_groups or has_special_effect or dye_notes)
-        cur_evo_txt = f"当前仅{my_evo}进" if my_evo > 0 else "当前未进化"
+        cur_evo_txt = (
+            ui_text(f"当前仅{my_evo}进", f"目前僅{my_evo}進", f"currently Evo {my_evo}", f"現在{my_evo}段階進化")
+            if my_evo > 0
+            else ui_text("当前未进化", "目前未進化", "not evolved yet", "未進化")
+        )
 
         suit_prog_txt = ""
         if isinstance(suit_obj, dict) and suit_obj.get("id"):
@@ -1230,69 +1244,153 @@ class OutfitCodeAnalyzer:
                 parts = [str(p) for p in suit_rec.get("piece_ids", suit_rec.get("cloth_ids", []))]
                 if parts:
                     have_cnt = sum(1 for p in parts if p in self.wardrobe_store.my_by_id)
-                    suit_prog_txt = f"（当前 {have_cnt}/{len(parts)} 件）"
+                    suit_prog_txt = ui_text(
+                        f"（当前 {have_cnt}/{len(parts)} 件）",
+                        f"（目前 {have_cnt}/{len(parts)} 件）",
+                        f" ({have_cnt}/{len(parts)} owned)",
+                        f"（現在 {have_cnt}/{len(parts)} 件）",
+                    )
 
         owned_forms: list[str] = []
         if owns_base:
-            owned_forms.append("原色")
+            owned_forms.append(ui_text("原色", "原色", "Base", "原色"))
             if my_glowed:
-                owned_forms.append("焕新")
+                owned_forms.append(ui_text("焕新", "煥新", "Glow-up", "煥新"))
             for st_i in range(1, my_evo + 1):
-                owned_forms.append("满进" if (st_i == max_evo_stage and max_evo_stage >= 3) else f"{st_i}进")
-        owned_forms_txt = "、".join(owned_forms) if owned_forms else "无"
+                if st_i == max_evo_stage and max_evo_stage >= 3:
+                    owned_forms.append(ui_text("满进", "滿進", "Max Evo", "完凸"))
+                else:
+                    owned_forms.append(ui_text(f"{st_i}进", f"{st_i}進", f"Evo {st_i}", f"{st_i}進化"))
+        owned_forms_txt = ui_text("、", "、", ", ", "・").join(owned_forms) if owned_forms else ui_text("无", "無", "None", "なし")
 
         missing_dye_reasons: list[str] = []
         if is_dyed and owns_base:
             if has_special_effect and my_evo < max_evo_stage:
-                missing_dye_reasons.append(f"特效染色需满进（{max_evo_stage}进，{cur_evo_txt}）")
+                missing_dye_reasons.append(
+                    ui_text(
+                        f"特效染色需满进（{max_evo_stage}进，{cur_evo_txt}）",
+                        f"特效染色需滿進（{max_evo_stage}進，{cur_evo_txt}）",
+                        f"Special dye requires Max Evo ({max_evo_stage}, {cur_evo_txt})",
+                        f"特殊染色は完凸が必要（{max_evo_stage}段階、{cur_evo_txt}）",
+                    )
+                )
             if has_slider_dye and my_evo < max_evo_stage:
-                missing_dye_reasons.append(f"自由拉条色盘需满进（{max_evo_stage}进，{cur_evo_txt}）")
+                missing_dye_reasons.append(
+                    ui_text(
+                        f"自由拉条色盘需满进（{max_evo_stage}进，{cur_evo_txt}）",
+                        f"自由拉條色盤需滿進（{max_evo_stage}進，{cur_evo_txt}）",
+                        f"Free dye slider requires Max Evo ({max_evo_stage}, {cur_evo_txt})",
+                        f"自由調色スライダーは完凸が必要（{max_evo_stage}段階、{cur_evo_txt}）",
+                    )
+                )
             for dg in dye_groups:
                 if dg["palette_id"] > 0 and dg["unlocked"] is False:
                     tk = dg["tier_key"]
                     if tk == "tier_1" and suit_name:
-                        reason = f"需集齐套装《{suit_name}》{suit_prog_txt}"
+                        reason = ui_text(
+                            f"需集齐套装《{suit_name}》{suit_prog_txt}",
+                            f"需集齊套裝《{suit_name}》{suit_prog_txt}",
+                            f"requires full set {suit_name}{suit_prog_txt}",
+                            f"セット「{suit_name}」コンプリート必要{suit_prog_txt}",
+                        )
                     elif tk == "tier_2":
-                        reason = "需完成焕新（当前未焕新）"
+                        reason = ui_text(
+                            "需完成焕新（当前未焕新）",
+                            "需完成煥新（目前未煥新）",
+                            "requires Glow-up",
+                            "煥新が必要（現在未煥新）",
+                        )
                     elif tk == "tier_3":
-                        reason = f"需进化至1进（{cur_evo_txt}）"
+                        reason = ui_text(
+                            f"需进化至1进（{cur_evo_txt}）",
+                            f"需進化至1進（{cur_evo_txt}）",
+                            f"requires Evo 1 ({cur_evo_txt})",
+                            f"1段階進化が必要（{cur_evo_txt}）",
+                        )
                     elif tk == "tier_4":
-                        reason = f"需进化至2进（{cur_evo_txt}）"
+                        reason = ui_text(
+                            f"需进化至2进（{cur_evo_txt}）",
+                            f"需進化至2進（{cur_evo_txt}）",
+                            f"requires Evo 2 ({cur_evo_txt})",
+                            f"2段階進化が必要（{cur_evo_txt}）",
+                        )
                     elif tk == "tier_5":
-                        reason = f"需满进解锁（{cur_evo_txt}）"
+                        reason = ui_text(
+                            f"需满进解锁（{cur_evo_txt}）",
+                            f"需滿進解鎖（{cur_evo_txt}）",
+                            f"requires Max Evo ({cur_evo_txt})",
+                            f"完凸で解放（{cur_evo_txt}）",
+                        )
                     else:
                         reason = dg["unlock_hint"]
-                    missing_dye_reasons.append(f"色盘「{dg['palette_name']}」{reason}")
+                    missing_dye_reasons.append(
+                        ui_text(
+                            f"色盘「{dg['palette_name']}」{reason}",
+                            f"色盤「{dg['palette_name']}」{reason}",
+                            f"Palette \"{dg['palette_name']}\": {reason}",
+                            f"パレット「{dg['palette_name']}」{reason}",
+                        )
+                    )
 
         # 去重保持顺序
         missing_dye_reasons = list(dict.fromkeys(missing_dye_reasons))
         dye_satisfied = len(missing_dye_reasons) == 0
 
-        v_txt = VARIANT_LABELS.get(variant_type, "原色")
+        v_raw = VARIANT_LABELS.get(variant_type, "原色")
+        v_txt = (
+            ui_text("原色", "原色", "Base", "原色")
+            if variant_type == "base"
+            else ui_text("焕新", "煥新", "Glow-up", "煥新")
+            if variant_type == "glow_up"
+            else v_raw
+        )
         missing_reasons: list[str] = []
         if not owns_base:
             match_status = "red"
-            match_label = f"未拥有（{v_txt}）" if variant_type != "base" else "未拥有"
+            match_label = (
+                ui_text(f"未拥有（{v_txt}）", f"未擁有（{v_txt}）", f"Unowned ({v_txt})", f"未所持（{v_txt}）")
+                if variant_type != "base"
+                else ui_text("未拥有", "未擁有", "Unowned", "未所持")
+            )
             if variant_type == "base":
-                msg = f"未拥有该部件（原色）"
+                msg = ui_text("未拥有该部件（原色）", "未擁有該部件（原色）", "Item not owned (Base)", "未所持パーツ（原色）")
             else:
-                msg = f"未拥有该部件，搭配码使用「{v_txt}」形态（原件：{base_name}）"
+                msg = ui_text(
+                    f"未拥有该部件，搭配码使用「{v_txt}」形态（原件：{base_name}）",
+                    f"未擁有該部件，搭配碼使用「{v_txt}」形態（原件：{base_name}）",
+                    f"Item not owned; code uses \"{v_txt}\" (base: {base_name})",
+                    f"未所持パーツ（コーデは「{v_txt}」形態、原件：{base_name}）",
+                )
             if suit_name:
-                msg += f" · 套装《{suit_name}》"
+                msg += ui_text(f" · 套装《{suit_name}》", f" · 套裝《{suit_name}》", f" · Set: {suit_name}", f" · セット「{suit_name}」")
             missing_reasons.append(msg)
         elif is_dyed and not dye_satisfied:
             match_status = "yellow"
-            match_label = "缺染色条件"
+            match_label = ui_text("缺染色条件", "缺染色條件", "Dye Locked", "染色未解放")
             missing_reasons.extend(missing_dye_reasons)
             if not owns_exact_variant:
-                missing_reasons.append(f"同时缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）")
+                missing_reasons.append(
+                    ui_text(
+                        f"同时缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）",
+                        f"同時缺少「{v_txt}」形態：{display_name}（目前已有：{owned_forms_txt}）",
+                        f"Also missing \"{v_txt}\": {display_name} (owned: {owned_forms_txt})",
+                        f"「{v_txt}」形態も不足：{display_name}（所持済み：{owned_forms_txt}）",
+                    )
+                )
         elif not owns_exact_variant:
             match_status = "green"
-            match_label = f"缺少{v_txt}"
-            missing_reasons.append(f"缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）")
+            match_label = ui_text(f"缺少{v_txt}", f"缺少{v_txt}", f"Missing {v_txt}", f"{v_txt}不足")
+            missing_reasons.append(
+                ui_text(
+                    f"缺少「{v_txt}」形态：{display_name}（当前已有：{owned_forms_txt}）",
+                    f"缺少「{v_txt}」形態：{display_name}（目前已有：{owned_forms_txt}）",
+                    f"Missing \"{v_txt}\": {display_name} (owned: {owned_forms_txt})",
+                    f"「{v_txt}」形態が不足：{display_name}（所持済み：{owned_forms_txt}）",
+                )
+            )
         else:
             match_status = "ok"
-            match_label = "已拥有"
+            match_label = ui_text("已拥有", "已擁有", "Owned", "所持済み")
 
         cshort = cat_name.split("/")[-1] if "/" in cat_name else cat_name
         if has_image("clothes", f"{sid}.webp"):
@@ -1367,12 +1465,30 @@ class OutfitCodeAnalyzer:
             if pid not in grouped:
                 if pid < 0:
                     tier_key = "slider"
-                    tier_label, unlock_hint = "满进解锁", f"需进化至{max_evo_stage}进/满进"
+                    tier_label = ui_text("满进解锁", "滿進解鎖", "Max Evo Unlock", "完凸解放")
+                    unlock_hint = ui_text(
+                        f"需进化至{max_evo_stage}进/满进",
+                        f"需進化至{max_evo_stage}進/滿進",
+                        f"Requires Evo {max_evo_stage} / Max",
+                        f"{max_evo_stage}段階/完凸が必要",
+                    )
                     unlocked = owns_base and (my_evo >= max_evo_stage)
                 else:
                     tier_key = palette_tier_map.get(pid, "")
                     if tier_key:
-                        tier_label, unlock_hint = TIER_RULES.get(tier_key, (tier_key, "需满足解锁条件"))
+                        raw_tl, raw_uh = TIER_RULES.get(
+                            tier_key,
+                            (tier_key, ui_text("需满足解锁条件", "需滿足解鎖條件", "Requires unlock condition", "解放条件が必要です")),
+                        )
+                        tier_map = {
+                            "tier_0": (ui_text("基础色盘", "基礎色盤", "Base Palette", "基本パレット"), ui_text("获得原件即可解锁", "獲得原件即可解鎖", "Unlocked with base item", "原件入手で解放")),
+                            "tier_1": (ui_text("套装解锁", "套裝解鎖", "Set Unlock", "セット解放"), ui_text("集齐对应套装解锁", "集齊對應套裝解鎖", "Complete the outfit set", "セットコンプリートで解放")),
+                            "tier_2": (ui_text("焕新解锁", "煥新解鎖", "Glow-up Unlock", "煥新解放"), ui_text("完成焕新后解锁", "完成煥新後解鎖", "Unlock after Glow-up", "煥新後に解放")),
+                            "tier_3": (ui_text("1进解锁", "1進解鎖", "Evo 1 Unlock", "1段階解放"), ui_text("进化至1进后解锁", "進化至1進後解鎖", "Unlock at Evo 1", "1段階進化で解放")),
+                            "tier_4": (ui_text("2进解锁", "2進解鎖", "Evo 2 Unlock", "2段階解放"), ui_text("进化至2进后解锁", "進化至2進後解鎖", "Unlock at Evo 2", "2段階進化で解放")),
+                            "tier_5": (ui_text("满进解锁", "滿進解鎖", "Max Evo Unlock", "完凸解放"), ui_text("满进后解锁", "滿進後解鎖", "Unlock at Max Evo", "完凸後に解放")),
+                        }
+                        tier_label, unlock_hint = tier_map.get(tier_key, (raw_tl, raw_uh))
                         unlocked = is_tier_unlocked(tier_key, owns_base, suit_completed, my_glowed, my_evo)
                     else:
                         tier_label, unlock_hint = "", ""
