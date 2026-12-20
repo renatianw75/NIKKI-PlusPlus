@@ -373,7 +373,8 @@ def build_or_load_cache(
                         f_edge = np.vstack([f_edge, np.vstack(n_e).astype(np.float32)])
                         rgba_mat = np.concatenate([rgba_mat, np.stack(n_r, axis=0).astype(np.uint8)], axis=0)
 
-                np.savez_compressed(
+                from .io_utils import atomic_savez_compressed
+                atomic_savez_compressed(
                     CACHE_PATH,
                     version=np.array(CACHE_VERSION),
                     ids=np.array(ids),
@@ -427,7 +428,8 @@ def build_or_load_cache(
     f_gold = np.vstack(f_gold_list).astype(np.float32)
     f_edge = np.vstack(f_edge_list).astype(np.float32)
     rgba_mat = np.stack(rgba_list, axis=0).astype(np.uint8)
-    np.savez_compressed(
+    from .io_utils import atomic_savez_compressed
+    atomic_savez_compressed(
         CACHE_PATH,
         version=np.array(CACHE_VERSION),
         ids=np.array(ids),
@@ -1148,23 +1150,26 @@ def _reconcile_wardrobe_invariants(
 
 
 def _load_existing_wardrobe(path: Path) -> tuple[dict[str, dict[str, Any]], set[str]]:
-    """读取现有衣柜 JSON（只增不减合并基底），返回 (base_id -> item_copy, owned_icon_ids)。"""
+    """读取现有衣柜 JSON（只增不减合并基底），返回 (base_id -> item_copy, owned_icon_ids)。
+    若主文件损坏则尝试从 .bak 恢复；仍失败则抛出 CorruptDataError 中止写入，绝不以空衣柜覆盖历史。
+    """
+    from .io_utils import CorruptDataError, load_json_with_backup
+
     items: dict[str, dict[str, Any]] = {}
     owned_icons: set[str] = set()
-    if not path.is_file():
+    prev_data, status = load_json_with_backup(path)
+    if status == "missing":
         return items, owned_icons
-    try:
-        prev_data = json.loads(path.read_text(encoding="utf-8"))
-        for item in prev_data.get("wardrobe", []):
-            if not isinstance(item, dict) or not item.get("id"):
-                continue
-            bid = str(item["id"])
-            items[bid] = json.loads(json.dumps(item, ensure_ascii=False))
-            owned_icons.add(bid)
-            for oid in item.get("owned_icon_ids", []):
-                owned_icons.add(str(oid))
-    except Exception:
-        return {}, set()
+    if status == "corrupt" or not isinstance(prev_data, dict):
+        raise CorruptDataError(path, f"Wardrobe file is corrupt and cannot be recovered: {path.name}")
+    for item in prev_data.get("wardrobe", []):
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        bid = str(item["id"])
+        items[bid] = json.loads(json.dumps(item, ensure_ascii=False))
+        owned_icons.add(bid)
+        for oid in item.get("owned_icon_ids", []):
+            owned_icons.add(str(oid))
     return items, owned_icons
 
 
@@ -1461,8 +1466,6 @@ def run_match(
         cw = col_spans[0][1] - col_spans[0][0]
         log_cb(f"自动校准 3 列卡片精确像素边界：{col_spans}（卡宽 {cw}px）")
 
-    if ap.unmatched_dir.exists():
-        shutil.rmtree(ap.unmatched_dir, ignore_errors=True)
     ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
 
     subdirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
@@ -1545,12 +1548,16 @@ def run_match(
         scanned = 0
 
         for p in imgs:
-            with Image.open(p) as im:
-                crops = (
-                    [im.copy()]
-                    if no_grid
-                    else slice_cards_from_page(im, col_spans=col_spans, is_only_page=is_only_page)
-                )
+            try:
+                with Image.open(p) as im:
+                    crops = (
+                        [im.copy()]
+                        if no_grid
+                        else slice_cards_from_page(im, col_spans=col_spans, is_only_page=is_only_page)
+                    )
+            except Exception as exc:
+                log_cb(f"跳过损坏截图 {p.name}: {exc}")
+                continue
 
             cur_page_vecs: list[np.ndarray] = []
             prev_mat = np.vstack(prev_page_vecs) if prev_page_vecs else None
@@ -1729,7 +1736,19 @@ def run_match(
             if float(sims.max()) >= 0.92:
                 continue
         unmatched_vecs.append(qv)
-        uid = len(unmatched_records) + 1
+        import re as _re_uid_full
+        max_uid_full = 0
+        for it in unmatched_records:
+            m = _re_uid_full.search(r"(\d+)$", str(it.get("id") or ""))
+            if m:
+                max_uid_full = max(max_uid_full, int(m.group(1)))
+        if ap.unmatched_dir.is_dir():
+            for fp in ap.unmatched_dir.iterdir():
+                if fp.is_file():
+                    m = _re_uid_full.match(r"^unmatched_(\d+)\.", fp.name)
+                    if m:
+                        max_uid_full = max(max_uid_full, int(m.group(1)))
+        uid = max_uid_full + 1
         fname = f"unmatched_{uid:04d}.png"
         urec["crop"].save(ap.unmatched_dir / fname, format="PNG", compress_level=1)
         unmatched_records.append(
@@ -1764,20 +1783,24 @@ def run_match(
         "elapsed_seconds": round(elapsed, 1),
         "wardrobe": result_list,
     }
-    ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
-    ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    ap.unmatched_json.write_text(
-        json.dumps(
-            {
-                "capture_session": cap_dir.name,
-                "count": len(unmatched_records),
-                "items": unmatched_records,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    from .io_utils import atomic_write_json
+    atomic_write_json(ap.my_wardrobe_json, summary, make_backup=True)
+    atomic_write_json(
+        ap.unmatched_json,
+        {
+            "capture_session": cap_dir.name,
+            "count": len(unmatched_records),
+            "items": unmatched_records,
+        },
     )
+    if ap.unmatched_dir.is_dir():
+        keep_files = {str(r.get("file") or "") for r in unmatched_records if isinstance(r, dict)}
+        for fp in list(ap.unmatched_dir.iterdir()):
+            if fp.is_file() and fp.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg") and fp.name not in keep_files:
+                try:
+                    fp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
@@ -1956,7 +1979,8 @@ class StreamingMatcher:
 
     def _review_one_folder_future(self, folder_name: str, match_fut: concurrent.futures.Future) -> dict[str, Any]:
         fres = match_fut.result()
-        self._ready_event.wait()
+        if not self._ready_event.wait(timeout=180):
+            raise TimeoutError("matcher initialization timed out")
         if self._load_error is not None:
             raise self._load_error
         out_fres, rstats = _review_and_repair_folder_result(
@@ -2018,7 +2042,8 @@ class StreamingMatcher:
             return self._col_spans
 
     def _match_one_folder(self, folder_path: Path, known_category: str | None) -> dict[str, Any]:
-        self._ready_event.wait()
+        if not self._ready_event.wait(timeout=180):
+            raise TimeoutError("matcher initialization timed out")
         if self._load_error is not None:
             raise self._load_error
 
@@ -2286,7 +2311,8 @@ class StreamingMatcher:
         更新录入专用：每截一屏即刻后台匹配当前截图中的所有卡片。
         若检测到任意卡片命中现有衣柜中已拥有的部件（含形态），返回 True 以指示立即停下并切换下一分区。
         """
-        self._ready_event.wait()
+        if not self._ready_event.wait(timeout=180):
+            raise TimeoutError("matcher initialization timed out")
         if self._load_error is not None:
             raise self._load_error
 
@@ -2499,7 +2525,8 @@ class StreamingMatcher:
                 self._review_pool.shutdown(wait=False)
             return None
 
-        self._ready_event.wait()
+        if not self._ready_event.wait(timeout=180):
+            raise TimeoutError("matcher initialization timed out")
         if self._load_error is not None:
             if self._pool:
                 self._pool.shutdown(wait=False)
@@ -2527,17 +2554,26 @@ class StreamingMatcher:
             folder_results.append(out_inc)
             for k in self._review_stats_total:
                 self._review_stats_total[k] += int(rstats.get(k, 0))
+        deadline = time.monotonic() + 300.0
         if rfuts:
             for _name, rfut in rfuts:
-                folder_results.append(rfut.result())
+                rem = max(0.5, deadline - time.monotonic())
+                try:
+                    folder_results.append(rfut.result(timeout=rem))
+                except Exception:
+                    continue
         else:
             for _name, fut in futs:
-                folder_results.append(fut.result())
+                rem = max(0.5, deadline - time.monotonic())
+                try:
+                    folder_results.append(fut.result(timeout=rem))
+                except Exception:
+                    continue
 
         if self._pool:
-            self._pool.shutdown(wait=False)
+            self._pool.shutdown(wait=False, cancel_futures=True)
         if self._review_pool:
-            self._review_pool.shutdown(wait=False)
+            self._review_pool.shutdown(wait=False, cancel_futures=True)
 
         ap = get_account_paths()
         # 无论全新录入还是更新录入，始终以现有衣柜为基底（只增不减）
@@ -2549,12 +2585,7 @@ class StreamingMatcher:
         prev_variant_cnt = len(matched_icon_ids)
         prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
         prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
-        if self.incremental:
-            ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            if ap.unmatched_dir.exists():
-                shutil.rmtree(ap.unmatched_dir, ignore_errors=True)
-            ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
+        ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
         raw_matches_cnt = 0
         total_cards_scanned = 0
         raw_unmatched_all: list[dict[str, Any]] = []
@@ -2626,7 +2657,19 @@ class StreamingMatcher:
                         unmatched_records.append(it)
             except Exception:
                 pass
-        next_uid = len(unmatched_records) + 1
+        import re as _re_uid
+        max_uid = 0
+        for it in unmatched_records:
+            m = _re_uid.search(r"(\d+)$", str(it.get("id") or ""))
+            if m:
+                max_uid = max(max_uid, int(m.group(1)))
+        if ap.unmatched_dir.is_dir():
+            for fp in ap.unmatched_dir.iterdir():
+                if fp.is_file():
+                    m = _re_uid.match(r"^unmatched_(\d+)\.", fp.name)
+                    if m:
+                        max_uid = max(max_uid, int(m.group(1)))
+        next_uid = max_uid + 1
         for urec in raw_unmatched_all:
             if urec["best_guess_id"] in matched_icon_ids and urec["best_score"] >= 0.56:
                 continue
@@ -2680,20 +2723,24 @@ class StreamingMatcher:
             "elapsed_seconds": round(elapsed, 1),
             "wardrobe": result_list,
         }
-        ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
-        ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        ap.unmatched_json.write_text(
-            json.dumps(
-                {
-                    "capture_session": self.session_dir.name,
-                    "count": len(unmatched_records),
-                    "items": unmatched_records,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        from .io_utils import atomic_write_json
+        atomic_write_json(ap.my_wardrobe_json, summary, make_backup=True)
+        atomic_write_json(
+            ap.unmatched_json,
+            {
+                "capture_session": self.session_dir.name,
+                "count": len(unmatched_records),
+                "items": unmatched_records,
+            },
         )
+        if not self.incremental and ap.unmatched_dir.is_dir():
+            keep_files = {str(r.get("file") or "") for r in unmatched_records if isinstance(r, dict)}
+            for fp in list(ap.unmatched_dir.iterdir()):
+                if fp.is_file() and fp.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg") and fp.name not in keep_files:
+                    try:
+                        fp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(
@@ -2779,7 +2826,8 @@ def rematch_unmatched(
         if not isinstance(u, dict):
             continue
         fname = str(u.get("file") or "")
-        crop_path = ap.unmatched_dir / fname if fname else None
+        from .io_utils import safe_child_file
+        crop_path = safe_child_file(ap.unmatched_dir, fname) if fname else None
         if not crop_path or not crop_path.is_file():
             remaining_items.append(u)
             continue
@@ -2921,7 +2969,7 @@ def rematch_unmatched(
         review_in: list[dict[str, Any]] = []
         for idx_r, ru in enumerate(remaining_items):
             fname_r = str(ru.get("file") or "")
-            cp_r = ap.unmatched_dir / fname_r if fname_r else None
+            cp_r = safe_child_file(ap.unmatched_dir, fname_r) if fname_r else None
             if cp_r and cp_r.is_file():
                 try:
                     with Image.open(cp_r) as im_r:
@@ -3004,7 +3052,7 @@ def rematch_unmatched(
                 new_rem.append(clean_u)
             else:
                 fname_r = str(ru.get("file") or "")
-                cp_r = ap.unmatched_dir / fname_r if fname_r else None
+                cp_r = safe_child_file(ap.unmatched_dir, fname_r) if fname_r else None
                 if cp_r and cp_r.is_file():
                     try:
                         cp_r.unlink(missing_ok=True)
@@ -3044,10 +3092,11 @@ def rematch_unmatched(
             "unmatched_count": len(remaining_items),
             "wardrobe": result_list,
         }
-        ap.my_wardrobe_json.parent.mkdir(parents=True, exist_ok=True)
-        ap.my_wardrobe_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .io_utils import atomic_write_json
+        atomic_write_json(ap.my_wardrobe_json, summary, make_backup=True)
 
-        with ap.my_wardrobe_csv.open("w", encoding="utf-8-sig", newline="") as f:
+        csv_tmp = ap.my_wardrobe_csv.with_name(f"{ap.my_wardrobe_csv.name}.tmp")
+        with csv_tmp.open("w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(
                 [
@@ -3074,18 +3123,16 @@ def rematch_unmatched(
                         item.get("dyeable", False), " | ".join(pal_names), item.get("max_score", 0),
                     ]
                 )
+        os.replace(csv_tmp, ap.my_wardrobe_csv)
 
-    ap.unmatched_json.write_text(
-        json.dumps(
-            {
-                "capture_session": prev_session,
-                "count": len(remaining_items),
-                "items": remaining_items,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    from .io_utils import atomic_write_json
+    atomic_write_json(
+        ap.unmatched_json,
+        {
+            "capture_session": prev_session,
+            "count": len(remaining_items),
+            "items": remaining_items,
+        },
     )
 
     elapsed = round(time.time() - t0, 1)
