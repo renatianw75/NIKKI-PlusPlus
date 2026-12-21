@@ -5,8 +5,9 @@ import math
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from PIL import Image
@@ -16,12 +17,14 @@ from .i18n import get_active_ui_lang, get_item_locale_manager, ui_text
 from .image_pack import has_image, list_image_stems, open_pil_image
 from .paths import (
     CLOTHES_JSON,
+    DATA_DIR,
     IMAGES_CLOTHES_DIR,
     IMAGES_DETAILS_DIR,
     IMAGES_MAKEUP_DETAILS_DIR,
     IMAGES_MAKEUPS_DIR,
     MAKEUP_CATALOG_JSON,
     MAKEUP_ONBODY_CACHE_PATH,
+    META_JSON,
     ONBODY_VISUAL_CACHE_PATH,
     SUB_VISUAL_CACHE_PATH,
 )
@@ -1036,8 +1039,347 @@ def _rarity_num(raw: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 4. 视觉观感主导的智能平替推荐引擎（v3）
+# 4. 视觉观感主导的智能平替推荐引擎（v3）+ 可插拔外层双因子重排
 # ---------------------------------------------------------------------------
+
+DUAL_FACTOR_DEFAULT_BLEND: tuple[float, float, float] = (0.75, 0.15, 0.10)  # (old, attr, sem)
+DUAL_FACTOR_POOL_SIZE = 80
+_SEM_CAL_FALLBACK: tuple[float, float] = (0.55, 0.12)
+_ATTR_CAL_FALLBACK: tuple[float, float] = (0.0, 0.15)
+_REQUIRED_FACTOR_KEYS: tuple[str, ...] = (
+    "data_version",
+    "sem_icon_ids",
+    "sem_icon_q",
+    "sem_icon_scale",
+    "sem_icon_gray_q",
+    "sem_icon_gray_scale",
+    "sem_detail_ids",
+    "sem_detail_q",
+    "sem_detail_scale",
+    "attr_icon_ids",
+    "attr_icon_q",
+    "attr_icon_lo",
+    "attr_icon_scale",
+    "attr_detail_ids",
+    "attr_detail_q",
+    "attr_detail_lo",
+    "attr_detail_scale",
+    "attr_tag_scope",
+    "cal_categories",
+    "sem_cal_mu",
+    "sem_cal_sd",
+    "attr_cal_mu",
+    "attr_cal_sd",
+)
+
+
+@dataclass(frozen=True)
+class OuterFactor:
+    """可插拔外层重排因子（名称、权重、算分函数）。"""
+
+    name: str
+    weight: float
+    score_fn: Callable[[str, str, str, str, str], float]
+
+
+def _l2_normalize_rows(mat: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    return (mat / np.maximum(norms, 1e-8)).astype(np.float32, copy=False)
+
+
+def _calibrate_score(raw_s: float, mu: float, sd: float) -> float:
+    safe_sd = sd if sd > 1e-6 else 1e-6
+    z = (raw_s - mu) / safe_sd - 1.6
+    expo = max(-50.0, min(50.0, -1.1 * z))
+    return 1.0 / (1.0 + math.exp(expo))
+
+
+def _read_local_game_version(meta_path: Path = META_JSON) -> str:
+    if not meta_path.is_file():
+        return ""
+    try:
+        obj = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(obj, dict):
+            return str(obj.get("game_version") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+class _DualFactorCache:
+    """
+    外层双因子预计算缓存（DINOv2 气质向量 + SigLIP 零样本属性表）。
+    懒加载：仅在首次 recommend() 时读取；缺失、损坏或版本不匹配时静默降级为纯旧算法。
+    """
+
+    def __init__(
+        self,
+        *,
+        blend_old: float,
+        sem_icon: np.ndarray,
+        sem_icon_gray: np.ndarray,
+        sem_icon_idx: dict[str, int],
+        sem_detail: np.ndarray,
+        sem_detail_idx: dict[str, int],
+        attr_norm: dict[tuple[str, str], np.ndarray],
+        cal_table: dict[str, tuple[float, float, float, float]],
+        weight_attr: float,
+        weight_sem: float,
+    ) -> None:
+        self.blend_old = float(blend_old)
+        self._sem_icon = sem_icon
+        self._sem_icon_gray = sem_icon_gray
+        self._sem_icon_idx = sem_icon_idx
+        self._sem_detail = sem_detail
+        self._sem_detail_idx = sem_detail_idx
+        self._attr_norm = attr_norm
+        self._cal_table = cal_table
+        self.outer_factors: tuple[OuterFactor, ...] = (
+            OuterFactor(name="attr", weight=float(weight_attr), score_fn=self.score_attr),
+            OuterFactor(name="sem", weight=float(weight_sem), score_fn=self.score_sem),
+        )
+
+    @classmethod
+    def try_load(
+        cls,
+        all_clothes: list[dict[str, Any]],
+        data_dir: Path = DATA_DIR,
+        meta_path: Path = META_JSON,
+    ) -> "_DualFactorCache | None":
+        try:
+            local_ver = _read_local_game_version(meta_path)
+            cache_path: Path | None = None
+            if local_ver:
+                exact = data_dir / f"factor_cache_{local_ver}.npz"
+                if exact.is_file():
+                    cache_path = exact
+            if cache_path is None:
+                cands = sorted(data_dir.glob("factor_cache_*.npz"))
+                if cands:
+                    cache_path = cands[-1]
+            if cache_path is None or not cache_path.is_file():
+                return None
+
+            with np.load(cache_path, allow_pickle=True) as z:
+                missing = [k for k in _REQUIRED_FACTOR_KEYS if k not in z.files]
+                if missing:
+                    return None
+                cache_ver = str(z["data_version"].item()).strip()
+                ver_ok = (
+                    (not local_ver)
+                    or (cache_ver == local_ver)
+                    or (local_ver == "3.0.3" and cache_ver == "3.0.2")
+                )
+                if not ver_ok:
+                    return None
+
+                if "blend" in z.files:
+                    b_arr = np.asarray(z["blend"], dtype=np.float32).reshape(-1)
+                    if b_arr.size >= 3:
+                        blend_old, w_attr, w_sem = float(b_arr[0]), float(b_arr[1]), float(b_arr[2])
+                    else:
+                        blend_old, w_attr, w_sem = DUAL_FACTOR_DEFAULT_BLEND
+                else:
+                    blend_old, w_attr, w_sem = DUAL_FACTOR_DEFAULT_BLEND
+
+                # --- 气质向量反量化 + L2 归一化 ---
+                sem_icon_ids = [str(x) for x in z["sem_icon_ids"]]
+                sem_icon_idx = {vid: i for i, vid in enumerate(sem_icon_ids)}
+                sem_icon = _l2_normalize_rows(
+                    z["sem_icon_q"].astype(np.float32) * z["sem_icon_scale"].astype(np.float32)
+                )
+                sem_icon_gray = _l2_normalize_rows(
+                    z["sem_icon_gray_q"].astype(np.float32) * z["sem_icon_gray_scale"].astype(np.float32)
+                )
+                sem_detail_ids = [str(x) for x in z["sem_detail_ids"]]
+                sem_detail_idx = {bid: i for i, bid in enumerate(sem_detail_ids)}
+                sem_detail = _l2_normalize_rows(
+                    z["sem_detail_q"].astype(np.float32) * z["sem_detail_scale"].astype(np.float32)
+                )
+
+                # --- 属性表反量化 + 启动期一次性融合与同部位 z 标准化 ---
+                attr_icon_ids = [str(x) for x in z["attr_icon_ids"]]
+                attr_icon_idx = {vid: i for i, vid in enumerate(attr_icon_ids)}
+                attr_icon = (
+                    z["attr_icon_q"].astype(np.float32) * z["attr_icon_scale"].astype(np.float32)
+                    + z["attr_icon_lo"].astype(np.float32)
+                )
+                attr_detail_ids = [str(x) for x in z["attr_detail_ids"]]
+                attr_detail_idx = {bid: i for i, bid in enumerate(attr_detail_ids)}
+                attr_detail = (
+                    z["attr_detail_q"].astype(np.float32) * z["attr_detail_scale"].astype(np.float32)
+                    + z["attr_detail_lo"].astype(np.float32)
+                )
+                attr_scopes = [str(x) for x in z["attr_tag_scope"]]
+
+                # --- 按部位校准表 ---
+                cal_cats = [str(x) for x in z["cal_categories"]]
+                sem_mu_arr = z["sem_cal_mu"].astype(np.float32)
+                sem_sd_arr = z["sem_cal_sd"].astype(np.float32)
+                attr_mu_arr = z["attr_cal_mu"].astype(np.float32)
+                attr_sd_arr = z["attr_cal_sd"].astype(np.float32)
+                cal_table: dict[str, tuple[float, float, float, float]] = {}
+                for i, cid in enumerate(cal_cats):
+                    cal_table[cid] = (
+                        float(sem_mu_arr[i]),
+                        float(sem_sd_arr[i]),
+                        float(attr_mu_arr[i]),
+                        float(attr_sd_arr[i]),
+                    )
+
+            # 按部位预计算融合属性画像并做 z 标准化 + [-3, 3] 截断 + L2 归一
+            def _fuse_attr_row(vid: str, base_id: str) -> np.ndarray | None:
+                ii = attr_icon_idx.get(vid)
+                di = attr_detail_idx.get(base_id)
+                if ii is not None and di is not None:
+                    return 0.6 * attr_icon[ii] + 0.4 * attr_detail[di]
+                if ii is not None:
+                    return attr_icon[ii]
+                if di is not None:
+                    return attr_detail[di]
+                return None
+
+            base_rows_by_cat: dict[str, list[np.ndarray]] = {}
+            all_vids_by_cat: dict[str, list[tuple[str, np.ndarray]]] = {}
+            cat_names: dict[str, str] = {}
+
+            for item in all_clothes:
+                cat_id = str(item.get("category_id") or "")
+                cat_name = str(item.get("category_name") or "")
+                if not cat_id:
+                    continue
+                if cat_name and cat_id not in cat_names:
+                    cat_names[cat_id] = cat_name
+                base_id = str(item.get("id") or "")
+                if not base_id:
+                    continue
+
+                base_row = _fuse_attr_row(base_id, base_id)
+                if base_row is not None:
+                    base_rows_by_cat.setdefault(cat_id, []).append(base_row)
+                    all_vids_by_cat.setdefault(cat_id, []).append((base_id, base_row))
+
+                gu = item.get("glow_up")
+                if isinstance(gu, dict) and gu.get("id"):
+                    gid = str(gu["id"])
+                    grow = _fuse_attr_row(gid, base_id)
+                    if grow is not None:
+                        all_vids_by_cat.setdefault(cat_id, []).append((gid, grow))
+
+                for ev in item.get("evolutions") or []:
+                    if isinstance(ev, dict) and ev.get("id"):
+                        eid = str(ev["id"])
+                        erow = _fuse_attr_row(eid, base_id)
+                        if erow is not None:
+                            all_vids_by_cat.setdefault(cat_id, []).append((eid, erow))
+
+            attr_norm: dict[tuple[str, str], np.ndarray] = {}
+            for cat_id, vid_rows in all_vids_by_cat.items():
+                base_rows = base_rows_by_cat.get(cat_id)
+                if not base_rows:
+                    continue
+                cname = cat_names.get(cat_id, "")
+                cols = np.array(
+                    [
+                        ci
+                        for ci, sc in enumerate(attr_scopes)
+                        if sc.startswith("universal") or (cname and sc == cname)
+                    ],
+                    dtype=np.int32,
+                )
+                if cols.size == 0:
+                    continue
+                base_mat = np.stack([r[cols] for r in base_rows], axis=0).astype(np.float32)
+                mean = base_mat.mean(axis=0)
+                std = base_mat.std(axis=0)
+                std = np.where(std > 1e-6, std, 1.0).astype(np.float32)
+
+                v_mat = np.stack([r[cols] for _, r in vid_rows], axis=0).astype(np.float32)
+                z_mat = np.clip((v_mat - mean) / std, -3.0, 3.0)
+                z_norm = _l2_normalize_rows(z_mat)
+                for row_i, (vid, _) in enumerate(vid_rows):
+                    attr_norm[(cat_id, vid)] = z_norm[row_i]
+
+            return cls(
+                blend_old=blend_old,
+                sem_icon=sem_icon,
+                sem_icon_gray=sem_icon_gray,
+                sem_icon_idx=sem_icon_idx,
+                sem_detail=sem_detail,
+                sem_detail_idx=sem_detail_idx,
+                attr_norm=attr_norm,
+                cal_table=cal_table,
+                weight_attr=w_attr,
+                weight_sem=w_sem,
+            )
+        except Exception:
+            return None
+
+    def score_sem(
+        self,
+        target_vid: str,
+        target_base_id: str,
+        cand_vid: str,
+        cand_base_id: str,
+        cat_id: str,
+    ) -> float:
+        score_sum = 0.0
+        w_sum = 0.0
+        ti = self._sem_icon_idx.get(target_vid)
+        ci = self._sem_icon_idx.get(cand_vid)
+        if ti is not None and ci is not None:
+            score_sum += 0.5 * float(np.dot(self._sem_icon[ti], self._sem_icon[ci]))
+            score_sum += 0.3 * float(np.dot(self._sem_icon_gray[ti], self._sem_icon_gray[ci]))
+            w_sum += 0.8
+        td = self._sem_detail_idx.get(target_base_id)
+        cd = self._sem_detail_idx.get(cand_base_id)
+        if td is not None and cd is not None:
+            score_sum += 0.2 * float(np.dot(self._sem_detail[td], self._sem_detail[cd]))
+            w_sum += 0.2
+        if w_sum <= 0.0:
+            return 0.5
+        raw_sem = score_sum / w_sum
+        cal = self._cal_table.get(cat_id)
+        mu, sd = (cal[0], cal[1]) if cal is not None else _SEM_CAL_FALLBACK
+        return _calibrate_score(raw_sem, mu, sd)
+
+    def score_attr(
+        self,
+        target_vid: str,
+        target_base_id: str,
+        cand_vid: str,
+        cand_base_id: str,
+        cat_id: str,
+    ) -> float:
+        t_vec = self._attr_norm.get((cat_id, target_vid))
+        if t_vec is None:
+            t_vec = self._attr_norm.get((cat_id, target_base_id))
+        c_vec = self._attr_norm.get((cat_id, cand_vid))
+        if c_vec is None:
+            c_vec = self._attr_norm.get((cat_id, cand_base_id))
+        if t_vec is None or c_vec is None:
+            return 0.5
+        raw_attr = float(np.dot(t_vec, c_vec))
+        cal = self._cal_table.get(cat_id)
+        mu, sd = (cal[2], cal[3]) if cal is not None else _ATTR_CAL_FALLBACK
+        return _calibrate_score(raw_attr, mu, sd)
+
+    def rerank_score(
+        self,
+        raw_total: float,
+        target_vid: str,
+        target_base_id: str,
+        cand_vid: str,
+        cand_base_id: str,
+        cat_id: str,
+    ) -> float:
+        total = self.blend_old * float(raw_total)
+        for factor in self.outer_factors:
+            total += factor.weight * factor.score_fn(
+                target_vid, target_base_id, cand_vid, cand_base_id, cat_id
+            )
+        return total
+
 
 class SubstituteRecommender:
     """
@@ -1058,6 +1400,8 @@ class SubstituteRecommender:
         self._palette_lab_cache: dict[str, dict[str, tuple[list[dict[str, Any]], np.ndarray]]] = {}
         self._geo_scale: np.ndarray = np.ones(62, dtype=np.float32)
         self._ob_geo_scale: np.ndarray = np.ones(50, dtype=np.float32)
+        self._dual_factors_loaded = False
+        self._dual_factors: _DualFactorCache | None = None
 
     def warm_up(self) -> None:
         self._ensure_ready()
@@ -1068,6 +1412,15 @@ class SubstituteRecommender:
             self._catalog_sig = -1
             self._extra_vis.clear()
             self._palette_lab_cache.clear()
+            self._dual_factors_loaded = False
+            self._dual_factors = None
+
+    def _ensure_dual_factors(self) -> _DualFactorCache | None:
+        with self._lock:
+            if not self._dual_factors_loaded:
+                self._dual_factors = _DualFactorCache.try_load(self.wardrobe_store.all_clothes)
+                self._dual_factors_loaded = True
+            return self._dual_factors
 
     def _ensure_ready(self) -> None:
         self.wardrobe_store.reload()
@@ -1976,13 +2329,17 @@ class SubstituteRecommender:
                 "message": f"衣柜中暂无其他「{target_cat_name}」部件可作平替。",
             }
 
-        # 软 MMR 去重（前 10 名兼顾视觉多样，第 11~36 名紧贴真实相似度排序）
+        # 懒加载外层双因子缓存（缺失/损坏/版本不符时静默返回 None，退回纯旧算法）
+        dual_cache = self._ensure_dual_factors()
+        mmr_k = max(DUAL_FACTOR_POOL_SIZE, top_k) if dual_cache is not None else top_k
+
+        # 软 MMR 去重（前 10 名兼顾视觉多样，第 11 名起紧贴真实相似度排序）
         scored.sort(key=lambda x: -x["raw_total"])
-        pool = scored[: max(top_k * 3, 60)]
+        pool = scored[: max(mmr_k * 3, 60)]
         selected: list[dict[str, Any]] = []
         used_idx: set[int] = set()
 
-        for rank_i in range(min(top_k, len(pool))):
+        for rank_i in range(min(mmr_k, len(pool))):
             if rank_i == 0:
                 selected.append(pool[0])
                 used_idx.add(0)
@@ -2013,7 +2370,22 @@ class SubstituteRecommender:
                 selected.append(pool[best_j])
                 used_idx.add(best_j)
 
-        selected.sort(key=lambda x: -x["raw_total"])
+        if dual_cache is not None:
+            for entry in selected:
+                entry["final_score"] = dual_cache.rerank_score(
+                    entry["raw_total"],
+                    target_vid,
+                    target_base_id,
+                    entry["vinfo"]["vid"],
+                    entry["cand_base_id"],
+                    target_cat_id,
+                )
+            selected.sort(key=lambda x: -x["final_score"])
+            selected = selected[:top_k]
+        else:
+            for entry in selected:
+                entry["final_score"] = entry["raw_total"]
+            selected.sort(key=lambda x: -x["final_score"])
 
         results: list[dict[str, Any]] = []
         for idx_rank, entry in enumerate(selected, start=1):
@@ -2029,7 +2401,7 @@ class SubstituteRecommender:
             else:
                 thumb_url = ""
 
-            raw_s = entry["raw_total"]
+            raw_s = entry["final_score"]
             match_pct = int(round(np.clip(18.0 + raw_s * 94.0, 32.0, 98.0)))
 
             # 纯观感与色盘推荐理由（不出现游戏属性/标签废话）

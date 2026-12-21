@@ -16,7 +16,9 @@ from .paths import (
     ACCOUNT_PREFS_JSON,
     CAPTURES_DIR,
     CAPTURES_MAKEUP_DIR,
+    CLOTHES_JSON,
     MAKEUP_META_JSON,
+    META_JSON,
     MY_MAKEUPS_CSV,
     MY_MAKEUPS_JSON,
     MY_WARDROBE_CSV,
@@ -297,9 +299,14 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
     )
 
 
-def _read_account_stats(ap: AccountPaths, makeup_lib_total: int) -> dict[str, Any]:
+def _read_account_stats(
+    ap: AccountPaths,
+    makeup_lib_total: int,
+    clothes_lib_base: int = 0,
+) -> dict[str, Any]:
     corrupt_files: list[str] = []
     clothes_full = 0
+    clothes_base = 0
     if ap.my_wardrobe_json.is_file():
         mj, st = load_json_with_backup(ap.my_wardrobe_json)
         if st == "corrupt" or not isinstance(mj, dict):
@@ -311,8 +318,10 @@ def _read_account_stats(ap: AccountPaths, makeup_lib_total: int) -> dict[str, An
                     my_base = len(w_list)
                     my_glow = sum(1 for x in w_list if isinstance(x, dict) and x.get("glowed_up"))
                     my_evo = sum(int(x.get("evolution_stage", 0) or 0) for x in w_list if isinstance(x, dict))
+                    clothes_base = my_base
                     clothes_full = my_base + my_glow + my_evo
                 else:
+                    clothes_base = int(mj.get("matched_clothes_count", 0) or 0)
                     clothes_full = int(mj.get("total_variants", mj.get("matched_clothes_count", 0)) or 0)
             except Exception:
                 corrupt_files.append("my_wardrobe.json")
@@ -345,14 +354,44 @@ def _read_account_stats(ap: AccountPaths, makeup_lib_total: int) -> dict[str, An
             except Exception:
                 corrupt_files.append("warehouse.json")
 
+    collection_rate = (
+        round(min(100.0, clothes_base / clothes_lib_base * 100.0), 1)
+        if clothes_lib_base > 0
+        else 0.0
+    )
+    icon_count = clothes_base + makeup_count
+
     return {
         "clothes_full": clothes_full,
+        "clothes_base": clothes_base,
+        "clothes_lib_base": clothes_lib_base,
+        "collection_rate": collection_rate,
+        "icon_count": icon_count,
         "makeup_count": makeup_count,
         "makeup_total": makeup_lib_total,
         "warehouse_count": warehouse_count,
         "corrupt": bool(corrupt_files),
         "corrupt_files": corrupt_files,
     }
+
+
+def _read_clothes_lib_base() -> int:
+    if META_JSON.is_file():
+        try:
+            meta = json.loads(META_JSON.read_text(encoding="utf-8"))
+            val = int(meta.get("counts", {}).get("clothes", 0) or 0)
+            if val > 0:
+                return val
+        except Exception:
+            pass
+    if CLOTHES_JSON.is_file():
+        try:
+            items = json.loads(CLOTHES_JSON.read_text(encoding="utf-8"))
+            if isinstance(items, list):
+                return len(items)
+        except Exception:
+            pass
+    return 0
 
 
 def _read_makeup_lib_total() -> int:
@@ -371,13 +410,14 @@ def list_accounts_with_stats() -> dict[str, Any]:
         active_id = str(reg["active_id"])
         raw_accs = [dict(a) for a in reg["accounts"]]
     mk_total = _read_makeup_lib_total()
+    clothes_lib_base = _read_clothes_lib_base()
     items = []
     for a in raw_accs:
         aid = a["id"]
         reg_code = str(a.get("region") or "cn").strip().lower()
         if reg_code not in VALID_REGIONS:
             reg_code = "cn"
-        st = _read_account_stats(get_account_paths(aid), mk_total)
+        st = _read_account_stats(get_account_paths(aid), mk_total, clothes_lib_base)
         items.append(
             {
                 "id": aid,

@@ -4,9 +4,9 @@ NIKKI++ 自动更新框架与个人数据导出/导入（本地迁移）工具
 远程更新清单 JSON 约定格式（挂在私有/发布地址上即可启用）：
 {
   "app_version": "1.0.1",
-  "data_version": "3.0.2",
+  "data_version": "3.0.3",
   "notes": "更新说明文本",
-  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.6/NIKKI++_v1.2.6_Windows.zip",
+  "package_url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.7/NIKKI++_v1.2.7_Windows.zip",
   "sha256": "可选的压缩包 sha256 校验值"
 }
 """
@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"

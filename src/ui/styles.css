@@ -1453,7 +1453,8 @@ html, body {
 .fav-corner-btn {
   position: absolute;
   top: 6px;
-  right: 6px;
+  left: 6px;
+  right: auto;
   z-index: 4;
   width: 22px;
   height: 22px;
@@ -1484,7 +1485,8 @@ html, body {
 }
 .detail-preview-box .fav-corner-btn {
   top: 8px;
-  right: 8px;
+  left: 8px;
+  right: auto;
   width: 26px;
   height: 26px;
   font-size: 15px;
@@ -1550,7 +1552,8 @@ html, body {
 }
 .unowned-thumb-wrap .fav-corner-btn {
   top: 3px;
-  right: 3px;
+  left: 3px;
+  right: auto;
   width: 18px;
   height: 18px;
   font-size: 11px;
@@ -4337,8 +4340,95 @@ html, body {
   line-height: 1.25;
 }
 
-.account-card.is-active .account-stat-val.accent {
+.account-card.is-active .account-stat-val.accent,
+.account-card.is-active .account-mini-val.accent {
   color: var(--accent);
+}
+
+.account-stats-ring-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.account-ring-box {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.account-ring-svg {
+  width: 68px;
+  height: 68px;
+  transform: rotate(-90deg);
+}
+
+.account-ring-track {
+  fill: none;
+  stroke: var(--control-bg);
+  stroke-width: 6;
+}
+
+.account-ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 260ms ease;
+}
+
+.account-ring-pct {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.account-icon-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+.account-mini-stats {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.account-mini-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.account-mini-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .account-card.is-add-card {

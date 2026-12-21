@@ -643,6 +643,20 @@
       const regCode = String(acc.region || 'cn').toLowerCase();
       const regLabel = t(`region.${regCode}`);
       const delBtn = `<button class="account-icon-btn is-danger" type="button" data-acc-del="${escapeHtml(acc.id)}" title="${escapeHtml(t('home.delete'))}">${escapeHtml(t('home.delete'))}</button>`;
+      const cBase = Number(acc.clothes_base || 0);
+      const cLib = Number(acc.clothes_lib_base || 0);
+      const rateRaw = Number.isFinite(Number(acc.collection_rate))
+        ? Number(acc.collection_rate)
+        : (cLib > 0 ? Math.min(100, cBase / cLib * 100) : 0);
+      const rateClamped = Math.max(0, Math.min(100, rateRaw));
+      const rateLabel = rateClamped === 0 ? '0%' : `${rateClamped.toFixed(1)}%`;
+      const iconCount = Number.isFinite(Number(acc.icon_count))
+        ? Number(acc.icon_count)
+        : (cBase + Number(acc.makeup_count || 0));
+      const ringR = 26;
+      const ringC = 2 * Math.PI * ringR;
+      const ringOffset = ringC * (1 - rateClamped / 100);
+      const baseText = cLib > 0 ? `${cBase} / ${cLib}` : `${cBase}`;
       return `
         <div class="account-card${activeCls}" data-acc-id="${escapeHtml(acc.id)}" role="button" tabindex="0">
           <div class="account-card-head">
@@ -656,18 +670,32 @@
               ${delBtn}
             </div>
           </div>
-          <div class="account-stats-row">
-            <div class="account-stat-item">
-              <span class="account-stat-label">${escapeHtml(t('home.clothes_full'))}</span>
-              <span class="account-stat-val mono accent">${Number(acc.clothes_full || 0)}</span>
+          <div class="account-stats-ring-row">
+            <div class="account-ring-box" title="${escapeHtml(t('home.collection_rate'))}: ${escapeHtml(baseText)}">
+              <svg class="account-ring-svg" viewBox="0 0 64 64" aria-hidden="true">
+                <circle class="account-ring-track" cx="32" cy="32" r="${ringR}"></circle>
+                <circle class="account-ring-fill" cx="32" cy="32" r="${ringR}" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"></circle>
+              </svg>
+              <span class="account-ring-pct mono">${escapeHtml(rateLabel)}</span>
+              <span class="account-icon-badge mono" title="${escapeHtml(t('home.icon_count_title'))}">${iconCount}</span>
             </div>
-            <div class="account-stat-item">
-              <span class="account-stat-label">${escapeHtml(t('home.makeup_count'))}</span>
-              <span class="account-stat-val mono">${Number(acc.makeup_count || 0)}</span>
-            </div>
-            <div class="account-stat-item">
-              <span class="account-stat-label">${escapeHtml(t('home.warehouse_count'))}</span>
-              <span class="account-stat-val mono">${Number(acc.warehouse_count || 0)}</span>
+            <div class="account-mini-stats">
+              <div class="account-mini-item">
+                <span class="account-stat-label">${escapeHtml(t('home.collection_rate'))}</span>
+                <span class="account-mini-val mono accent">${escapeHtml(baseText)}</span>
+              </div>
+              <div class="account-mini-item">
+                <span class="account-stat-label">${escapeHtml(t('home.icon_count'))}</span>
+                <span class="account-mini-val mono">${iconCount}</span>
+              </div>
+              <div class="account-mini-item">
+                <span class="account-stat-label">${escapeHtml(t('home.makeup_count'))}</span>
+                <span class="account-mini-val mono">${Number(acc.makeup_count || 0)}</span>
+              </div>
+              <div class="account-mini-item">
+                <span class="account-stat-label">${escapeHtml(t('home.warehouse_count'))}</span>
+                <span class="account-mini-val mono">${Number(acc.warehouse_count || 0)}</span>
+              </div>
             </div>
           </div>
         </div>

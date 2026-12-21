@@ -1,3 +1,3 @@
-v1.2.6 Release Notes:
-1. Hotfix for the v1.2.4 recording bug where saving capture screenshots failed with `name 'os' is not defined`.
-2. Fixed in-app update failures and permission lockouts affecting v1.2.4 and early v1.2.5: trimmed the program update package to avoid locked runtime files and added automatic startup permission repair and `.old` cleanup.
+v1.2.7 Release Notes:
+1. Smarter Substitute Recommendations: Added a pluggable dual-factor outer rerank (15% attribute profile + 10% visual vibe + 75% existing visual score) for more visually faithful matches. Gracefully falls back to the legacy algorithm if factor cache data is missing or mismatched.
+2. Subtle UI Polish & Counting Calibration: Home account cards now feature a circular collection-rate ring based on owned base clothes and an icon-count badge (base clothes + makeup icons, excluding glow-up & evolution variants) for clearer comparison with in-game counts. Moved the favorite star badge to the top-left corner so it no longer overlaps glow-up/evolution stamps.
