@@ -3539,129 +3539,682 @@ class SubstituteRecommender:
         outer_weights: dict[str, Any] | None = None,
         allow_cross: bool = True,
         refresh_seed: int = 0,
+        makeup_items: list[dict[str, Any]] | None = None,
+        makeup_recommender: Any = None,
+        mode: str = "aggressive",
     ) -> dict[str, Any]:
-        """C4: 全套平替方案（贪心初始化 + 最多 3 轮局部替换，目标 0.85*final均值 + 0.15*协调分，预算 <= 5s）。"""
+        """全套综合平替引擎（大件 + 配饰 + 妆容）：
+        支持 aggressive（激进：缺件与已有件尽量全套平替）与 conservative（保守：缺件必换，
+        约一半已有件保留原件或仅换同件染色变体，另一半替换为强相似平替）。
+        使用快速双因子/几何预筛 + 主色距离构建候选池，按整套四维指标做组合优化。时间预算 <= 5s。"""
         import time as _time
         t0 = _time.monotonic()
         self._ensure_ready()
         dual_cache = self._ensure_dual_factors()
+        mode_norm = "conservative" if str(mode or "").strip().lower() == "conservative" else "aggressive"
 
-        missing = [
+        MAIN_TYPES = (10, 90, 20, 30, 41, 50, 60)
+        SLOT_WEIGHTS: dict[int, float] = {
+            90: 3.5,  # 连衣裙
+            30: 2.2,  # 上装
+            41: 2.2,  # 下装
+            20: 2.0,  # 外套
+            10: 1.8,  # 发型
+            60: 1.0,  # 鞋
+            50: 0.8,  # 袜
+        }
+
+        def _slot_w(ct: int | None) -> float:
+            if ct is None:
+                return 0.45
+            return SLOT_WEIGHTS.get(int(ct), 0.45)
+
+        def _item_zone(ct: int | None) -> str:
+            if ct == 10:
+                return "hair"
+            if ct in (90, 30, 41, 20):
+                return "body"
+            return "other"
+
+        def _item_section(ct: int | None) -> str:
+            return "main" if (ct is not None and int(ct) in MAIN_TYPES) else "acc"
+
+        def _is_missing(it: dict[str, Any]) -> bool:
+            return it.get("match_status") in ("red", "yellow")
+
+        def _extract_item_feat(vid: str, bid: str, ct: int | None, override_colors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            is_hair = (ct == 10)
+            vis = self._get_vis(vid, is_hair=is_hair) or self._get_vis(bid, is_hair=is_hair)
+            if override_colors:
+                labs_list = []
+                ws_list = []
+                for c in override_colors:
+                    lab = c.get("lab")
+                    if lab is not None:
+                        labs_list.append(np.asarray(lab, dtype=np.float32)[:3])
+                        ws_list.append(float(c.get("weight", 1.0) or 1.0))
+                if labs_list:
+                    dom_lab = np.stack(labs_list, axis=0)
+                    dom_w = np.asarray(ws_list, dtype=np.float32)
+                    s_w = float(np.sum(dom_w))
+                    dom_w = dom_w / s_w if s_w > 1e-6 else np.full((len(labs_list),), 1.0 / len(labs_list), dtype=np.float32)
+                elif vis is not None:
+                    dom_lab = np.asarray(vis["dom_lab"], dtype=np.float32)
+                    dom_w = np.asarray(vis["dom_w"], dtype=np.float32)
+                else:
+                    dom_lab = np.zeros((0, 3), dtype=np.float32)
+                    dom_w = np.zeros((0,), dtype=np.float32)
+            elif vis is not None:
+                dom_lab = np.asarray(vis["dom_lab"], dtype=np.float32)
+                dom_w = np.asarray(vis["dom_w"], dtype=np.float32)
+            else:
+                dom_lab = np.zeros((0, 3), dtype=np.float32)
+                dom_w = np.zeros((0,), dtype=np.float32)
+
+            if dom_lab.shape[0] > 0:
+                valid = dom_w > 1e-4
+                dom_lab = dom_lab[valid]
+                dom_w = dom_w[valid]
+                sw = float(np.sum(dom_w))
+                if sw > 1e-6:
+                    dom_w = dom_w / sw
+
+            primary_lab = dom_lab[0] if dom_lab.shape[0] > 0 else None
+
+            attr_v = None
+            sem_v = None
+            geo_c = None
+            geo_s = None
+            if dual_cache is not None:
+                av = dual_cache._attr_univ_norm.get(vid)
+                if av is None:
+                    av = dual_cache._attr_univ_norm.get(bid)
+                if av is not None:
+                    attr_v = np.asarray(av, dtype=np.float32)
+                si, _sg, _sd = dual_cache.get_sem_vec(vid, bid)
+                if si is not None:
+                    sem_v = np.asarray(si, dtype=np.float32)
+                if dual_cache.has_geo and dual_cache._geo_curve_n is not None and dual_cache._geo_scalars_n is not None:
+                    gi = dual_cache._geo_idx.get(vid)
+                    if gi is None:
+                        gi = dual_cache._geo_idx.get(bid)
+                    if gi is not None:
+                        geo_c = np.asarray(dual_cache._geo_curve_n[gi], dtype=np.float32)
+                        geo_s = np.asarray(dual_cache._geo_scalars_n[gi], dtype=np.float32)
+
+            vis_geo = np.asarray(vis["geo"], dtype=np.float32) if (vis is not None and "geo" in vis) else None
+            full_rec = self.wardrobe_store.all_by_id.get(bid) or {}
+            tags = []
+            st_zh = str(full_rec.get("style_zh") or full_rec.get("style") or "")
+            if st_zh:
+                tags.append(st_zh)
+            for tg in (full_rec.get("tags_zh") or full_rec.get("tags") or []):
+                if isinstance(tg, str) and tg:
+                    tags.append(tg)
+
+            return {
+                "dom_lab": dom_lab,
+                "dom_w": dom_w,
+                "primary_lab": primary_lab,
+                "attr_v": attr_v,
+                "sem_v": sem_v,
+                "geo_c": geo_c,
+                "geo_s": geo_s,
+                "vis_geo": vis_geo,
+                "tags": set(tags),
+                "w": _slot_w(ct),
+                "zone": _item_zone(ct),
+                "vid": vid,
+                "bid": bid,
+            }
+
+        def _dom_color_sim(feat_a: dict[str, Any], feat_b: dict[str, Any]) -> float:
+            la, wa = feat_a["dom_lab"], feat_a["dom_w"]
+            lb, wb = feat_b["dom_lab"], feat_b["dom_w"]
+            if la.shape[0] == 0 or lb.shape[0] == 0:
+                return 0.5
+            diff = la[:, None, :] - lb[None, :, :]
+            de = np.sqrt(np.sum(diff * diff, axis=2))
+            sm = np.exp(-de / 30.0)
+            a2b = float(np.sum(np.max(sm, axis=1) * wa))
+            b2a = float(np.sum(np.max(sm, axis=0) * wb))
+            return 0.5 * (a2b + b2a)
+
+        def _make_original_cand(it: dict[str, Any], feat: dict[str, Any]) -> dict[str, Any]:
+            vid = str(it.get("id_str") or it.get("base_id") or "")
+            bid = str(it.get("base_id") or vid)
+            ct = int(it["cloth_type"]) if it.get("cloth_type") is not None else None
+            return {
+                "id_str": vid,
+                "base_id": bid,
+                "name": str(it.get("name") or ""),
+                "thumb_url": str(it.get("thumb_url") or self._thumb_for(vid, bid)),
+                "onbody_url": str(it.get("onbody_url") or ""),
+                "variant_label": str(it.get("variant_label") or ""),
+                "variant_stamp": str(it.get("variant_stamp") or ""),
+                "dye_advice_text": "",
+                "match_pct": 100,
+                "pre_score": 1.0,
+                "kind": "keep",
+                "section": _item_section(ct),
+                "is_makeup": False,
+                "covers": [bid],
+                "pair_items": [],
+                "is_original": True,
+                "change_type": "keep",
+                "_feat": feat,
+            }
+
+        def _fast_outfit_pool(it: dict[str, Any], tgt_feat: dict[str, Any], is_miss: bool, want_k: int = 8) -> list[dict[str, Any]]:
+            vid = str(it.get("id_str") or it.get("base_id") or "")
+            bid = str(it.get("base_id") or vid)
+            ct = int(it["cloth_type"]) if it.get("cloth_type") is not None else None
+            tgt_full = self.wardrobe_store.all_by_id.get(bid) or self.wardrobe_store.all_by_id.get(vid) or {}
+            tgt_cat_id = str(tgt_full.get("category_id") or it.get("category_id") or "")
+            if not tgt_cat_id:
+                return []
+
+            exclude_ids = {bid}
+            same_pre = self._prefilter_by_dual_geo(
+                vid, bid, tgt_cat_id, {tgt_cat_id}, exclude_ids, dual_cache, top_n=28
+            )
+            scored_rows: list[tuple[float, str, dict[str, Any], dict[str, Any], dict[str, Any], str]] = []
+            for pre_s, c_bid, c_full, _my_rec, vinfo in same_pre:
+                c_feat = _extract_item_feat(str(vinfo.get("vid") or c_bid), c_bid, ct)
+                c_col = _dom_color_sim(tgt_feat, c_feat)
+                combo_pre = 0.65 * float(pre_s) + 0.35 * c_col
+                scored_rows.append((combo_pre, c_bid, c_full, vinfo, c_feat, "same"))
+
+            if allow_cross and (tgt_cat_id in ACCESSORY_CAT_IDS or tgt_cat_id in GARMENT_CROSS_CAT_IDS):
+                sib_cats = (
+                    (set(ACCESSORY_CAT_IDS) - {tgt_cat_id})
+                    if tgt_cat_id in ACCESSORY_CAT_IDS
+                    else (set(GARMENT_CROSS_CAT_IDS) - {tgt_cat_id})
+                )
+                cross_pre = self._prefilter_by_dual_geo(
+                    vid, bid, tgt_cat_id, sib_cats, exclude_ids, dual_cache, top_n=12
+                )
+                pen = CROSS_PENALTY_ACCESSORY if tgt_cat_id in ACCESSORY_CAT_IDS else CROSS_PENALTY_GARMENT
+                for pre_s, c_bid, c_full, _my_rec, vinfo in cross_pre:
+                    c_feat = _extract_item_feat(str(vinfo.get("vid") or c_bid), c_bid, ct)
+                    c_col = _dom_color_sim(tgt_feat, c_feat)
+                    combo_pre = (0.65 * float(pre_s) + 0.35 * c_col) * pen
+                    scored_rows.append((combo_pre, c_bid, c_full, vinfo, c_feat, "cross"))
+
+            scored_rows.sort(key=lambda x: x[0], reverse=True)
+            out: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for combo_pre, c_bid, c_full, vinfo, c_feat, kind in scored_rows:
+                if c_bid in seen:
+                    continue
+                seen.add(c_bid)
+                c_vid = str(vinfo.get("vid") or c_bid)
+                out.append({
+                    "id_str": c_vid,
+                    "base_id": c_bid,
+                    "name": str(c_full.get("name") or c_bid),
+                    "thumb_url": self._thumb_for(c_vid, c_bid),
+                    "onbody_url": f"/images/details/{c_bid}.webp" if has_image("details", f"{c_bid}.webp") else "",
+                    "variant_label": str(vinfo.get("label") or ""),
+                    "variant_stamp": str(vinfo.get("stamp") or ""),
+                    "dye_advice_text": "",
+                    "match_pct": self._score_to_pct(combo_pre),
+                    "pre_score": float(combo_pre),
+                    "kind": kind,
+                    "section": _item_section(ct),
+                    "is_makeup": False,
+                    "covers": [bid],
+                    "pair_items": [],
+                    "is_original": False,
+                    "change_type": "missing" if is_miss else "optimize",
+                    "_feat": c_feat,
+                })
+                if len(out) >= want_k:
+                    break
+            return out
+
+        # 1. Collect all non-hidden, found clothing items (missing AND owned)
+        eligible = [
             it for it in (clothes_items or [])
             if isinstance(it, dict)
             and not it.get("is_makeup")
             and not it.get("is_hidden_in_outfit")
             and it.get("found")
-            and it.get("match_status") in ("red", "yellow")
+            and it.get("match_status") != "hidden"
         ]
-        if not missing:
-            return {"ok": True, "plan_items": [], "total_score": 0.0, "coord_score": 0.0, "refresh_seed": refresh_seed}
+        # Prioritize: missing items first -> main garments -> owned accessories
+        def _priority_key(it: dict[str, Any]) -> tuple[int, int]:
+            ct = int(it["cloth_type"]) if it.get("cloth_type") is not None else 999
+            is_miss = 0 if _is_missing(it) else 1
+            is_main = 0 if ct in MAIN_TYPES else 1
+            return (is_miss, is_main)
 
-        top_item = next((it for it in missing if it.get("cloth_type") == 30), None)
-        bot_item = next((it for it in missing if it.get("cloth_type") == 41), None)
+        eligible.sort(key=_priority_key)
 
-        cand_lists: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-        for it in missing:
-            if _time.monotonic() - t0 > 4.2:
-                break
-            partner = None
-            if allow_cross and top_item and bot_item:
-                if it is top_item:
-                    partner = bot_item
-                elif it is bot_item:
-                    partner = top_item
-            res = self.recommend(
-                it,
-                top_k=5,
-                weights=weights,
-                outer_weights=outer_weights,
-                refresh_seed=refresh_seed,
-                allow_cross=allow_cross,
-                partner_item=partner,
-            )
-            cands = list(res.get("items") or [])
-            if allow_cross and not cands and res.get("combo_items"):
-                cands = list(res.get("combo_items") or [])
-            if cands:
-                cand_lists.append((it, cands[:5]))
+        target_feats: list[dict[str, Any]] = []
+        for it in eligible:
+            vid = str(it.get("id_str") or it.get("base_id") or "")
+            bid = str(it.get("base_id") or vid)
+            ct = int(it["cloth_type"]) if it.get("cloth_type") is not None else None
+            override_colors = None
+            if it.get("is_dyed") and isinstance(it.get("dye_colors"), list):
+                override_colors = it.get("dye_colors")
+            target_feats.append(_extract_item_feat(vid, bid, ct, override_colors=override_colors))
 
-        if not cand_lists:
-            return {"ok": True, "plan_items": [], "total_score": 0.0, "coord_score": 0.0, "refresh_seed": refresh_seed}
+        def _aggregate_outfit_profile(feats: list[dict[str, Any]]) -> dict[str, Any]:
+            lab_chunks = []
+            w_chunks = []
+            for f in feats:
+                if f["dom_lab"].shape[0] > 0:
+                    lab_chunks.append(f["dom_lab"])
+                    w_chunks.append(f["dom_w"] * f["w"])
+            if lab_chunks:
+                all_labs = np.concatenate(lab_chunks, axis=0)
+                all_ws = np.concatenate(w_chunks, axis=0)
+                sw = float(np.sum(all_ws))
+                if sw > 1e-6:
+                    all_ws = all_ws / sw
+                mean_L = float(np.sum(all_labs[:, 0] * all_ws))
+                mean_a = float(np.sum(all_labs[:, 1] * all_ws))
+                mean_b = float(np.sum(all_labs[:, 2] * all_ws))
+                warmth = mean_b + 0.5 * mean_a
+                chromas = np.sqrt(all_labs[:, 1] ** 2 + all_labs[:, 2] ** 2)
+                mean_c = float(np.sum(chromas * all_ws))
+            else:
+                all_labs = np.zeros((0, 3), dtype=np.float32)
+                all_ws = np.zeros((0,), dtype=np.float32)
+                mean_L, warmth, mean_c = 50.0, 0.0, 0.0
 
-        def _eval_plan(picks: list[int]) -> tuple[float, float, list[int]]:
+            attr_sum = None
+            sem_sum = None
+            tag_counts: dict[str, float] = {}
+            for f in feats:
+                if f["attr_v"] is not None:
+                    if attr_sum is None:
+                        attr_sum = f["attr_v"] * f["w"]
+                    elif attr_sum.shape == f["attr_v"].shape:
+                        attr_sum = attr_sum + f["attr_v"] * f["w"]
+                if f["sem_v"] is not None:
+                    if sem_sum is None:
+                        sem_sum = f["sem_v"] * f["w"]
+                    elif sem_sum.shape == f["sem_v"].shape:
+                        sem_sum = sem_sum + f["sem_v"] * f["w"]
+                for tg in f["tags"]:
+                    tag_counts[tg] = tag_counts.get(tg, 0.0) + f["w"]
+
+            if attr_sum is not None:
+                n = float(np.linalg.norm(attr_sum))
+                attr_sum = attr_sum / n if n > 1e-6 else None
+            if sem_sum is not None:
+                n = float(np.linalg.norm(sem_sum))
+                sem_sum = sem_sum / n if n > 1e-6 else None
+
+            zones: dict[str, dict[str, Any]] = {}
+            for zname in ("body", "hair", "other"):
+                gc_sum = None
+                gs_sum = None
+                gs_w = 0.0
+                vg_sum = None
+                for f in feats:
+                    if f["zone"] != zname:
+                        continue
+                    if f["geo_c"] is not None:
+                        if gc_sum is None:
+                            gc_sum = f["geo_c"] * f["w"]
+                        elif gc_sum.shape == f["geo_c"].shape:
+                            gc_sum = gc_sum + f["geo_c"] * f["w"]
+                    if f["geo_s"] is not None:
+                        if gs_sum is None:
+                            gs_sum = f["geo_s"] * f["w"]
+                        elif gs_sum.shape == f["geo_s"].shape:
+                            gs_sum = gs_sum + f["geo_s"] * f["w"]
+                        gs_w += f["w"]
+                    if f["vis_geo"] is not None:
+                        if vg_sum is None:
+                            vg_sum = f["vis_geo"] * f["w"]
+                        elif vg_sum.shape == f["vis_geo"].shape:
+                            vg_sum = vg_sum + f["vis_geo"] * f["w"]
+                if gc_sum is not None:
+                    n = float(np.linalg.norm(gc_sum))
+                    gc_sum = gc_sum / n if n > 1e-6 else None
+                if gs_sum is not None and gs_w > 1e-6:
+                    gs_sum = gs_sum / gs_w
+                if vg_sum is not None:
+                    n = float(np.linalg.norm(vg_sum))
+                    vg_sum = vg_sum / n if n > 1e-6 else None
+                zones[zname] = {"gc": gc_sum, "gs": gs_sum, "vg": vg_sum}
+
+            return {
+                "labs": all_labs,
+                "ws": all_ws,
+                "mean_L": mean_L,
+                "warmth": warmth,
+                "mean_c": mean_c,
+                "attr": attr_sum,
+                "sem": sem_sum,
+                "tags": tag_counts,
+                "zones": zones,
+            }
+
+        target_prof = _aggregate_outfit_profile(target_feats)
+
+        # 2. Fast candidate pool building (real lookalike substitutes; conservative keeps ~half owned or recolors)
+        slot_entries: list[tuple[dict[str, Any], bool, list[dict[str, Any]]]] = []
+        raw_pools: list[list[dict[str, Any]]] = []
+        for idx_it, it in enumerate(eligible):
+            is_miss = _is_missing(it)
+            t_feat = target_feats[idx_it]
+            pool: list[dict[str, Any]] = []
+            if (_time.monotonic() - t0) < 3.5:
+                pool = _fast_outfit_pool(it, t_feat, is_miss, want_k=8)
+            raw_pools.append(pool)
+
+        keep_owned_set: set[int] = set()
+        if mode_norm == "conservative":
+            owned_indices = [i for i, it in enumerate(eligible) if not _is_missing(it)]
+            if len(owned_indices) >= 2:
+                keep_n = len(owned_indices) // 2
+                # Sort by weakest lookalike pre_score first so most distinctive owned items are kept
+                ranked_owned = sorted(
+                    owned_indices,
+                    key=lambda i: float(raw_pools[i][0].get("pre_score", 0.0)) if raw_pools[i] else -1.0,
+                )
+                rot = int(refresh_seed or 0) % len(ranked_owned)
+                rotated = ranked_owned[rot:] + ranked_owned[:rot]
+                keep_owned_set = set(rotated[:keep_n])
+            elif len(owned_indices) == 1:
+                keep_owned_set = set(owned_indices)
+
+        for idx_it, it in enumerate(eligible):
+            is_miss = _is_missing(it)
+            t_feat = target_feats[idx_it]
+            pool = list(raw_pools[idx_it])
+            if not is_miss:
+                if mode_norm == "conservative" and idx_it in keep_owned_set:
+                    kept_pool: list[dict[str, Any]] = [_make_original_cand(it, t_feat)]
+                    vid = str(it.get("id_str") or it.get("base_id") or "")
+                    bid = str(it.get("base_id") or vid)
+                    ct = int(it["cloth_type"]) if it.get("cloth_type") is not None else None
+                    c_full = self.wardrobe_store.all_by_id.get(bid)
+                    my_rec = self.wardrobe_store.my_by_id.get(bid)
+                    if c_full and my_rec:
+                        for vinfo in self._owned_variants_for(c_full, my_rec):
+                            c_vid = str(vinfo.get("vid") or "")
+                            if c_vid and c_vid != vid:
+                                r_feat = _extract_item_feat(c_vid, bid, ct)
+                                kept_pool.append({
+                                    "id_str": c_vid,
+                                    "base_id": bid,
+                                    "name": str(c_full.get("name") or bid),
+                                    "thumb_url": self._thumb_for(c_vid, bid),
+                                    "onbody_url": f"/images/details/{bid}.webp" if has_image("details", f"{bid}.webp") else "",
+                                    "variant_label": str(vinfo.get("label") or ""),
+                                    "variant_stamp": str(vinfo.get("stamp") or ""),
+                                    "dye_advice_text": "",
+                                    "match_pct": 92,
+                                    "pre_score": 0.92,
+                                    "kind": "recolor",
+                                    "section": _item_section(ct),
+                                    "is_makeup": False,
+                                    "covers": [bid],
+                                    "pair_items": [],
+                                    "is_original": False,
+                                    "change_type": "optimize",
+                                    "_feat": r_feat,
+                                })
+                                break
+                    pool = kept_pool
+                else:
+                    min_pre = 0.50 if mode_norm == "conservative" else 0.45
+                    if not pool or pool[0].get("pre_score", 0.0) < min_pre:
+                        pool.append(_make_original_cand(it, t_feat))
+            elif not pool:
+                pool.append(_make_original_cand(it, t_feat))
+            slot_entries.append((it, is_miss, pool))
+
+        # 3. Outfit-level 4-factor scoring (ZERO single-item score in final score)
+        def _eval_plan(picks: list[int]) -> tuple[float, float, float, float, float, list[int]]:
             active_idx: list[int] = []
             covered: set[str] = set()
+            active_feats: list[dict[str, Any]] = []
             for idx_m, pick_i in enumerate(picks):
-                tgt, cands = cand_lists[idx_m]
+                tgt, _is_m, pool = slot_entries[idx_m]
                 tgt_bid = str(tgt.get("base_id") or tgt.get("id_str") or "")
                 if tgt_bid in covered:
                     continue
-                cand = cands[pick_i]
+                cand = pool[pick_i]
                 for cv in (cand.get("covers") or [tgt_bid]):
                     covered.add(str(cv))
                 active_idx.append(idx_m)
-            if not active_idx:
-                return 0.0, 0.0, []
-            finals = [float(cand_lists[i][1][picks[i]]["final_score"]) for i in active_idx]
-            mean_final = sum(finals) / len(finals)
-            if len(active_idx) <= 1:
-                coord_mean = 1.0
+                active_feats.append(cand["_feat"])
+            if not active_feats:
+                return 0.0, 0.0, 0.0, 0.0, 0.0, []
+
+            cand_prof = _aggregate_outfit_profile(active_feats)
+
+            t_labs, t_ws = target_prof["labs"], target_prof["ws"]
+            c_labs, c_ws = cand_prof["labs"], cand_prof["ws"]
+            if t_labs.shape[0] > 0 and c_labs.shape[0] > 0:
+                diff = t_labs[:, None, :] - c_labs[None, :, :]
+                de = np.sqrt(np.sum(diff * diff, axis=2))
+                sim_mat = np.exp(-de / 28.0)
+                t_to_c = float(np.sum(np.max(sim_mat, axis=1) * t_ws))
+                c_to_t = float(np.sum(np.max(sim_mat, axis=0) * c_ws))
+                pal_sim = 0.5 * (t_to_c + c_to_t)
+                l_sim = math.exp(-abs(target_prof["mean_L"] - cand_prof["mean_L"]) / 30.0)
+                w_sim = math.exp(-abs(target_prof["warmth"] - cand_prof["warmth"]) / 35.0)
+                c_sim = math.exp(-abs(target_prof["mean_c"] - cand_prof["mean_c"]) / 28.0)
+                bal_sim = (l_sim + w_sim + c_sim) / 3.0
+                color_sim = 0.65 * pal_sim + 0.35 * bal_sim
             else:
-                pair_scores: list[float] = []
-                for ai in range(len(active_idx)):
-                    ca = cand_lists[active_idx[ai]][1][picks[active_idx[ai]]]
-                    for bi in range(ai + 1, len(active_idx)):
-                        cb = cand_lists[active_idx[bi]][1][picks[active_idx[bi]]]
-                        pair_scores.append(self._pair_coordination(
-                            ca["id_str"], ca["base_id"], cb["id_str"], cb["base_id"], dual_cache
-                        ))
-                coord_mean = sum(pair_scores) / len(pair_scores) if pair_scores else 1.0
-            total = 0.85 * mean_final + 0.15 * coord_mean
-            return total, coord_mean, active_idx
+                color_sim = 0.5
 
-        picks = [0] * len(cand_lists)
-        best_total, best_coord, best_active = _eval_plan(picks)
+            style_parts = []
+            if target_prof["attr"] is not None and cand_prof["attr"] is not None and target_prof["attr"].shape == cand_prof["attr"].shape:
+                style_parts.append(float(np.clip((float(np.dot(target_prof["attr"], cand_prof["attr"])) + 1.0) * 0.5, 0.0, 1.0)))
+            if target_prof["sem"] is not None and cand_prof["sem"] is not None and target_prof["sem"].shape == cand_prof["sem"].shape:
+                style_parts.append(float(np.clip((float(np.dot(target_prof["sem"], cand_prof["sem"])) + 1.0) * 0.5, 0.0, 1.0)))
+            if style_parts:
+                style_sim = sum(style_parts) / len(style_parts)
+            else:
+                t_tags, c_tags = target_prof["tags"], cand_prof["tags"]
+                keys = set(t_tags.keys()) | set(c_tags.keys())
+                if keys:
+                    dot = sum(t_tags.get(k, 0.0) * c_tags.get(k, 0.0) for k in keys)
+                    nt = math.sqrt(sum(v * v for v in t_tags.values()))
+                    nc = math.sqrt(sum(v * v for v in c_tags.values()))
+                    style_sim = dot / (nt * nc) if (nt > 1e-6 and nc > 1e-6) else 0.5
+                else:
+                    style_sim = 0.5
 
-        for _round in range(3):
-            if _time.monotonic() - t0 > 4.5:
-                break
-            improved = False
-            for idx_m in range(len(cand_lists)):
-                if _time.monotonic() - t0 > 4.5:
-                    break
-                cur_p = picks[idx_m]
-                for alt_p in range(len(cand_lists[idx_m][1])):
-                    if alt_p == cur_p:
-                        continue
-                    picks[idx_m] = alt_p
-                    tot, co, act = _eval_plan(picks)
-                    if tot > best_total + 1e-6:
-                        best_total, best_coord, best_active = tot, co, act
-                        cur_p = alt_p
-                        improved = True
+            zone_weights = {"body": 0.55, "hair": 0.30, "other": 0.15}
+            z_num = 0.0
+            z_den = 0.0
+            for zname, zw in zone_weights.items():
+                tz = target_prof["zones"][zname]
+                cz = cand_prof["zones"][zname]
+                if tz["gc"] is not None and cz["gc"] is not None and tz["gc"].shape == cz["gc"].shape:
+                    cs = float(np.clip((float(np.dot(tz["gc"], cz["gc"])) + 1.0) * 0.5, 0.0, 1.0))
+                    if tz["gs"] is not None and cz["gs"] is not None and tz["gs"].shape == cz["gs"].shape:
+                        ss = math.exp(-float(np.mean(np.abs(tz["gs"] - cz["gs"]))))
+                        zs = 0.70 * cs + 0.30 * ss
                     else:
-                        picks[idx_m] = cur_p
-                picks[idx_m] = cur_p
-            if not improved:
-                break
+                        zs = cs
+                    z_num += zw * zs
+                    z_den += zw
+                elif tz["vg"] is not None and cz["vg"] is not None and tz["vg"].shape == cz["vg"].shape:
+                    zs = float(np.clip((float(np.dot(tz["vg"], cz["vg"])) + 1.0) * 0.5, 0.0, 1.0))
+                    z_num += zw * zs
+                    z_den += zw
+            silhouette_sim = (z_num / z_den) if z_den > 1e-6 else 0.5
 
-        plan_items: list[dict[str, Any]] = []
+            if len(active_feats) <= 1:
+                coord_sim = 1.0
+            else:
+                pw_num = 0.0
+                pw_den = 0.0
+                for ai in range(len(active_feats)):
+                    fa = active_feats[ai]
+                    for bi in range(ai + 1, len(active_feats)):
+                        fb = active_feats[bi]
+                        pair_w = math.sqrt(fa["w"] * fb["w"])
+                        hc = _hue_coord_sim(fa["primary_lab"], fb["primary_lab"])
+                        if fa["attr_v"] is not None and fb["attr_v"] is not None and fa["attr_v"].shape == fb["attr_v"].shape:
+                            ac = float(np.clip((float(np.dot(fa["attr_v"], fb["attr_v"])) + 1.0) * 0.5, 0.0, 1.0))
+                        else:
+                            ac = 0.5
+                        pw_num += pair_w * (0.5 * hc + 0.5 * ac)
+                        pw_den += pair_w
+                coord_sim = (pw_num / pw_den) if pw_den > 1e-6 else 1.0
+
+            outfit_sim = 0.36 * color_sim + 0.36 * style_sim + 0.28 * silhouette_sim
+            total = 0.80 * outfit_sim + 0.20 * coord_sim
+            return total, coord_sim, color_sim, style_sim, silhouette_sim, active_idx
+
+        def _run_local_search(init_picks: list[int], lock_slot: int | None = None) -> tuple[list[int], float, float, float, float, float, list[int]]:
+            cur_picks = list(init_picks)
+            b_tot, b_co, b_cl, b_st, b_si, b_act = _eval_plan(cur_picks)
+            for _round in range(8):
+                if _time.monotonic() - t0 > 4.6:
+                    break
+                improved = False
+                for idx_m in range(len(slot_entries)):
+                    if _time.monotonic() - t0 > 4.6:
+                        break
+                    if lock_slot is not None and idx_m == lock_slot:
+                        continue
+                    cur_p = cur_picks[idx_m]
+                    pool = slot_entries[idx_m][2]
+                    for alt_p in range(len(pool)):
+                        if alt_p == cur_p:
+                            continue
+                        cur_picks[idx_m] = alt_p
+                        tot, co, cl, st, si, act = _eval_plan(cur_picks)
+                        if tot > b_tot + 1e-5:
+                            b_tot, b_co, b_cl, b_st, b_si, b_act = tot, co, cl, st, si, act
+                            cur_p = alt_p
+                            improved = True
+                        else:
+                            cur_picks[idx_m] = cur_p
+                    cur_picks[idx_m] = cur_p
+                if not improved:
+                    break
+            return cur_picks, b_tot, b_co, b_cl, b_st, b_si, b_act
+
+        alt_slots = [
+            i for i, (_it, _m, pool) in enumerate(slot_entries)
+            if len(pool) > 1
+        ]
+        # Cycle anchor across main garments first, then accessories
+        alt_slots.sort(key=lambda i: (0 if slot_entries[i][0].get("cloth_type") in MAIN_TYPES else 1, i))
+
+        picks: list[int] = []
+        best_total, best_coord, best_color, best_style, best_sil, best_active = 0.0, 0.0, 0.0, 0.0, 0.0, []
+        if slot_entries:
+            base_picks, best_total, best_coord, best_color, best_style, best_sil, best_active = _run_local_search([0] * len(slot_entries))
+            picks = base_picks
+            if refresh_seed > 0 and alt_slots:
+                diff_options: list[tuple[int, int]] = []
+                for s_idx in alt_slots:
+                    pool = slot_entries[s_idx][2]
+                    for c_idx in range(len(pool)):
+                        if c_idx != base_picks[s_idx] and not pool[c_idx].get("is_original"):
+                            diff_options.append((s_idx, c_idx))
+                if diff_options:
+                    s_idx, c_idx = diff_options[(refresh_seed - 1) % len(diff_options)]
+                    seed_init = list(base_picks)
+                    seed_init[s_idx] = c_idx
+                    picks, best_total, best_coord, best_color, best_style, best_sil, best_active = _run_local_search(seed_init, lock_slot=s_idx)
+
+        # 4. Collect changed clothes items ordered by section: main -> acc
+        main_out: list[dict[str, Any]] = []
+        acc_out: list[dict[str, Any]] = []
+        missing_replaced = 0
+        owned_optimized = 0
         for idx_m in best_active:
-            tgt, cands = cand_lists[idx_m]
-            chosen = dict(cands[picks[idx_m]])
+            tgt, is_miss, pool = slot_entries[idx_m]
+            chosen_raw = pool[picks[idx_m]]
+            if chosen_raw.get("is_original"):
+                continue
+            chosen = {k: v for k, v in chosen_raw.items() if k != "_feat"}
+            chosen["change_type"] = "missing" if is_miss else "optimize"
+            if is_miss:
+                missing_replaced += 1
+            else:
+                owned_optimized += 1
             chosen["target_id_str"] = str(tgt.get("id_str") or "")
             chosen["target_base_id"] = str(tgt.get("base_id") or "")
             chosen["target_name"] = str(tgt.get("name") or "")
             chosen["target_category_short"] = str(tgt.get("category_short") or "")
-            plan_items.append(chosen)
+            if chosen.get("section") == "main":
+                main_out.append(chosen)
+            else:
+                acc_out.append(chosen)
+
+        # 5. Include Makeup (妆容) as the 3rd section
+        mk_out: list[dict[str, Any]] = []
+        if makeup_recommender is not None and isinstance(makeup_items, list):
+            owned_mk_pos = 0
+            for mk in makeup_items:
+                if not isinstance(mk, dict) or mk.get("is_hidden_in_outfit") or not mk.get("found"):
+                    continue
+                if (_time.monotonic() - t0) > 4.7:
+                    break
+                is_mk_miss = mk.get("match_status") == "red"
+                if mode_norm == "conservative" and not is_mk_miss:
+                    keep_this_mk = ((owned_mk_pos + int(refresh_seed or 0)) % 2 == 0)
+                    owned_mk_pos += 1
+                    if keep_this_mk:
+                        continue
+                try:
+                    mres = makeup_recommender.recommend(mk, top_k=5)
+                except Exception:
+                    continue
+                mcands = list((mres or {}).get("items") or [])
+                if not mcands:
+                    continue
+                pick_mk = mcands[int(refresh_seed or 0) % min(3, len(mcands))]
+                if is_mk_miss:
+                    missing_replaced += 1
+                else:
+                    owned_optimized += 1
+                mk_out.append({
+                    "id_str": str(pick_mk.get("id_str") or pick_mk.get("base_id") or ""),
+                    "base_id": str(pick_mk.get("base_id") or pick_mk.get("id_str") or ""),
+                    "name": str(pick_mk.get("name") or ""),
+                    "thumb_url": str(pick_mk.get("thumb_url") or ""),
+                    "onbody_url": str(pick_mk.get("onbody_url") or ""),
+                    "variant_label": str(pick_mk.get("variant_label") or ""),
+                    "variant_stamp": str(pick_mk.get("variant_stamp") or ""),
+                    "dye_advice_text": "",
+                    "match_pct": int(pick_mk.get("match_pct") or 0),
+                    "kind": "makeup",
+                    "section": "makeup",
+                    "is_makeup": True,
+                    "covers": [],
+                    "pair_items": [],
+                    "change_type": "missing" if is_mk_miss else "optimize",
+                    "target_id_str": str(mk.get("id_str") or ""),
+                    "target_base_id": str(mk.get("base_id") or mk.get("id_str") or ""),
+                    "target_name": str(mk.get("name") or ""),
+                    "target_category_short": str(mk.get("category_short") or ""),
+                })
+
+        plan_items = main_out + acc_out + mk_out
 
         return {
             "ok": True,
+            "mode": mode_norm,
             "plan_items": plan_items,
             "total_score": round(best_total, 4),
-            "total_pct": self._score_to_pct(best_total),
+            "total_pct": int(round(max(0.0, min(1.0, best_total)) * 100)),
             "coord_score": round(best_coord, 4),
-            "coord_pct": int(round(best_coord * 100)),
+            "coord_pct": int(round(max(0.0, min(1.0, best_coord)) * 100)),
+            "color_pct": int(round(max(0.0, min(1.0, best_color)) * 100)),
+            "style_pct": int(round(max(0.0, min(1.0, best_style)) * 100)),
+            "silhouette_pct": int(round(max(0.0, min(1.0, best_sil)) * 100)),
+            "missing_replaced_count": missing_replaced,
+            "owned_optimized_count": owned_optimized,
             "refresh_seed": refresh_seed,
             "elapsed_ms": int((_time.monotonic() - t0) * 1000),
         }

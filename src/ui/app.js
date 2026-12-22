@@ -191,9 +191,13 @@
       refreshSeed: 0,
       expandedSlots: { overall: true },
     },
+    codeSectionTab: {
+      helper: 'main',
+      wh: 'main',
+    },
     fullPlan: {
-      helper: { seq: 0, seed: 0, data: null, loading: false, expanded: false },
-      wh: { seq: 0, seed: 0, data: null, loading: false, expanded: false },
+      helper: { seq: 0, seedAggressive: 0, seedConservative: 0, hasConservative: false, plans: [], selectedIdx: 0, appliedPlanKey: '', appliedKeys: [], loading: false },
+      wh: { seq: 0, seedAggressive: 0, seedConservative: 0, hasConservative: false, plans: [], selectedIdx: 0, appliedPlanKey: '', appliedKeys: [], loading: false },
     },
     toastTimer: null,
   };
@@ -3031,70 +3035,76 @@
     const mainClothes = clothes.filter((it) => !it._is_empty_slot && MAIN_GARMENT_TYPES.has(Number(it.cloth_type)));
     const accClothes = clothes.filter((it) => it._is_empty_slot || !MAIN_GARMENT_TYPES.has(Number(it.cloth_type)));
     const countMissing = (arr) => arr.filter((it) => !it._is_empty_slot && !it.is_hidden_in_outfit && it.match_status !== 'hidden' && (it.match_status === 'red' || it.match_status === 'yellow')).length;
-    const totalMissingClothes = countMissing(clothes);
+    const countTotal = (arr) => arr.filter((it) => !it._is_empty_slot && !it.is_hidden_in_outfit && it.match_status !== 'hidden').length;
 
-    const blocks = [];
-    // 1. 全套区（整套平替方案卡）
-    if (totalMissingClothes > 0) {
-      const fpState = state.fullPlan[scope] || { data: null, loading: false, expanded: false };
-      const fpHtml = buildFullPlanCardHtml(fpState, scope, totalMissingClothes);
-      blocks.push(`
-        <div class="code-section-block code-section-fullset" data-section-scope="${escapeHtml(scope)}">
-          <div class="code-section-title">
-            <span>${escapeHtml(t('code.sec_full_set'))}</span>
-            <span class="mono">${escapeHtml(t('code.sec_missing_cnt', { miss: totalMissingClothes, total: clothes.filter((x) => !x._is_empty_slot && !x.is_hidden_in_outfit && x.match_status !== 'hidden').length }))}</span>
-          </div>
-          <div class="full-plan-slot" data-full-plan-slot="${escapeHtml(scope)}">${fpHtml}</div>
-        </div>
-      `);
+    const totalMissingClothes = countMissing(clothes);
+    const totalClothesCount = countTotal(clothes);
+    const mainMiss = countMissing(mainClothes);
+    const mainTot = countTotal(mainClothes);
+    const accMiss = countMissing(accClothes);
+    const accTot = countTotal(accClothes);
+    const mkMiss = countMissing(makeups);
+    const mkTot = countTotal(makeups);
+
+    if (!state.codeSectionTab) state.codeSectionTab = { helper: 'main', wh: 'main' };
+    let activeTab = state.codeSectionTab[scope] || 'main';
+    if (!['full', 'main', 'acc', 'makeup'].includes(activeTab)) activeTab = 'main';
+    state.codeSectionTab[scope] = activeTab;
+
+    const _mkTabBadge = (miss, tot) => {
+      if (miss > 0) return `<span class="code-sec-tab-badge is-miss mono">${escapeHtml(t('code.tab_miss_badge', { n: miss }))}</span>`;
+      if (tot > 0) return `<span class="code-sec-tab-badge is-ok">${escapeHtml(t('code.tab_all_ok'))}</span>`;
+      return `<span class="code-sec-tab-badge mono">0</span>`;
+    };
+
+    const tabIcons = {
+      full: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 5.2L20 8l-4 3.9.9 5.6L12 14.8 7.1 17.5 8 11.9 4 8l5.6-.8L12 2z"/><path d="M5 21h14"/></svg>',
+      main: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 3L12 6l3.5-3 3.5 2.5L21 9l-3 1.5V21H6V10.5L3 9l2-3.5L8.5 3z"/></svg>',
+      acc: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12l4 6-10 12L2 9l4-6z"/><path d="M2 9h20"/></svg>',
+      makeup: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9 10h.01M15 10h.01"/><path d="M9 15c1 .9 2 1.3 3 1.3s2-.4 3-1.3"/></svg>',
+    };
+
+    const tabDefs = [
+      { key: 'full', label: t('code.sec_full_set'), miss: totalMissingClothes + mkMiss, tot: totalClothesCount + mkTot },
+      { key: 'main', label: t('code.sec_main_garments'), miss: mainMiss, tot: mainTot },
+      { key: 'acc', label: t('code.sec_accessories'), miss: accMiss, tot: accTot },
+      { key: 'makeup', label: t('code.sec_makeup'), miss: mkMiss, tot: mkTot },
+    ];
+
+    const tabsHtml = `
+      <div class="code-sec-tabs" role="tablist" data-sec-tabs-scope="${escapeHtml(scope)}">
+        ${tabDefs.map((td) => `
+          <button class="code-sec-tab${activeTab === td.key ? ' is-active' : ''}" type="button" role="tab" aria-selected="${activeTab === td.key ? 'true' : 'false'}" data-code-sec-tab="${escapeHtml(td.key)}" data-sec-scope="${escapeHtml(scope)}">
+            ${_mkTabBadge(td.miss, td.tot)}
+            <span class="code-sec-tab-icon">${tabIcons[td.key]}</span>
+            <span class="code-sec-tab-label">${escapeHtml(td.label)}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+
+    let panelHtml = '';
+    if (activeTab === 'full') {
+      if (totalClothesCount + mkTot > 0) {
+        const fpState = state.fullPlan[scope] || { plans: [], selectedIdx: 0, appliedPlanKey: '', appliedKeys: [], loading: false };
+        panelHtml = `<div class="code-sec-panel" data-section-scope="${escapeHtml(scope)}"><div class="full-plan-slot" data-full-plan-slot="${escapeHtml(scope)}">${buildFullPlanCardHtml(fpState, scope, totalMissingClothes + mkMiss)}</div></div>`;
+      } else {
+        panelHtml = `<div class="code-sec-panel"><div class="full-plan-card is-empty"><span>${escapeHtml(t('full_plan.empty'))}</span></div></div>`;
+      }
+    } else if (activeTab === 'main') {
+      panelHtml = mainClothes.length
+        ? `<div class="code-sec-panel"><div class="code-tile-grid">${mainClothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}</div></div>`
+        : `<div class="code-sec-panel"><div class="code-empty-hint"><p>${escapeHtml(t('code.sec_empty_main'))}</p></div></div>`;
+    } else if (activeTab === 'acc') {
+      panelHtml = accClothes.length
+        ? `<div class="code-sec-panel"><div class="code-tile-grid">${accClothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}</div></div>`
+        : `<div class="code-sec-panel"><div class="code-empty-hint"><p>${escapeHtml(t('code.sec_empty_acc'))}</p></div></div>`;
+    } else if (activeTab === 'makeup') {
+      panelHtml = makeups.length
+        ? `<div class="code-sec-panel"><div class="code-tile-grid">${makeups.map((it) => buildOutfitTileHtml(it, scope)).join('')}</div></div>`
+        : `<div class="code-sec-panel"><div class="code-empty-hint"><p>${escapeHtml(t('code.sec_empty_makeup'))}</p></div></div>`;
     }
-    // 2. 大件
-    if (mainClothes.length) {
-      const mMiss = countMissing(mainClothes);
-      const mTot = mainClothes.filter((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden').length;
-      blocks.push(`
-        <div class="code-section-block">
-          <div class="code-section-title">
-            <span>${escapeHtml(t('code.sec_main_garments'))}</span>
-            <span class="mono">${escapeHtml(t('code.sec_missing_cnt', { miss: mMiss, total: mTot }))}</span>
-          </div>
-          <div class="code-tile-grid">
-            ${mainClothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}
-          </div>
-        </div>
-      `);
-    }
-    // 3. 配饰
-    if (accClothes.length) {
-      const aMiss = countMissing(accClothes);
-      const aTot = accClothes.filter((x) => !x._is_empty_slot && !x.is_hidden_in_outfit && x.match_status !== 'hidden').length;
-      blocks.push(`
-        <div class="code-section-block">
-          <div class="code-section-title">
-            <span>${escapeHtml(t('code.sec_accessories'))}</span>
-            <span class="mono">${escapeHtml(t('code.sec_missing_cnt', { miss: aMiss, total: aTot }))}</span>
-          </div>
-          <div class="code-tile-grid">
-            ${accClothes.map((it) => buildOutfitTileHtml(it, scope)).join('')}
-          </div>
-        </div>
-      `);
-    }
-    // 4. 妆容（保持独立，逻辑与呈现不变）
-    if (makeups.length) {
-      const mkMiss = countMissing(makeups);
-      blocks.push(`
-        <div class="code-section-block">
-          <div class="code-section-title">
-            <span>${escapeHtml(t('code_helper.makeup_sec'))}</span>
-            <span class="mono">${escapeHtml(t('code.sec_missing_cnt', { miss: mkMiss, total: makeups.length }))}</span>
-          </div>
-          <div class="code-tile-grid">
-            ${makeups.map((it) => buildOutfitTileHtml(it, scope)).join('')}
-          </div>
-        </div>
-      `);
-    }
+
     let crossBannerHtml = '';
     if (res && res.is_cross_region) {
       const cSrv = String(res.code_server || 'cn').toLowerCase();
@@ -3105,75 +3115,267 @@
       });
       crossBannerHtml = `<div class="cross-region-banner"><span class="title-star">✦</span><span>${escapeHtml(msg)}</span></div>`;
     }
-    return { html: crossBannerHtml + blocks.join(''), itemMap };
+    return { html: crossBannerHtml + tabsHtml + panelHtml, itemMap };
+  }
+
+  function _fullPlanSignature(plan) {
+    if (!plan || !Array.isArray(plan.plan_items)) return '';
+    const m = plan.mode || 'aggressive';
+    return m + '::' + plan.plan_items
+      .map((p) => `${p.target_base_id || p.target_id_str || ''}=>${p.base_id || p.id_str || ''}:${p.kind || ''}`)
+      .sort()
+      .join('|');
+  }
+
+  function _resetFullPlanScope(scope) {
+    const prev = state.fullPlan[scope];
+    state.fullPlan[scope] = {
+      seq: prev ? (prev.seq || 0) + 1 : 1,
+      seedAggressive: 0,
+      seedConservative: 0,
+      hasConservative: false,
+      plans: [],
+      selectedIdx: 0,
+      appliedPlanKey: '',
+      appliedKeys: [],
+      loading: false,
+    };
+  }
+
+  function _ensureFullPlanScope(scope) {
+    if (!state.fullPlan[scope] || !Array.isArray(state.fullPlan[scope].plans)) {
+      _resetFullPlanScope(scope);
+    }
+    return state.fullPlan[scope];
   }
 
   function buildFullPlanCardHtml(fpState, scope, missingCnt) {
-    if (!fpState || fpState.loading) {
+    const fp = fpState || { plans: [], selectedIdx: 0, appliedPlanKey: '', loading: false };
+    const plans = Array.isArray(fp.plans) ? fp.plans : [];
+    if (fp.loading && !plans.length) {
       return `<div class="full-plan-card is-loading"><span class="title-star">✦</span><span>${escapeHtml(t('full_plan.loading'))}</span></div>`;
     }
-    const data = fpState.data;
-    if (!data || !data.ok || !Array.isArray(data.plan_items) || !data.plan_items.length) {
-      return `<div class="full-plan-card is-empty"><span>${escapeHtml(t('full_plan.empty'))}</span><button class="btn btn-secondary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}">${escapeHtml(t('full_plan.swap'))}</button></div>`;
+    if (!plans.length) {
+      return `<div class="full-plan-card is-empty"><span>${escapeHtml(t('full_plan.empty'))}</span><div class="full-plan-head-btns"><button class="btn btn-secondary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}" data-fp-mode="conservative">${escapeHtml(t('full_plan.gen_conservative'))}</button><button class="btn btn-primary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}" data-fp-mode="aggressive">${escapeHtml(t('full_plan.gen_aggressive'))}</button></div></div>`;
     }
-    const thumbsHtml = data.plan_items.map((p) => {
-      const img = p.thumb_url ? `<img src="${escapeAttr(safeUrl(p.thumb_url))}" alt="" loading="lazy">` : '<div class="fp-thumb-fb">?</div>';
-      const badge = p.kind === 'one_for_two' ? '1→2' : (p.kind === 'two_for_one' ? '2→1' : (p.kind === 'combo' ? '+' : (p.kind === 'cross' ? '⇄' : '')));
-      return `<div class="fp-mini-thumb" title="${escapeAttr((p.target_name || '') + ' → ' + (p.name || ''))}">${img}${badge ? `<span class="fp-mini-badge">${badge}</span>` : ''}</div>`;
-    }).join('');
-    const detailsHtml = fpState.expanded ? `
-      <div class="full-plan-details">
-        ${data.plan_items.map((p) => {
-          const kindLbl = p.kind === 'one_for_two' ? t('sub.badge_1for2') : (p.kind === 'two_for_one' ? t('sub.badge_2for1') : (p.kind === 'combo' ? t('sub.badge_combo') : (p.kind === 'cross' ? t('sub.badge_cross') : '')));
-          return `<div class="fp-detail-row" data-fp-jump-id="${escapeAttr(p.target_id_str || '')}" data-fp-scope="${escapeAttr(scope)}">
-            <span class="fp-detail-tgt">${escapeHtml(p.target_category_short || '')} · ${escapeHtml(p.target_name || '')}</span>
-            <span class="fp-detail-arrow">→</span>
-            <span class="fp-detail-sub">${escapeHtml(p.name || '')}</span>
-            ${kindLbl ? `<span class="sub-kind-badge">${escapeHtml(kindLbl)}</span>` : ''}
-            <span class="fp-detail-pct mono">${p.match_pct || 0}%</span>
-          </div>`;
-        }).join('')}
-      </div>` : '';
-    return `
-      <div class="full-plan-card">
-        <div class="full-plan-top">
-          <div class="full-plan-thumbs">${thumbsHtml}</div>
-          <div class="full-plan-stats">
-            <span class="fp-score-pill mono">${escapeHtml(t('full_plan.total'))} <strong>${data.total_pct || 0}%</strong></span>
-            <span class="fp-coord-pill mono">${escapeHtml(t('full_plan.coord'))} <strong>${data.coord_pct || 0}%</strong></span>
+    const selIdx = Math.max(0, Math.min(plans.length - 1, Number(fp.selectedIdx) || 0));
+    const itemMap = scope === 'wh' ? (state.warehouse.viewItemMap || {}) : (state.codeHelper.itemMap || {});
+
+    const cardsHtml = plans.map((data, idx) => {
+      const isSelected = idx === selIdx;
+      const sig = _fullPlanSignature(data);
+      const isApplied = !!(sig && fp.appliedPlanKey && fp.appliedPlanKey === sig);
+      const thumbsHtml = (data.plan_items || []).map((p) => {
+        const img = p.thumb_url ? `<img src="${escapeAttr(safeUrl(p.thumb_url))}" alt="" loading="lazy">` : '<div class="fp-thumb-fb">?</div>';
+        const badge = p.kind === 'one_for_two' ? '1→2' : (p.kind === 'two_for_one' ? '2→1' : (p.kind === 'combo' ? '+' : (p.kind === 'cross' ? '⇄' : '')));
+        return `<div class="fp-mini-thumb" title="${escapeAttr((p.target_name || '') + ' → ' + (p.name || ''))}">${img}${badge ? `<span class="fp-mini-badge">${badge}</span>` : ''}</div>`;
+      }).join('');
+
+      const missCnt = Number(data.missing_replaced_count || (data.plan_items || []).filter((x) => x.change_type !== 'optimize').length || 0);
+      const optCnt = Number(data.owned_optimized_count || (data.plan_items || []).filter((x) => x.change_type === 'optimize').length || 0);
+      const totItems = (data.plan_items || []).length;
+
+      const detailsHtml = isSelected ? `
+        <div class="full-plan-details">
+          ${(data.plan_items || []).map((p) => {
+            const origKey = `${p.is_makeup ? 'm' : 'c'}_${p.target_id_str || ''}`;
+            const origIt = itemMap[origKey] || null;
+            const origThumb = origIt && origIt.thumb_url ? `<img class="fp-detail-thumb" src="${escapeAttr(safeUrl(origIt.thumb_url))}" alt="" loading="lazy">` : '';
+            const subImgUrl = (p.pair_items && p.pair_items[0] && p.pair_items[0].thumb_url) || p.thumb_url || '';
+            const subThumb = subImgUrl ? `<img class="fp-detail-thumb" src="${escapeAttr(safeUrl(subImgUrl))}" alt="" loading="lazy">` : '';
+            const subDispName = ((p.kind === 'two_for_one' || p.kind === 'combo') && Array.isArray(p.pair_items) && p.pair_items.length >= 2)
+              ? `${p.pair_items[0].name} + ${p.pair_items[1].name}`
+              : (p.name || '');
+            const isOpt = p.change_type === 'optimize';
+            const changeBadgeHtml = `<span class="fp-change-badge ${isOpt ? 'is-optimize' : 'is-missing'}">${escapeHtml(isOpt ? t('full_plan.badge_optimize') : t('full_plan.badge_missing'))}</span>`;
+            const kindLbl = p.kind === 'one_for_two' ? t('sub.badge_1for2') : (p.kind === 'two_for_one' ? t('sub.badge_2for1') : (p.kind === 'combo' ? t('sub.badge_combo') : (p.kind === 'cross' ? t('sub.badge_cross') : '')));
+            const jumpSec = p.section || (p.is_makeup ? 'makeup' : 'main');
+            return `<div class="fp-detail-row" data-fp-jump-id="${escapeAttr(p.target_id_str || '')}" data-fp-jump-sec="${escapeAttr(jumpSec)}" data-fp-scope="${escapeHtml(scope)}">
+              ${changeBadgeHtml}
+              ${origThumb}
+              <span class="fp-detail-tgt">${escapeHtml(p.target_category_short || '')} · ${escapeHtml(p.target_name || '')}</span>
+              <span class="fp-detail-arrow">→</span>
+              ${subThumb}
+              <span class="fp-detail-sub">${escapeHtml(subDispName)}</span>
+              ${kindLbl ? `<span class="sub-kind-badge">${escapeHtml(kindLbl)}</span>` : ''}
+            </div>`;
+          }).join('')}
+          <div class="fp-detail-actions">
+            ${isApplied ? `<button class="btn btn-secondary btn-sm" type="button" data-fp-unapply="${escapeHtml(scope)}">${escapeHtml(t('full_plan.unapply'))}</button>` : ''}
+            <button class="btn btn-primary btn-sm" type="button" data-fp-apply="${escapeHtml(scope)}" data-fp-plan-idx="${idx}">${escapeHtml(isApplied ? t('full_plan.applied') : t('full_plan.apply'))}</button>
           </div>
-          <div class="full-plan-actions">
-            <button class="btn btn-secondary btn-sm" type="button" data-fp-toggle="${escapeHtml(scope)}">${escapeHtml(fpState.expanded ? t('full_plan.collapse') : t('full_plan.expand'))}</button>
-            <button class="btn btn-primary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}">${escapeHtml(t('full_plan.swap'))}</button>
+        </div>` : '';
+
+      const isCons = data.mode === 'conservative';
+      const modePillHtml = `<span class="fp-mode-pill ${isCons ? 'is-conservative' : 'is-aggressive'}">${escapeHtml(isCons ? t('full_plan.mode_conservative') : t('full_plan.mode_aggressive'))}</span>`;
+      return `
+        <div class="full-plan-card is-selectable${isSelected ? ' is-selected' : ''}" data-fp-select="${idx}" data-fp-scope="${escapeHtml(scope)}">
+          <div class="fp-plan-title-row">
+            <span class="fp-plan-name">${escapeHtml(t('full_plan.plan_label', { n: idx + 1 }))}</span>
+            ${modePillHtml}
+            <span class="fp-plan-check">${escapeHtml(isSelected ? t('full_plan.selected') : t('full_plan.click_select'))}</span>
+            <span class="fp-counts-pill mono">${escapeHtml(t('full_plan.counts_summary', { t: totItems, m: missCnt, o: optCnt }))}</span>
+            ${isApplied ? `<span class="fp-plan-applied-pill">${escapeHtml(t('full_plan.applied'))}</span>` : ''}
           </div>
+          <div class="full-plan-top">
+            <div class="full-plan-thumbs">${thumbsHtml}</div>
+            <div class="full-plan-stats">
+              <span class="fp-score-pill mono">${escapeHtml(t('full_plan.total'))} <strong>${data.total_pct || 0}%</strong></span>
+              <span class="fp-coord-pill mono">${escapeHtml(t('full_plan.coord'))} <strong>${data.coord_pct || 0}%</strong></span>
+            </div>
+          </div>
+          ${detailsHtml}
         </div>
-        ${detailsHtml}
+      `;
+    }).join('');
+
+    return `
+      <div class="full-plan-head-bar">
+        <span class="full-plan-list-title">${escapeHtml(t('full_plan.list_title'))}</span>
+        <div class="full-plan-head-btns">
+          <button class="btn btn-secondary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}" data-fp-mode="conservative" ${fp.loading ? 'disabled' : ''}>${escapeHtml(fp.loading ? t('full_plan.loading') : t('full_plan.gen_conservative'))}</button>
+          <button class="btn btn-primary btn-sm" type="button" data-fp-refresh="${escapeHtml(scope)}" data-fp-mode="aggressive" ${fp.loading ? 'disabled' : ''}>${escapeHtml(fp.loading ? t('full_plan.loading') : t('full_plan.gen_aggressive'))}</button>
+        </div>
       </div>
+      <div class="full-plan-list">${cardsHtml}</div>
     `;
   }
 
-  async function loadFullOutfitPlan(scope, incrementSeed) {
+  function applyFullPlanByScope(scope, planIdx) {
+    const fp = _ensureFullPlanScope(scope);
+    const plan = fp.plans[planIdx];
+    if (!plan || !Array.isArray(plan.plan_items) || !plan.plan_items.length) return;
+    const analysis = scope === 'wh' ? state.warehouse.viewAnalysis : state.codeHelper.analysis;
+    const adoptions = scope === 'wh' ? state.warehouse.viewAdoptions : state.codeHelper.adoptions;
+    const allClothes = (analysis && Array.isArray(analysis.clothes_items)) ? analysis.clothes_items : [];
+
+    // Remove previous plan's keys before applying the newly selected plan
+    if (Array.isArray(fp.appliedKeys) && fp.appliedKeys.length) {
+      fp.appliedKeys.forEach((k) => { delete adoptions[k]; });
+    }
+    const newKeys = [];
+
+    plan.plan_items.forEach((p) => {
+      const subName = ((p.kind === 'two_for_one' || p.kind === 'combo') && Array.isArray(p.pair_items) && p.pair_items.length >= 2)
+        ? `${p.pair_items[0].name} + ${p.pair_items[1].name}`
+        : String(p.name || '');
+      const subThumb = String((p.pair_items && p.pair_items[0] && p.pair_items[0].thumb_url) || p.thumb_url || '');
+      if (p.is_makeup) {
+        const tKey = `m_${p.target_id_str || ''}`;
+        if (p.target_id_str) {
+          adoptions[tKey] = {
+            target_key: tKey,
+            target_id: String(p.target_id_str || ''),
+            target_name: String(p.target_name || ''),
+            sub_id: String(p.id_str || p.base_id || ''),
+            sub_base_id: String(p.base_id || p.id_str || ''),
+            sub_name: subName,
+            sub_variant_label: String(p.variant_label || ''),
+            sub_variant_stamp: String(p.variant_stamp || ''),
+            sub_thumb_url: subThumb,
+            sub_onbody_url: String(p.onbody_url || ''),
+            sub_dye_advice_text: '',
+            match_pct: Number(p.match_pct || 0),
+            plan_kind: 'makeup',
+          };
+          newKeys.push(tKey);
+        }
+        return;
+      }
+      let targets = [];
+      if (p.kind === 'one_for_two' && Array.isArray(p.covers) && p.covers.length >= 2) {
+        const covSet = new Set(p.covers.map((cv) => String(cv)));
+        targets = allClothes.filter((x) => !x.is_makeup && !x.is_hidden_in_outfit && x.match_status !== 'hidden' && (covSet.has(String(x.base_id || '')) || covSet.has(String(x.id_str || ''))));
+      }
+      if (!targets.length) {
+        const foundTgt = allClothes.find((x) => String(x.id_str || '') === String(p.target_id_str || ''));
+        if (foundTgt) {
+          targets = [foundTgt];
+        } else if (p.target_id_str) {
+          targets = [{ id_str: p.target_id_str, base_id: p.target_base_id || p.target_id_str, name: p.target_name || '' }];
+        }
+      }
+      targets.forEach((tgt) => {
+        const tKey = `c_${tgt.id_str}`;
+        adoptions[tKey] = {
+          target_key: tKey,
+          target_id: String(tgt.id_str || ''),
+          target_name: String(tgt.name || p.target_name || ''),
+          sub_id: String(p.id_str || p.base_id || ''),
+          sub_base_id: String(p.base_id || p.id_str || ''),
+          sub_name: subName,
+          sub_variant_label: String(p.variant_label || ''),
+          sub_variant_stamp: String(p.variant_stamp || ''),
+          sub_thumb_url: subThumb,
+          sub_onbody_url: String(p.onbody_url || ''),
+          sub_dye_advice_text: String(p.dye_advice_text || ''),
+          match_pct: Number(p.match_pct || 0),
+          plan_kind: String(p.kind || ''),
+        };
+        newKeys.push(tKey);
+      });
+    });
+
+    fp.selectedIdx = planIdx;
+    fp.appliedPlanKey = _fullPlanSignature(plan);
+    fp.appliedKeys = newKeys;
+    refreshOutfitGridByScope(scope);
+    showToast(t('full_plan.applied_toast', { n: planIdx + 1, c: newKeys.length }));
+  }
+
+  function unapplyFullPlanByScope(scope) {
+    const fp = _ensureFullPlanScope(scope);
+    const adoptions = scope === 'wh' ? state.warehouse.viewAdoptions : state.codeHelper.adoptions;
+    if (Array.isArray(fp.appliedKeys)) {
+      fp.appliedKeys.forEach((k) => { delete adoptions[k]; });
+    }
+    fp.appliedPlanKey = '';
+    fp.appliedKeys = [];
+    refreshOutfitGridByScope(scope);
+    showToast(t('full_plan.unapplied_toast'));
+  }
+
+  async function loadFullOutfitPlan(scope, incrementSeed, mode) {
     const a = api();
     if (!a || typeof a.recommend_full_outfit !== 'function') return;
     const analysis = scope === 'wh' ? state.warehouse.viewAnalysis : state.codeHelper.analysis;
     if (!analysis || !Array.isArray(analysis.clothes_items)) return;
-    const fp = state.fullPlan[scope] || (state.fullPlan[scope] = { seq: 0, seed: 0, data: null, loading: false, expanded: false });
-    if (incrementSeed) fp.seed = (fp.seed || 0) + 1;
+    const fp = _ensureFullPlanScope(scope);
+    const useMode = mode === 'conservative' ? 'conservative' : 'aggressive';
+    let useSeed = 0;
+    if (useMode === 'conservative') {
+      if (fp.hasConservative && incrementSeed) fp.seedConservative = (fp.seedConservative || 0) + 1;
+      fp.hasConservative = true;
+      useSeed = fp.seedConservative || 0;
+    } else {
+      if (incrementSeed) fp.seedAggressive = (fp.seedAggressive || 0) + 1;
+      useSeed = fp.seedAggressive || 0;
+    }
     const seq = ++fp.seq;
     fp.loading = true;
     const slotEl = document.querySelector(`[data-full-plan-slot="${scope}"]`);
     if (slotEl) slotEl.innerHTML = buildFullPlanCardHtml(fp, scope, 0);
     try {
-      const res = await a.recommend_full_outfit(analysis.clothes_items, fp.seed || 0);
+      const res = await a.recommend_full_outfit(analysis.clothes_items || [], useSeed, analysis.makeup_items || [], useMode);
       if (seq !== fp.seq) return;
-      fp.data = res;
       fp.loading = false;
+      if (res && res.ok && Array.isArray(res.plan_items) && res.plan_items.length) {
+        const sig = _fullPlanSignature(res);
+        const existIdx = fp.plans.findIndex((pl) => _fullPlanSignature(pl) === sig);
+        if (existIdx >= 0) {
+          fp.selectedIdx = existIdx;
+          if (incrementSeed) showToast(t('full_plan.swap_cycled'));
+        } else {
+          if (fp.plans.length >= 5) fp.plans.shift();
+          fp.plans.push(res);
+          fp.selectedIdx = fp.plans.length - 1;
+        }
+      }
       const s2 = document.querySelector(`[data-full-plan-slot="${scope}"]`);
       if (s2) s2.innerHTML = buildFullPlanCardHtml(fp, scope, 0);
     } catch (e) {
       if (seq !== fp.seq) return;
       fp.loading = false;
-      fp.data = { ok: false };
       const s2 = document.querySelector(`[data-full-plan-slot="${scope}"]`);
       if (s2) s2.innerHTML = buildFullPlanCardHtml(fp, scope, 0);
     }
@@ -3195,8 +3397,9 @@
 
     $('code-result-body').innerHTML = html;
     syncCustomSaveButtons();
-    const hasMissing = (res.clothes_items || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && (x.match_status === 'red' || x.match_status === 'yellow'));
-    if (hasMissing && !(state.fullPlan.helper && state.fullPlan.helper.loading)) {
+    const hasEligible = (res.clothes_items || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && x.found);
+    const fpH = _ensureFullPlanScope('helper');
+    if (hasEligible && !fpH.loading && !fpH.plans.length) {
       loadFullOutfitPlan('helper', false);
     }
   }
@@ -3252,6 +3455,8 @@
     state.codeHelper.loading = true;
     state.codeHelper.currentCode = code;
     state.codeHelper.adoptions = {};
+    state.codeSectionTab.helper = 'main';
+    _resetFullPlanScope('helper');
     hideOutfitHoverCard();
     syncSaveCodeButton();
     syncCustomSaveButtons();
@@ -3834,6 +4039,8 @@
     state.warehouse.viewAnalysis = null;
     state.warehouse.viewItemMap = {};
     state.warehouse.viewAdoptions = isCustom && rec.replacements ? Object.assign({}, rec.replacements) : {};
+    state.codeSectionTab.wh = 'main';
+    _resetFullPlanScope('wh');
     hideOutfitHoverCard();
     syncCustomSaveButtons();
     syncWarehouseEditBar();
@@ -3884,6 +4091,11 @@
       updateWarehouseMatchCounters(itemMap);
       bodyEl.innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
       syncCustomSaveButtons();
+      const whHasEligible = (res.clothes_items || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && x.found);
+      const fpW = _ensureFullPlanScope('wh');
+      if (whHasEligible && !fpW.loading && !fpW.plans.length) {
+        loadFullOutfitPlan('wh', false);
+      }
     } catch (err) {
       if (seq !== state.warehouse.viewSeq) return;
       if (loadingBar) loadingBar.classList.add('hidden');
@@ -5166,31 +5378,71 @@
         hideOutfitHoverCard();
       });
       bodyEl.addEventListener('click', async (e) => {
-        const fpToggle = e.target.closest('[data-fp-toggle]');
-        if (fpToggle) {
-          const sc = fpToggle.dataset.fpToggle;
-          if (state.fullPlan[sc]) {
-            state.fullPlan[sc].expanded = !state.fullPlan[sc].expanded;
-            const slotEl = document.querySelector(`[data-full-plan-slot="${sc}"]`);
-            if (slotEl) slotEl.innerHTML = buildFullPlanCardHtml(state.fullPlan[sc], sc, 0);
+        const secTabBtn = e.target.closest('[data-code-sec-tab]');
+        if (secTabBtn) {
+          const nextTab = secTabBtn.dataset.codeSecTab || 'main';
+          const sc = secTabBtn.dataset.secScope || (bodyId === 'wh-view-body' ? 'wh' : 'helper');
+          state.codeSectionTab[sc] = nextTab;
+          hideOutfitHoverCard();
+          refreshOutfitGridByScope(sc);
+          if (nextTab === 'full') {
+            const fp = _ensureFullPlanScope(sc);
+            const analysis = sc === 'wh' ? state.warehouse.viewAnalysis : state.codeHelper.analysis;
+            const hasEligible = ((analysis && analysis.clothes_items) || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && x.found);
+            if (hasEligible && !fp.loading && !fp.plans.length) {
+              loadFullOutfitPlan(sc, false);
+            }
           }
+          return;
+        }
+        const fpApply = e.target.closest('[data-fp-apply]');
+        if (fpApply) {
+          e.stopPropagation();
+          const sc = fpApply.dataset.fpApply;
+          const idx = Number(fpApply.dataset.fpPlanIdx) || 0;
+          applyFullPlanByScope(sc, idx);
+          return;
+        }
+        const fpUnapply = e.target.closest('[data-fp-unapply]');
+        if (fpUnapply) {
+          e.stopPropagation();
+          unapplyFullPlanByScope(fpUnapply.dataset.fpUnapply);
           return;
         }
         const fpRefresh = e.target.closest('[data-fp-refresh]');
         if (fpRefresh) {
-          const sc = fpRefresh.dataset.fpRefresh;
-          loadFullOutfitPlan(sc, true);
+          e.stopPropagation();
+          loadFullOutfitPlan(fpRefresh.dataset.fpRefresh, true, fpRefresh.dataset.fpMode || 'aggressive');
           return;
         }
         const fpJump = e.target.closest('[data-fp-jump-id]');
         if (fpJump) {
+          e.stopPropagation();
           const tid = fpJump.dataset.fpJumpId;
           const sc = fpJump.dataset.fpScope;
+          const itemMap = sc === 'wh' ? state.warehouse.viewItemMap : state.codeHelper.itemMap;
+          const MAIN_TYPES = new Set([10, 90, 20, 30, 41, 50, 60]);
+          const tgtIt = itemMap[`c_${tid}`];
+          const targetSec = fpJump.dataset.fpJumpSec || ((tgtIt && MAIN_TYPES.has(Number(tgtIt.cloth_type))) ? 'main' : 'acc');
+          state.codeSectionTab[sc] = targetSec;
+          refreshOutfitGridByScope(sc);
           const targetTile = bodyEl.querySelector(`.outfit-tile[data-item-id="${tid}"][data-hover-scope="${sc}"]`);
           if (targetTile) {
             targetTile.scrollIntoView({ behavior: 'smooth', block: 'center' });
             targetTile.classList.add('is-pulse-highlight');
             setTimeout(() => targetTile.classList.remove('is-pulse-highlight'), 1200);
+          }
+          return;
+        }
+        const fpSelect = e.target.closest('[data-fp-select]');
+        if (fpSelect) {
+          const sc = fpSelect.dataset.fpScope;
+          const idx = Number(fpSelect.dataset.fpSelect) || 0;
+          const fp = _ensureFullPlanScope(sc);
+          if (fp.selectedIdx !== idx) {
+            fp.selectedIdx = idx;
+            const slotEl = document.querySelector(`[data-full-plan-slot="${sc}"]`);
+            if (slotEl) slotEl.innerHTML = buildFullPlanCardHtml(fp, sc, 0);
           }
           return;
         }
@@ -5698,23 +5950,6 @@
         );
       });
     }
-    const subBodyEl = $('sub-body');
-    if (subBodyEl) {
-      subBodyEl.addEventListener('click', (e) => {
-        const slotToggle = e.target.closest('[data-slot-toggle]');
-        if (slotToggle) {
-          const sk = slotToggle.dataset.slotToggle;
-          const grp = slotToggle.closest('.sub-slot-group');
-          const b = grp && grp.querySelector('.sub-slot-body');
-          const c = slotToggle.querySelector('.sub-slot-caret');
-          const open = !(state.subModal.expandedSlots && state.subModal.expandedSlots[sk]);
-          state.subModal.expandedSlots = Object.assign({}, state.subModal.expandedSlots, { [sk]: open });
-          if (grp) grp.classList.toggle('is-open', open);
-          if (b) b.classList.toggle('hidden', !open);
-          if (c) c.textContent = open ? '▾' : '▸';
-        }
-      });
-    }
     $('sub-overlay').addEventListener('click', (e) => {
       if (e.target === $('sub-overlay')) closeSubstituteModal();
     });
@@ -5727,6 +5962,21 @@
       else openClothDetail(cid);
     });
     $('sub-body').addEventListener('click', (e) => {
+      const slotToggle = e.target.closest('[data-slot-toggle]');
+      if (slotToggle) {
+        e.stopPropagation();
+        const sk = slotToggle.dataset.slotToggle;
+        const grp = slotToggle.closest('.sub-slot-group');
+        const b = grp && grp.querySelector('.sub-slot-body');
+        const c = slotToggle.querySelector('.sub-slot-caret');
+        const open = !(state.subModal.expandedSlots && state.subModal.expandedSlots[sk]);
+        state.subModal.expandedSlots = Object.assign({}, state.subModal.expandedSlots, { [sk]: open });
+        if (grp) grp.classList.toggle('is-open', open);
+        if (b) b.classList.toggle('hidden', !open);
+        if (c) c.textContent = open ? '▾' : '▸';
+        if (open && grp) grp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
       const adoptBtn = e.target.closest('[data-sub-adopt]');
       if (adoptBtn) {
         e.stopPropagation();

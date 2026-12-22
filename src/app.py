@@ -1753,10 +1753,14 @@ class _WebApi:
         self,
         clothes_items: list[dict[str, Any]],
         refresh_seed: int = 0,
+        makeup_items: list[dict[str, Any]] | None = None,
+        mode: str = "aggressive",
     ) -> dict[str, Any]:
         return self._app.recommend_full_outfit(
             clothes_items=clothes_items,
             refresh_seed=refresh_seed,
+            makeup_items=makeup_items,
+            mode=mode,
         )
 
     def get_app_settings(self) -> dict[str, Any]:
@@ -4569,6 +4573,8 @@ class Nikki5App:
         self,
         clothes_items: list[dict[str, Any]],
         refresh_seed: int = 0,
+        makeup_items: list[dict[str, Any]] | None = None,
+        mode: str = "aggressive",
     ) -> dict[str, Any]:
         try:
             weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
@@ -4580,6 +4586,9 @@ class Nikki5App:
                 outer_weights=outer_weights,
                 allow_cross=allow_cross,
                 refresh_seed=int(refresh_seed or 0),
+                makeup_items=makeup_items or [],
+                makeup_recommender=self.makeup_recommender,
+                mode=str(mode or "aggressive"),
             )
         except Exception as exc:
             return {"ok": False, "error": f"全套方案计算异常：{exc}", "plan_items": []}

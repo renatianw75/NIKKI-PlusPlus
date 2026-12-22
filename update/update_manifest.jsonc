@@ -1,37 +1,37 @@
 {
-  "app_version": "1.2.8",
+  "app_version": "1.2.9",
   "data_version": "3.0.4",
-  "notes": "v1.2.8 更新事项：\n1. 推荐算法优化与改进：接入几何轮廓曲线因子，升级默认外层权重为 60% 旧算法 / 30% 双因子（属性+气质）/ 10% 几何，并开放双因子与几何滑杆（本地持久化，支持一键回默认）；平替弹窗升级为 7 个可折叠维度分槽、确定性刷新轮换与跨槽角标；搭配码分析改为「全套 / 大件 / 配饰 / 妆容」四区呈现，新增饰品隐藏跳过与缩放/位移/旋转提示；完整接入三档跨部位平替（同大类跨小类、一替二/二替一、冷门组合平替）、全套协调平替方案卡及「允许跨部位平替」总开关。\n2. UI 界面优化与细节修复：修复自定义图标与桌面快捷方式创建失效问题，并将快捷方式按钮精简为「选择自定义图标 / 创建桌面快捷方式 / 恢复默认」；将「部件图标大小」移至外观页并新增三档「字号大小」（小/中/大，默认小），适配全部 9 种组合排版；数据导出/导入改为按单个选中账号导出，导入时自动新建账号且不影响已有账号；移除首页收集率圆环右下角重叠角标。\n",
+  "notes": "v1.2.9 更新事项：\n1. 修复平替推荐弹窗维度分槽崩溃：修正弹窗内容区 Flexbox 压缩问题，恢复 7 个维度分槽正常展开、折叠、标题显示与独立滚动体验。\n2. 重构搭配码四分区图标与全套双模式组合平替：将「全套 / 大件 / 配饰 / 妆容」改为顶部四个独立图标按钮并排切换（默认显示「大件」）；「全套」综合大件、配饰、妆容三大分区，新增「生成新保守方案」（缺件必换，约一半已有件保留原件或仅换同件染色）与「生成新激进方案」（默认，全套尽量平替组合）双按钮，按整套四维指标评分，支持多方案对比选中、逐件标注「缺件替换 / 已有件平替」及一键应用/撤销。\n",
   "notes_i18n": {
-    "zh": "v1.2.8 更新事项：\n1. 推荐算法优化与改进：接入几何轮廓曲线因子，升级默认外层权重为 60% 旧算法 / 30% 双因子（属性+气质）/ 10% 几何，并开放双因子与几何滑杆（本地持久化，支持一键回默认）；平替弹窗升级为 7 个可折叠维度分槽、确定性刷新轮换与跨槽角标；搭配码分析改为「全套 / 大件 / 配饰 / 妆容」四区呈现，新增饰品隐藏跳过与缩放/位移/旋转提示；完整接入三档跨部位平替（同大类跨小类、一替二/二替一、冷门组合平替）、全套协调平替方案卡及「允许跨部位平替」总开关。\n2. UI 界面优化与细节修复：修复自定义图标与桌面快捷方式创建失效问题，并将快捷方式按钮精简为「选择自定义图标 / 创建桌面快捷方式 / 恢复默认」；将「部件图标大小」移至外观页并新增三档「字号大小」（小/中/大，默认小），适配全部 9 种组合排版；数据导出/导入改为按单个选中账号导出，导入时自动新建账号且不影响已有账号；移除首页收集率圆环右下角重叠角标。\n",
-    "tw": "v1.2.8 更新事項：\n1. 推薦演算法最佳化與改進：接入幾何輪廓曲線因子，升級預設外層權重為 60% 舊演算法 / 30% 雙因子（屬性+氣質）/ 10% 幾何，並開放雙因子與幾何滑桿（本機持久化，支援一鍵回預設）；平替彈窗升級為 7 個可折疊維度分槽、確定性重新整理輪換與跨槽角標；搭配碼分析改為「全套 / 大件 / 配飾 / 妝容」四區呈現，新增飾品隱藏跳過與縮放/位移/旋轉提示；完整接入三檔跨部位平替（同大類跨小類、一替二/二替一、冷門組合平替）、全套協調平替方案卡及「允許跨部位平替」總開關。\n2. UI 介面最佳化與細節修復：修復自訂圖示與桌面捷徑建立失效問題，並將捷徑按鈕精簡為「選擇自訂圖示 / 建立桌面捷徑 / 恢復預設」；將「部件圖示大小」移至外觀頁並新增三檔「字號大小」（小/中/大，預設小），適配全部 9 種組合排版；資料匯出/匯入改為按單個選取帳號匯出，匯入時自動新建帳號且不影響已有帳號；移除首頁收集率圓環右下角重疊角標。\n",
-    "en": "v1.2.8 Release Notes:\n1. Recommendation Algorithm Upgrades: Added the silhouette geometry curve factor with new default outer weights (60% Legacy / 30% Dual-Factor / 10% Geometry) and interactive Dual-Factor & Geometry sliders (persisted locally with one-click reset). Upgraded the substitute modal with 7 collapsible dimension slots, deterministic band-rotation Refresh, and cross-slot badges. Outfit analysis now groups items into 4 sections (Full Set / Main Garments / Accessories / Makeup), skips hidden accessories, and shows scale/offset/rotation hints. Added 3-tier cross-category substitutes (same super-category cross-slot, 1-for-2 / 2-for-1, and combo fallback), a coordinated Full-Outfit Plan card, and a master Allow Cross-Category toggle.\n2. UI Polish & Fixes: Fixed desktop shortcut creation and custom icon cache refresh, simplifying shortcut controls to 3 buttons (Choose Icon / Create Desktop Shortcut / Reset Default). Moved Item Icon Size to Appearance and added 3-level Font Size (Small / Medium / Large, default Small) tuned across all 9 combinations. Data export/import now migrates a single selected account and automatically creates a new account on import without affecting existing accounts. Removed the overlapping badge on the home collection-rate ring.\n",
-    "ja": "v1.2.8 アップデート内容：\n1. 推薦アルゴリズムの最適化・改善：シルエット幾何曲線因子を追加し、既定の重みを「従来 60% / 2因子（属性+雰囲気）30% / 輪郭 10%」に刷新。2因子・輪郭スライダーを解放しました（ローカル保存・ワンクリック初期化対応）。代替モーダルに7つの折りたたみ次元スロット、確定的な更新ローテーション、複数スロットバッジを実装。コーデ解析を「フルセット / メイン衣装 / アクセサリー / メイク」の4区分に整理し、非表示パーツの除外と拡大縮小・位置・回転ヒントを追加。さらに3段階の別部位代替（同大分類内クロス、1対2/2対1、組合せ代替）、フルセット協調案カード、「別部位の代替を許可」スイッチを搭載しました。\n2. UI改善と細部修正：デスクトップショートカット作成とカスタムアイコン反映の不具合を修正し、ボタンを「アイコン選択 / デスクトップショートカット作成 / 初期値に戻す」の3つに整理しました。「アイコンサイズ」を外観ページへ移動し、3段階の「文字サイズ」（小/中/大、初期値：小）を追加して全9通りのレイアウトを調整。データ書き出し/読み込みを選択中の1アカウント単位に変更し、読み込み時は既存アカウントに影響を与えず新規アカウントを自動作成します。ホームの収集率リング右下の重なりバッジを削除。\n"
+    "zh": "v1.2.9 更新事项：\n1. 修复平替推荐弹窗维度分槽崩溃：修正弹窗内容区 Flexbox 压缩问题，恢复 7 个维度分槽正常展开、折叠、标题显示与独立滚动体验。\n2. 重构搭配码四分区图标与全套双模式组合平替：将「全套 / 大件 / 配饰 / 妆容」改为顶部四个独立图标按钮并排切换（默认显示「大件」）；「全套」综合大件、配饰、妆容三大分区，新增「生成新保守方案」（缺件必换，约一半已有件保留原件或仅换同件染色）与「生成新激进方案」（默认，全套尽量平替组合）双按钮，按整套四维指标评分，支持多方案对比选中、逐件标注「缺件替换 / 已有件平替」及一键应用/撤销。\n",
+    "tw": "v1.2.9 更新事項：\n1. 修復平替推薦彈窗維度分槽崩潰：修正彈窗內容區 Flexbox 壓縮問題，恢復 7 個維度分槽正常展開、折疊、標題顯示與獨立捲動體驗。\n2. 重構搭配碼四分區圖示與全套雙模式組合平替：將「全套 / 大件 / 配飾 / 妝容」改為頂部四個獨立圖示按鈕並排切換（預設顯示「大件」）；「全套」綜合大件、配飾、妝容三大分區，新增「產生新保守方案」（缺件必換，約一半已有件保留原件或僅換同件染色）與「產生新激進方案」（預設，全套盡量平替組合）雙按鈕，按整套四維指標評分，支援多方案對比選中、逐件標註「缺件替換 / 已有件平替」及一鍵套用/撤銷。\n",
+    "en": "v1.2.9 Release Notes:\n1. Fixed Substitute Modal Slot Collapse: Resolved a Flexbox shrinking bug inside the substitute modal body so all 7 dimension slots render proper headers, expand/collapse cleanly, and scroll smoothly.\n2. Four-Section Icon Tabs & Dual-Mode Full-Outfit Engine: Replaced the stacked headings with 4 side-by-side icon buttons (Full Set / Main Garments / Accessories / Makeup, defaulting to Main Garments). The Full Set tab combines all 3 sections with two generation buttons: \"New Conservative Plan\" (replaces missing items and keeps ~half of owned items as originals or same-item recolors) and \"New Aggressive Plan\" (default, swaps broadly for a cohesive lookalike set), scored holistically across 4 outfit-level dimensions with multi-plan selection and one-click Apply / Undo Apply.\n",
+    "ja": "v1.2.9 アップデート内容：\n1. 代替モーダルのスロット崩れを修正：モーダル本体内の Flexbox 縮小不具合を解消し、7つの次元スロットの見出し表示・開閉・スクロールを正常化しました。\n2. 4区分アイコンタブと2モード・フルセット組合せ代替：縦並び見出しを「フルセット / メイン衣装 / アクセサリー / メイク」の横並びアイコンボタンに変更（初期表示：メイン衣装）。フルセットタブでは3区分を統合し、「保守的な別案を生成」（不足パーツは必ず置換、所持パーツの約半分は原件または同パーツ色違いを保持）と「大胆な別案を生成」（既定、全体を広く代替）の2ボタンを追加。全体の4指標で評価し、複数案選択と一括適用・取り消しに対応しました。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f",
+  "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f"
+      "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/NIKKI++_v1.2.8_Windows.zip",
-      "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.9/NIKKI++_v1.2.9_Windows.zip",
+      "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374"
     }
   ],
   "wincheng": {
-    "version": "1.2.8",
+    "version": "1.2.9",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d",
+    "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d"
+        "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/wincheng.zip",
-        "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.9/wincheng.zip",
+        "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56"
       }
     ]
   },
@@ -50,9 +50,9 @@
       }
     ]
   },
-  "version": "1.2.8",
-  "latest_version": "1.2.8",
+  "version": "1.2.9",
+  "latest_version": "1.2.9",
   "latest_data_version": "3.0.4",
-  "full_sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f",
-  "updated_at": "2026-12-22T06:42:50+00:00"
+  "full_sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374",
+  "updated_at": "2026-12-22T08:16:04+00:00"
 }
