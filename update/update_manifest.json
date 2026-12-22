@@ -1,58 +1,58 @@
 {
-  "app_version": "1.2.7",
-  "data_version": "3.0.3",
-  "notes": "v1.2.7 更新事项：\n1. 优化平替推荐算法：接入可插拔双因子外层重排（属性画像 15% + 气质向量 10% + 原视觉评分 75%），推荐结果更贴合实际穿搭观感；缺少或版本不匹配的数据缓存时自动平滑降级为旧算法，不影响正常使用。\n2. 界面微调与统计口径优化：首页新增服装基础件收集率环形进度条与图标数角标（图标数 = 服装原件 + 妆容图标，不含焕新/进化形态），更方便与游戏内统计对照；部件卡片收藏星标移至左上角，避免与右上角焕新/进化标签重叠。\n",
+  "app_version": "1.2.8",
+  "data_version": "3.0.4",
+  "notes": "v1.2.8 更新事项：\n1. 推荐算法优化与改进：接入几何轮廓曲线因子，升级默认外层权重为 60% 旧算法 / 30% 双因子（属性+气质）/ 10% 几何，并开放双因子与几何滑杆（本地持久化，支持一键回默认）；平替弹窗升级为 7 个可折叠维度分槽、确定性刷新轮换与跨槽角标；搭配码分析改为「全套 / 大件 / 配饰 / 妆容」四区呈现，新增饰品隐藏跳过与缩放/位移/旋转提示；完整接入三档跨部位平替（同大类跨小类、一替二/二替一、冷门组合平替）、全套协调平替方案卡及「允许跨部位平替」总开关。\n2. UI 界面优化与细节修复：修复自定义图标与桌面快捷方式创建失效问题，并将快捷方式按钮精简为「选择自定义图标 / 创建桌面快捷方式 / 恢复默认」；将「部件图标大小」移至外观页并新增三档「字号大小」（小/中/大，默认小），适配全部 9 种组合排版；数据导出/导入改为按单个选中账号导出，导入时自动新建账号且不影响已有账号；移除首页收集率圆环右下角重叠角标。\n",
   "notes_i18n": {
-    "zh": "v1.2.7 更新事项：\n1. 优化平替推荐算法：接入可插拔双因子外层重排（属性画像 15% + 气质向量 10% + 原视觉评分 75%），推荐结果更贴合实际穿搭观感；缺少或版本不匹配的数据缓存时自动平滑降级为旧算法，不影响正常使用。\n2. 界面微调与统计口径优化：首页新增服装基础件收集率环形进度条与图标数角标（图标数 = 服装原件 + 妆容图标，不含焕新/进化形态），更方便与游戏内统计对照；部件卡片收藏星标移至左上角，避免与右上角焕新/进化标签重叠。\n",
-    "tw": "v1.2.7 更新事項：\n1. 最佳化平替推薦演算法：接入可插拔雙因子外層重排（屬性畫像 15% + 氣質向量 10% + 原視覺評分 75%），推薦結果更貼合實際穿搭觀感；缺少或版本不符的資料快取時自動平滑降級為舊演算法，不影響正常使用。\n2. 介面微調與統計口徑最佳化：首頁新增服裝基礎件收集率環形進度條與圖示數角標（圖示數 = 服裝原件 + 妝容圖示，不含煥新/進化形態），更方便與遊戲內統計對照；部件卡片收藏星標移至左上角，避免與右上角煥新/進化標籤重疊。\n",
-    "en": "v1.2.7 Release Notes:\n1. Smarter Substitute Recommendations: Added a pluggable dual-factor outer rerank (15% attribute profile + 10% visual vibe + 75% existing visual score) for more visually faithful matches. Gracefully falls back to the legacy algorithm if factor cache data is missing or mismatched.\n2. Subtle UI Polish & Counting Calibration: Home account cards now feature a circular collection-rate ring based on owned base clothes and an icon-count badge (base clothes + makeup icons, excluding glow-up & evolution variants) for clearer comparison with in-game counts. Moved the favorite star badge to the top-left corner so it no longer overlaps glow-up/evolution stamps.\n",
-    "ja": "v1.2.7 アップデート内容：\n1. 代替コーデ推薦アルゴリズムの最適化：プラグイン可能な2因子アウターリランク（属性プロファイル 15% + 雰囲気ベクトル 10% + 既存ビジュアル評価 75%）を導入し、より見た目の印象に近い候補を提案します。キャッシュ未導入・バージョン不一致時は自動で旧アルゴリズムにフォールバックします。\n2. UIの微調整とカウント基準の整理：ホームのアカウントカードに衣装ベース件数に基づく収集率リングとアイコン数バッジ（衣装ベース + メイクアイコン、リメイク・進化形態を除く）を追加し、ゲーム内表記と照合しやすくしました。また、お気に入り星バッジを左上に移動し、右上のリメイク・進化スタンプとの重なりを解消しました。\n"
+    "zh": "v1.2.8 更新事项：\n1. 推荐算法优化与改进：接入几何轮廓曲线因子，升级默认外层权重为 60% 旧算法 / 30% 双因子（属性+气质）/ 10% 几何，并开放双因子与几何滑杆（本地持久化，支持一键回默认）；平替弹窗升级为 7 个可折叠维度分槽、确定性刷新轮换与跨槽角标；搭配码分析改为「全套 / 大件 / 配饰 / 妆容」四区呈现，新增饰品隐藏跳过与缩放/位移/旋转提示；完整接入三档跨部位平替（同大类跨小类、一替二/二替一、冷门组合平替）、全套协调平替方案卡及「允许跨部位平替」总开关。\n2. UI 界面优化与细节修复：修复自定义图标与桌面快捷方式创建失效问题，并将快捷方式按钮精简为「选择自定义图标 / 创建桌面快捷方式 / 恢复默认」；将「部件图标大小」移至外观页并新增三档「字号大小」（小/中/大，默认小），适配全部 9 种组合排版；数据导出/导入改为按单个选中账号导出，导入时自动新建账号且不影响已有账号；移除首页收集率圆环右下角重叠角标。\n",
+    "tw": "v1.2.8 更新事項：\n1. 推薦演算法最佳化與改進：接入幾何輪廓曲線因子，升級預設外層權重為 60% 舊演算法 / 30% 雙因子（屬性+氣質）/ 10% 幾何，並開放雙因子與幾何滑桿（本機持久化，支援一鍵回預設）；平替彈窗升級為 7 個可折疊維度分槽、確定性重新整理輪換與跨槽角標；搭配碼分析改為「全套 / 大件 / 配飾 / 妝容」四區呈現，新增飾品隱藏跳過與縮放/位移/旋轉提示；完整接入三檔跨部位平替（同大類跨小類、一替二/二替一、冷門組合平替）、全套協調平替方案卡及「允許跨部位平替」總開關。\n2. UI 介面最佳化與細節修復：修復自訂圖示與桌面捷徑建立失效問題，並將捷徑按鈕精簡為「選擇自訂圖示 / 建立桌面捷徑 / 恢復預設」；將「部件圖示大小」移至外觀頁並新增三檔「字號大小」（小/中/大，預設小），適配全部 9 種組合排版；資料匯出/匯入改為按單個選取帳號匯出，匯入時自動新建帳號且不影響已有帳號；移除首頁收集率圓環右下角重疊角標。\n",
+    "en": "v1.2.8 Release Notes:\n1. Recommendation Algorithm Upgrades: Added the silhouette geometry curve factor with new default outer weights (60% Legacy / 30% Dual-Factor / 10% Geometry) and interactive Dual-Factor & Geometry sliders (persisted locally with one-click reset). Upgraded the substitute modal with 7 collapsible dimension slots, deterministic band-rotation Refresh, and cross-slot badges. Outfit analysis now groups items into 4 sections (Full Set / Main Garments / Accessories / Makeup), skips hidden accessories, and shows scale/offset/rotation hints. Added 3-tier cross-category substitutes (same super-category cross-slot, 1-for-2 / 2-for-1, and combo fallback), a coordinated Full-Outfit Plan card, and a master Allow Cross-Category toggle.\n2. UI Polish & Fixes: Fixed desktop shortcut creation and custom icon cache refresh, simplifying shortcut controls to 3 buttons (Choose Icon / Create Desktop Shortcut / Reset Default). Moved Item Icon Size to Appearance and added 3-level Font Size (Small / Medium / Large, default Small) tuned across all 9 combinations. Data export/import now migrates a single selected account and automatically creates a new account on import without affecting existing accounts. Removed the overlapping badge on the home collection-rate ring.\n",
+    "ja": "v1.2.8 アップデート内容：\n1. 推薦アルゴリズムの最適化・改善：シルエット幾何曲線因子を追加し、既定の重みを「従来 60% / 2因子（属性+雰囲気）30% / 輪郭 10%」に刷新。2因子・輪郭スライダーを解放しました（ローカル保存・ワンクリック初期化対応）。代替モーダルに7つの折りたたみ次元スロット、確定的な更新ローテーション、複数スロットバッジを実装。コーデ解析を「フルセット / メイン衣装 / アクセサリー / メイク」の4区分に整理し、非表示パーツの除外と拡大縮小・位置・回転ヒントを追加。さらに3段階の別部位代替（同大分類内クロス、1対2/2対1、組合せ代替）、フルセット協調案カード、「別部位の代替を許可」スイッチを搭載しました。\n2. UI改善と細部修正：デスクトップショートカット作成とカスタムアイコン反映の不具合を修正し、ボタンを「アイコン選択 / デスクトップショートカット作成 / 初期値に戻す」の3つに整理しました。「アイコンサイズ」を外観ページへ移動し、3段階の「文字サイズ」（小/中/大、初期値：小）を追加して全9通りのレイアウトを調整。データ書き出し/読み込みを選択中の1アカウント単位に変更し、読み込み時は既存アカウントに影響を与えず新規アカウントを自動作成します。ホームの収集率リング右下の重なりバッジを削除。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "828f7cd1bd0065234e0beba9cd67ed15ecf714aa2fc1ff628f87f0cbb01bd31d",
+  "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "828f7cd1bd0065234e0beba9cd67ed15ecf714aa2fc1ff628f87f0cbb01bd31d"
+      "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.7/NIKKI++_v1.2.7_Windows.zip",
-      "sha256": "828f7cd1bd0065234e0beba9cd67ed15ecf714aa2fc1ff628f87f0cbb01bd31d"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/NIKKI++_v1.2.8_Windows.zip",
+      "sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f"
     }
   ],
   "wincheng": {
-    "version": "1.2.7",
+    "version": "1.2.8",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "be408b7e6a8cdef3d44ed2eb6c9d06b12ce05b7027951f03d4fe78048fff110f",
+    "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "be408b7e6a8cdef3d44ed2eb6c9d06b12ce05b7027951f03d4fe78048fff110f"
+        "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.7/wincheng.zip",
-        "sha256": "be408b7e6a8cdef3d44ed2eb6c9d06b12ce05b7027951f03d4fe78048fff110f"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/wincheng.zip",
+        "sha256": "62b3b40e5626acf7c54021aed13a93206e060b641f8ce4cbbaf95c2cbac52a6d"
       }
     ]
   },
   "winshu": {
-    "version": "3.0.3",
+    "version": "3.0.4",
     "url": "https://up.120655.xyz/winshu.zip",
-    "sha256": "08bf6907a57bf03c95b78b021361446c03b782ba510c22080a2dbf4f4b113a7c",
+    "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/winshu.zip",
-        "sha256": "08bf6907a57bf03c95b78b021361446c03b782ba510c22080a2dbf4f4b113a7c"
+        "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.7/winshu.zip",
-        "sha256": "08bf6907a57bf03c95b78b021361446c03b782ba510c22080a2dbf4f4b113a7c"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/winshu.zip",
+        "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       }
     ]
   },
-  "version": "1.2.7",
-  "latest_version": "1.2.7",
-  "latest_data_version": "3.0.3",
-  "full_sha256": "828f7cd1bd0065234e0beba9cd67ed15ecf714aa2fc1ff628f87f0cbb01bd31d",
-  "updated_at": "2026-12-21T13:18:10+00:00"
+  "version": "1.2.8",
+  "latest_version": "1.2.8",
+  "latest_data_version": "3.0.4",
+  "full_sha256": "118ca160e04dbf236249efa72ca17c470b8d6d400689f25f6371f52ee0ab667f",
+  "updated_at": "2026-12-22T06:42:50+00:00"
 }

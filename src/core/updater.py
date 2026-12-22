@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -244,6 +244,8 @@ def _open_url_resilient(
 
 OBSOLETE_UPDATE_FILES: tuple[str, ...] = (
     "卸载NIKKI++.exe",
+    "service/contacts/contact_5.txt",
+    "data/factor_cache_3.0.3.npz",
 )
 
 
@@ -810,30 +812,100 @@ def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
     return found
 
 
+ACCOUNT_PERSONAL_FILES: tuple[str, ...] = (
+    "my_wardrobe.json",
+    "my_wardrobe.csv",
+    "my_makeups.json",
+    "my_makeups.csv",
+    "warehouse.json",
+    "unmatched.json",
+    "unmatched_makeups.json",
+    "account_prefs.json",
+)
+_ACCOUNT_PERSONAL_SET: frozenset[str] = frozenset(ACCOUNT_PERSONAL_FILES)
+
+
+def _safe_filename_part(raw: str) -> str:
+    cleaned = "".join(ch for ch in str(raw or "") if ch not in '\\/:*?"<>|\r\n\t').strip()
+    return cleaned[:24] or "account"
+
+
+def _collect_account_files(account_id: str | None = None) -> tuple[dict[str, Any] | None, list[tuple[str, Path]]]:
+    """Collect ONLY the selected (active) account's personal files."""
+    from . import accounts as _acc
+
+    if account_id:
+        lst = _acc.list_accounts_with_stats().get("accounts") or []
+        acc = next((a for a in lst if a.get("id") == account_id), None)
+        if not acc:
+            return None, []
+        aid = str(account_id)
+    else:
+        acc = _acc.get_active_account()
+        if not acc:
+            return None, []
+        aid = str(acc.get("id") or "")
+    ap = _acc.get_account_paths(aid)
+    mapping: list[tuple[str, Path]] = [
+        ("my_wardrobe.json", ap.my_wardrobe_json),
+        ("my_wardrobe.csv", ap.my_wardrobe_csv),
+        ("my_makeups.json", ap.my_makeups_json),
+        ("my_makeups.csv", ap.my_makeups_csv),
+        ("warehouse.json", ap.warehouse_json),
+        ("unmatched.json", ap.unmatched_json),
+        ("unmatched_makeups.json", ap.unmatched_makeups_json),
+        ("account_prefs.json", ap.account_prefs_json),
+    ]
+    found = [(fn, p) for fn, p in mapping if p.is_file()]
+    return acc, found
+
+
 def export_personal_data(
     base_dir: Path | None = None,
     out_dir: Path | None = None,
     reveal_in_explorer: bool = True,
+    account_id: str | None = None,
 ) -> dict[str, Any]:
+    """Export ONLY the currently selected (active) account's personal data into a portable ZIP."""
     root = (base_dir or ROOT_DIR).resolve()
     export_dir = (out_dir or (root / "exports")).resolve()
     export_dir.mkdir(parents=True, exist_ok=True)
 
-    files = _collect_personal_files(root)
+    acc, files = _collect_account_files(account_id=account_id)
+    if not acc:
+        from .i18n import ui_text
+        return {
+            "ok": False,
+            "error": ui_text(
+                "当前没有可导出的选中账号",
+                "目前沒有可匯出的選取帳號",
+                "No active account selected to export",
+                "エクスポートするアカウントが選択されていません",
+            ),
+        }
+
+    acc_name = str(acc.get("name") or acc.get("id") or "account")
+    acc_region = str(acc.get("region") or "cn").strip().lower()
+    safe_name = _safe_filename_part(acc_name)
     ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    zip_path = export_dir / f"NIKKI++_个人数据_{ts}.zip"
+    zip_path = export_dir / f"NIKKI++_{safe_name}_{ts}.zip"
 
     manifest = {
+        "format": "account_v2",
         "app_version": APP_VERSION,
         "data_version": _read_local_data_version(),
         "exported_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "files": [rel for rel, _ in files],
+        "account": {
+            "name": acc_name,
+            "region": acc_region,
+        },
+        "files": [f"account/{fn}" for fn, _ in files],
     }
 
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        for rel, full_p in files:
-            zf.write(full_p, arcname=rel)
+        for fn, full_p in files:
+            zf.write(full_p, arcname=f"account/{fn}")
 
     if reveal_in_explorer and sys.platform == "win32":
         try:
@@ -846,6 +918,9 @@ def export_personal_data(
         "path": str(zip_path),
         "dir": str(export_dir),
         "file_count": len(files),
+        "account_name": acc_name,
+        "account_id": str(acc.get("id") or ""),
+        "region": acc_region,
     }
 
 
@@ -908,84 +983,121 @@ def _sanitize_unmatched_file(path: Path) -> int:
 
 
 def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[str, Any]:
+    """Import an account backup ZIP into a BRAND-NEW account without touching any existing accounts."""
+    from . import accounts as _acc
+    from .i18n import ui_text
+
     zp = Path(zip_path)
     if not zp.is_file():
-        return {"ok": False, "error": "所选备份文件不存在"}
+        return {"ok": False, "error": ui_text("所选备份文件不存在", "所選備份檔案不存在", "Selected backup file not found", "選択したバックアップファイルが見つかりません")}
 
-    root = (base_dir or ROOT_DIR).resolve()
-    backup_path = ""
-    existing_files = _collect_personal_files(root)
-    if existing_files:
-        try:
-            exp_res = export_personal_data(base_dir=root, out_dir=root / "exports", reveal_in_explorer=False)
-            if not exp_res or not exp_res.get("ok"):
-                from .i18n import ui_text
-                return {
-                    "ok": False,
-                    "error": ui_text(
-                        "导入前自动备份失败，已中止导入以保护当前数据",
-                        "匯入前自動備份失敗，已中止匯入以保護目前資料",
-                        "Pre-import backup failed; import aborted to protect your current data",
-                        "インポート前の自動バックアップに失敗したため、データ保護のため中止しました",
-                    ),
-                }
-            ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            src_zip = Path(str(exp_res["path"]))
-            dst_zip = root / "exports" / f"pre_import_backup_{ts}.zip"
-            if src_zip.is_file() and src_zip != dst_zip:
-                try:
-                    src_zip.replace(dst_zip)
-                    backup_path = str(dst_zip)
-                except OSError:
-                    backup_path = str(src_zip)
-            else:
-                backup_path = str(src_zip)
-        except Exception:
-            from .i18n import ui_text
-            return {
-                "ok": False,
-                "error": ui_text(
-                    "导入前自动备份失败，已中止导入以保护当前数据",
-                    "匯入前自動備份失敗，已中止匯入以保護目前資料",
-                    "Pre-import backup failed; import aborted to protect your current data",
-                    "インポート前の自動バックアップに失敗したため、データ保護のため中止しました",
-                ),
-            }
-
-    restored: list[str] = []
-    sanitized_dropped = 0
+    # Extract account files into memory first so we never create an empty account on failure
+    manifest_info: dict[str, Any] = {}
+    extracted: dict[str, bytes] = {}
     try:
         with zipfile.ZipFile(zp, "r") as zf:
-            for info in zf.infolist():
-                rel = _is_safe_rel_path(info.filename)
+            names = [i.filename for i in zf.infolist() if not i.is_dir()]
+            if "manifest.json" in names:
+                try:
+                    parsed_m = json.loads(zf.read("manifest.json").decode("utf-8", errors="replace"))
+                    if isinstance(parsed_m, dict):
+                        manifest_info = parsed_m
+                except Exception:
+                    manifest_info = {}
+
+            # 1) Preferred format: account_v2 -> account/<filename>
+            for raw_name in names:
+                rel = _is_safe_rel_path(raw_name)
                 if rel is None:
                     continue
-                norm_rel = rel.as_posix()
-                if not _is_allowed_personal_member(norm_rel):
-                    continue
-                target = (root / rel).resolve()
-                if not target.is_relative_to(root):
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                data_bytes = zf.read(info.filename)
-                tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
-                tmp.write_bytes(data_bytes)
-                os.replace(tmp, target)
-                restored.append(norm_rel)
-                if target.name in ("unmatched.json", "unmatched_makeups.json"):
-                    sanitized_dropped += _sanitize_unmatched_file(target)
+                norm = rel.as_posix()
+                if norm.startswith("account/"):
+                    fn = norm.split("/", 1)[1]
+                    if "/" not in fn and fn in _ACCOUNT_PERSONAL_SET:
+                        extracted[fn] = zf.read(raw_name)
+
+            # 2) Legacy single-account fallback: data/<filename>
+            if not extracted:
+                for raw_name in names:
+                    rel = _is_safe_rel_path(raw_name)
+                    if rel is None:
+                        continue
+                    norm = rel.as_posix()
+                    if norm.startswith("data/"):
+                        rest = norm[len("data/"):]
+                        if "/" not in rest and rest in _ACCOUNT_PERSONAL_SET:
+                            extracted[rest] = zf.read(raw_name)
+
+            # 3) Legacy multi-account fallback: pick first data/accounts/acc_X/<filename>
+            if not extracted:
+                first_acc_dir = ""
+                for raw_name in sorted(names):
+                    rel = _is_safe_rel_path(raw_name)
+                    if rel is None:
+                        continue
+                    parts = rel.as_posix().split("/")
+                    if len(parts) == 4 and parts[0] == "data" and parts[1] == "accounts" and parts[3] in _ACCOUNT_PERSONAL_SET:
+                        if not first_acc_dir:
+                            first_acc_dir = parts[2]
+                        if parts[2] == first_acc_dir:
+                            extracted[parts[3]] = zf.read(raw_name)
     except zipfile.BadZipFile:
-        return {"ok": False, "error": "文件不是有效的 ZIP 备份包"}
+        return {"ok": False, "error": ui_text("文件不是有效的 ZIP 备份包", "檔案不是有效的 ZIP 備份包", "Invalid ZIP backup file", "有効な ZIP バックアップではありません")}
     except Exception as exc:
         return {"ok": False, "error": f"导入失败：{exc}"}
 
-    if not restored:
-        return {"ok": False, "error": "备份包中未找到可恢复的个人数据文件"}
+    if not extracted:
+        return {"ok": False, "error": ui_text("备份包中未找到可恢复的账号数据文件", "備份包中未找到可恢復的帳號資料檔案", "No valid account data files found in backup", "バックアップ内に有効なアカウントデータが見つかりません")}
+
+    acc_meta = manifest_info.get("account") if isinstance(manifest_info.get("account"), dict) else {}
+    raw_name = str(acc_meta.get("name") or "").strip()
+    if not raw_name:
+        raw_name = ui_text("导入账号", "匯入帳號", "Imported Account", "インポートアカウント")
+    raw_region = str(acc_meta.get("region") or "cn").strip().lower()
+    if raw_region not in _acc.VALID_REGIONS:
+        raw_region = "cn"
+
+    created_res = _acc.create_account(name=raw_name, region=raw_region)
+    if not created_res.get("ok") or not created_res.get("created_id"):
+        return {"ok": False, "error": created_res.get("error") or "创建新账号失败"}
+
+    new_id = str(created_res["created_id"])
+    ap = _acc.get_account_paths(new_id)
+    dest_map: dict[str, Path] = {
+        "my_wardrobe.json": ap.my_wardrobe_json,
+        "my_wardrobe.csv": ap.my_wardrobe_csv,
+        "my_makeups.json": ap.my_makeups_json,
+        "my_makeups.csv": ap.my_makeups_csv,
+        "warehouse.json": ap.warehouse_json,
+        "unmatched.json": ap.unmatched_json,
+        "unmatched_makeups.json": ap.unmatched_makeups_json,
+        "account_prefs.json": ap.account_prefs_json,
+    }
+
+    restored: list[str] = []
+    sanitized_dropped = 0
+    for fn, data_bytes in extracted.items():
+        target = dest_map.get(fn)
+        if target is None:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+        tmp.write_bytes(data_bytes)
+        os.replace(tmp, target)
+        restored.append(fn)
+        if target.name in ("unmatched.json", "unmatched_makeups.json"):
+            sanitized_dropped += _sanitize_unmatched_file(target)
+
+    _acc.switch_account(new_id)
+    created_acc = next((a for a in (created_res.get("accounts") or []) if a.get("id") == new_id), {})
+    created_name = str(created_acc.get("name") or raw_name)
 
     return {
         "ok": True,
         "restored_files": restored,
         "count": len(restored),
-        "backup_path": backup_path,
+        "account_id": new_id,
+        "account_name": created_name,
+        "region": raw_region,
         "sanitized_dropped": sanitized_dropped,
     }

@@ -128,7 +128,7 @@
         <header class="page-header">
           <h1 class="page-title" data-i18n="home.title">首页</h1>
           <div class="version-status-bar">
-            <span id="app-version-badge" class="version-pill mono">v1.2.7</span>
+            <span id="app-version-badge" class="version-pill mono">v1.2.8</span>
             <label class="home-lang-pill" title="System Language">
               <span class="home-lang-globe" aria-hidden="true">🌐</span>
               <select id="home-ui-lang-sel" class="home-lang-select" aria-label="System Language"></select>
@@ -682,6 +682,39 @@
           </div>
         </div>
 
+        <!-- 界面尺寸与字号 -->
+        <div class="atelier-card ui-scale-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="app.ui_scale_sec">界面尺寸与字号</span></h2>
+          </div>
+
+          <div class="setting-item-row">
+            <div class="setting-item-info">
+              <label class="setting-item-title" data-i18n="settings.icon_size_title">部件图标大小</label>
+              <p class="setting-item-desc" data-i18n="settings.icon_size_desc">调节衣柜管理、套装列表与手动录入中的卡片图标尺寸（默认小）。</p>
+            </div>
+            <div class="segmented" id="seg-icon-size" role="radiogroup">
+              <button class="seg-btn active" type="button" data-icon-size-opt="small" data-i18n="settings.icon_size_small">小</button>
+              <button class="seg-btn" type="button" data-icon-size-opt="medium" data-i18n="settings.icon_size_medium">中</button>
+              <button class="seg-btn" type="button" data-icon-size-opt="large" data-i18n="settings.icon_size_large">大</button>
+            </div>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-item-row">
+            <div class="setting-item-info">
+              <label class="setting-item-title" data-i18n="app.font_size_title">字号大小</label>
+              <p class="setting-item-desc" data-i18n="app.font_size_desc">切换界面文字大小（小/中/大，默认小，与图标尺寸可自由组合）。</p>
+            </div>
+            <div class="segmented" id="seg-font-size" role="radiogroup">
+              <button class="seg-btn active" type="button" data-font-size-opt="small" data-i18n="app.font_size_small">小</button>
+              <button class="seg-btn" type="button" data-font-size-opt="medium" data-i18n="app.font_size_medium">中</button>
+              <button class="seg-btn" type="button" data-font-size-opt="large" data-i18n="app.font_size_large">大</button>
+            </div>
+          </div>
+        </div>
+
         <!-- 软件圆角图标与快捷方式图标自定义 -->
         <div class="atelier-card icon-settings-card">
           <div class="card-head">
@@ -693,11 +726,10 @@
               <img id="icon-preview-img" src="/assets/app_icon.png" data-i18n-aria="app.icon_sec_title" alt="NIKKI++">
             </div>
             <div class="icon-setting-info">
-              <p class="setting-item-desc" data-i18n="app.icon_desc_full">默认使用程序自带圆角图标；可上传任意本地图片自动裁切为圆角图标，并同步修改桌面或任意快捷方式的显示图标。</p>
+              <p class="setting-item-desc" data-i18n="app.icon_desc_full">默认使用程序自带圆角图标；可上传任意本地图片自动裁切为圆角图标，并创建或同步桌面快捷方式图标。</p>
               <div class="icon-setting-actions">
                 <button id="btn-pick-custom-icon" class="btn btn-primary btn-sm" type="button" data-i18n="app.icon_pick">选择自定义图标…</button>
-                <button id="btn-sync-desktop-shortcut" class="btn btn-secondary btn-sm" type="button" data-i18n="app.icon_sync_desktop">同步桌面快捷方式</button>
-                <button id="btn-pick-shortcut-lnk" class="btn btn-secondary btn-sm" type="button" data-i18n="app.icon_pick_lnk">修改指定快捷方式…</button>
+                <button id="btn-create-desktop-shortcut" class="btn btn-secondary btn-sm" type="button" data-i18n="app.icon_create_desktop">创建桌面快捷方式</button>
                 <button id="btn-reset-custom-icon" class="btn btn-secondary btn-sm" type="button" data-i18n="app.reset_default">恢复默认</button>
               </div>
             </div>
@@ -790,13 +822,14 @@
 
             <div class="setting-item-row">
               <div class="setting-item-info">
-                <label class="setting-item-title" data-i18n="settings.icon_size_title">部件图标大小</label>
-                <p class="setting-item-desc" data-i18n="settings.icon_size_desc">调节衣柜管理、套装列表与手动录入中的卡片图标尺寸（默认小）。</p>
+                <label class="setting-item-title" for="toggle-allow-cross-cat" data-i18n="settings.allow_cross_title">允许跨部位平替</label>
+                <p class="setting-item-desc" data-i18n="settings.allow_cross_desc">开启后可推荐跨小类、一替二/二替一及组合平替方案；关闭后仅推荐同部位部件。</p>
               </div>
-              <div class="segmented" id="seg-icon-size" role="radiogroup">
-                <button class="seg-btn active" type="button" data-icon-size-opt="small" data-i18n="settings.icon_size_small">小</button>
-                <button class="seg-btn" type="button" data-icon-size-opt="medium" data-i18n="settings.icon_size_medium">中</button>
-                <button class="seg-btn" type="button" data-icon-size-opt="large" data-i18n="settings.icon_size_large">大</button>
+              <div class="setting-item-control">
+                <label class="atelier-switch" for="toggle-allow-cross-cat">
+                  <input id="toggle-allow-cross-cat" type="checkbox" checked>
+                  <span class="atelier-switch-track"></span>
+                </label>
               </div>
             </div>
           </div>
@@ -806,7 +839,34 @@
               <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="settings.cloth_weights">服装匹配因子权重</span></h2>
               <button id="btn-reset-weights" class="btn-link" type="button" data-i18n="settings.reset_weights">恢复默认权重</button>
             </div>
-            <p class="setting-item-desc weight-intro" data-i18n="settings.weights_intro">可自由调节各维度权重（0–100，设为 0 即不参与排序）；底层双视角比对始终生效。</p>
+
+            <div class="outer-weights-panel">
+              <div class="outer-weights-summary mono">
+                <span class="ow-pill ow-old"><span data-i18n="settings.ow_old_lbl">旧算法</span> <strong id="val-ow-old">60%</strong></span>
+                <span class="ow-pill ow-dual"><span data-i18n="settings.ow_dual_lbl">双因子</span> <strong id="val-ow-dual">30%</strong></span>
+                <span class="ow-pill ow-geo"><span data-i18n="settings.ow_geo_lbl">几何</span> <strong id="val-ow-geo">10%</strong></span>
+              </div>
+              <div class="weight-slider-list outer-weight-sliders">
+                <div class="weight-row">
+                  <div class="slider-head">
+                    <label for="slider-ow-dual"><span data-i18n="settings.ow_dual_lbl">双因子</span> <span class="weight-sub" data-i18n="settings.ow_dual_sub">看属性和整体气质</span></label>
+                    <span id="val-ow-dual-s" class="mono weight-val">30%</span>
+                  </div>
+                  <input id="slider-ow-dual" class="atelier-slider outer-weight-slider" data-ow-key="dual" type="range" min="0" max="60" step="1" value="30">
+                </div>
+                <div class="weight-row">
+                  <div class="slider-head">
+                    <label for="slider-ow-geo"><span data-i18n="settings.ow_geo_lbl">几何</span> <span class="weight-sub" data-i18n="settings.ow_geo_sub">看剪影轮廓曲线</span></label>
+                    <span id="val-ow-geo-s" class="mono weight-val">10%</span>
+                  </div>
+                  <input id="slider-ow-geo" class="atelier-slider outer-weight-slider" data-ow-key="geo" type="range" min="0" max="60" step="1" value="10">
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-divider"></div>
+
+            <p class="setting-item-desc weight-intro" data-i18n="settings.weights_intro">可自由调节旧算法内部各维度权重（0–100，设为 0 即不参与排序）；总和按比例归一到旧算法盘子内。</p>
 
             <div class="weight-slider-list">
               <div class="weight-row">
@@ -1178,11 +1238,14 @@
           <h3 id="sub-modal-title" class="confirm-title" data-i18n="sub.title">衣柜平替推荐</h3>
           <span id="sub-pool-meta" class="sub-pool-meta mono"></span>
         </div>
-        <button id="btn-close-sub" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
-          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
-            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-        </button>
+        <div class="sub-head-actions">
+          <button id="btn-sub-refresh" class="btn btn-secondary btn-sm hidden" type="button" data-i18n="sub.refresh">刷新</button>
+          <button id="btn-close-sub" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+              <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </div>
       <div id="sub-target-bar" class="sub-target-bar"></div>
       <div id="sub-loading-bar" class="sub-loading-wrap hidden" aria-hidden="true">

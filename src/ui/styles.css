@@ -70,6 +70,175 @@
   --manual-thumb-size: 118px;
 }
 
+/* ==================== 字号大小（小/中/大）与 9 种图标×字号组合排版 ==================== */
+/* 中：原「大」档（明显放大一档 ~+16%） */
+[data-font-size="medium"] {
+  font-size: 16.5px;
+}
+
+[data-font-size="medium"] .page-title {
+  font-size: 28px;
+}
+
+[data-font-size="medium"] .card-title,
+[data-font-size="medium"] .confirm-title {
+  font-size: 18px;
+}
+
+[data-font-size="medium"] .nav-item,
+[data-font-size="medium"] .setting-item-title,
+[data-font-size="medium"] .btn,
+[data-font-size="medium"] .seg-btn,
+[data-font-size="medium"] .sub-slot-title,
+[data-font-size="medium"] .code-section-title {
+  font-size: 16px;
+}
+
+[data-font-size="medium"] .setting-item-desc,
+[data-font-size="medium"] .tile-name,
+[data-font-size="medium"] .cloth-name,
+[data-font-size="medium"] .sub-name,
+[data-font-size="medium"] .account-mini-item .account-stat-label,
+[data-font-size="medium"] .sub-slot-desc {
+  font-size: 14.5px;
+  line-height: 1.48;
+}
+
+[data-font-size="medium"] .tile-cat,
+[data-font-size="medium"] .cloth-meta,
+[data-font-size="medium"] .sub-meta-line,
+[data-font-size="medium"] .sub-reason-chip,
+[data-font-size="medium"] .subtle-pill {
+  font-size: 13px;
+}
+
+[data-font-size="medium"] .account-card-name {
+  font-size: 18px;
+}
+
+[data-font-size="medium"] .account-mini-val {
+  font-size: 16.5px;
+}
+
+[data-font-size="medium"] .account-ring-box,
+[data-font-size="medium"] .account-ring-svg {
+  width: 74px;
+  height: 74px;
+}
+
+[data-font-size="medium"] .account-ring-pct {
+  font-size: 14.5px;
+}
+
+/* 大：真正大字号（~+34%，远超「中」档，读字极清晰） */
+[data-font-size="large"] {
+  font-size: 19px;
+}
+
+[data-font-size="large"] .sidebar {
+  width: 244px;
+}
+
+[data-font-size="large"] .page-title {
+  font-size: 32px;
+}
+
+[data-font-size="large"] .card-title,
+[data-font-size="large"] .confirm-title {
+  font-size: 21px;
+}
+
+[data-font-size="large"] .nav-item,
+[data-font-size="large"] .setting-item-title,
+[data-font-size="large"] .btn,
+[data-font-size="large"] .seg-btn,
+[data-font-size="large"] .sub-slot-title,
+[data-font-size="large"] .code-section-title,
+[data-font-size="large"] input,
+[data-font-size="large"] select,
+[data-font-size="large"] textarea {
+  font-size: 18.5px;
+}
+
+[data-font-size="large"] .setting-item-desc,
+[data-font-size="large"] .tile-name,
+[data-font-size="large"] .cloth-name,
+[data-font-size="large"] .sub-name,
+[data-font-size="large"] .account-mini-item .account-stat-label,
+[data-font-size="large"] .sub-slot-desc {
+  font-size: 16.5px;
+  line-height: 1.5;
+}
+
+[data-font-size="large"] .tile-cat,
+[data-font-size="large"] .cloth-meta,
+[data-font-size="large"] .sub-meta-line,
+[data-font-size="large"] .sub-reason-chip,
+[data-font-size="large"] .subtle-pill {
+  font-size: 14.5px;
+}
+
+[data-font-size="large"] .account-card-name {
+  font-size: 20.5px;
+}
+
+[data-font-size="large"] .account-mini-val {
+  font-size: 19px;
+}
+
+[data-font-size="large"] .account-ring-box,
+[data-font-size="large"] .account-ring-svg {
+  width: 82px;
+  height: 82px;
+}
+
+[data-font-size="large"] .account-ring-pct {
+  font-size: 16px;
+}
+
+/* 9 种 图标大小(小/中/大) × 字号(小/中/大) 组合网格间距 */
+[data-icon-size="small"][data-font-size="medium"] {
+  --grid-card-min: 142px;
+  --cloth-thumb-size: 72px;
+  --manual-card-min: 140px;
+  --manual-thumb-size: 68px;
+}
+
+[data-icon-size="medium"][data-font-size="medium"] {
+  --grid-card-min: 172px;
+  --cloth-thumb-size: 96px;
+  --manual-card-min: 168px;
+  --manual-thumb-size: 92px;
+}
+
+[data-icon-size="large"][data-font-size="medium"] {
+  --grid-card-min: 206px;
+  --cloth-thumb-size: 124px;
+  --manual-card-min: 200px;
+  --manual-thumb-size: 118px;
+}
+
+[data-icon-size="small"][data-font-size="large"] {
+  --grid-card-min: 162px;
+  --cloth-thumb-size: 72px;
+  --manual-card-min: 158px;
+  --manual-thumb-size: 68px;
+}
+
+[data-icon-size="medium"][data-font-size="large"] {
+  --grid-card-min: 190px;
+  --cloth-thumb-size: 96px;
+  --manual-card-min: 186px;
+  --manual-thumb-size: 92px;
+}
+
+[data-icon-size="large"][data-font-size="large"] {
+  --grid-card-min: 224px;
+  --cloth-thumb-size: 124px;
+  --manual-card-min: 218px;
+  --manual-thumb-size: 118px;
+}
+
 /* 主题 2：星夜祈愿（暗色 · 午夜星绒 + 香槟金 + 星雾粉） */
 [data-theme="starlight"] {
   color-scheme: dark;
@@ -4391,21 +4560,6 @@ html, body {
   letter-spacing: -0.02em;
 }
 
-.account-icon-badge {
-  position: absolute;
-  right: -4px;
-  bottom: -2px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1.4;
-  color: var(--accent);
-  background: var(--surface);
-  border: 1px solid var(--accent-border);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-}
-
 .account-mini-stats {
   flex: 1;
   min-width: 0;
@@ -5777,4 +5931,426 @@ select option,
   font-size: 12px;
   color: var(--ink-muted);
   border-top: 1px solid var(--border-soft);
+}
+
+/* ==================== v1.2.8 新增组件样式 ==================== */
+.atelier-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.atelier-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.atelier-switch-track {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.atelier-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform 180ms ease;
+}
+
+.atelier-switch input:checked + .atelier-switch-track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.atelier-switch input:checked + .atelier-switch-track::after {
+  transform: translateX(20px);
+}
+
+.outer-weights-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.outer-weights-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+}
+
+.ow-pill strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.ow-pill.ow-dual {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.ow-pill.ow-geo {
+  border-color: var(--gold-border);
+  background: var(--gold-soft);
+}
+
+.sub-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub-custom-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.sub-custom-hint-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+}
+
+.sub-slot-group {
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  margin-bottom: 10px;
+  background: rgba(var(--card-rgb), 0.55);
+  overflow: hidden;
+}
+
+.sub-slot-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.sub-slot-header:hover {
+  background: var(--control-bg);
+}
+
+.sub-slot-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  flex-shrink: 0;
+}
+
+.sub-slot-desc {
+  font-size: 12px;
+  color: var(--ink-muted);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sub-slot-cnt {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--control-bg);
+  color: var(--ink-muted);
+}
+
+.sub-slot-caret {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.sub-slot-body {
+  padding: 6px 10px 12px;
+}
+
+.sub-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+
+.sub-kind-badge.is-cross {
+  background: var(--gold-soft);
+  color: var(--gold);
+  border-color: var(--gold-border);
+}
+
+.sub-kind-badge.is-combo {
+  background: var(--ok-bg);
+  color: var(--ok-green);
+  border-color: var(--ok-green);
+}
+
+.sub-cross-slots-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  color: var(--ink-muted);
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.sub-pair-wrap {
+  display: flex;
+  gap: 4px;
+  width: 112px;
+  height: 58px;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.sub-pair-img {
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--sub-surface);
+  border: 1px solid var(--border-soft);
+}
+
+.sub-combo-wrap {
+  position: relative;
+}
+
+.sub-combo-inset {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--modal-bg);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.sub-combo-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.sub-combo-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 8px;
+  padding-left: 4px;
+}
+
+.outfit-tile.is-outfit-hidden {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.tile-badge-hidden {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--control-bg);
+  border: 1px solid var(--border);
+  z-index: 3;
+}
+
+.outfit-tile.is-pulse-highlight {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 14px var(--accent-soft);
+}
+
+.full-plan-card {
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: linear-gradient(135deg, var(--accent-soft), rgba(var(--card-rgb), 0.72));
+}
+
+.full-plan-card.is-loading,
+.full-plan-card.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.full-plan-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.full-plan-thumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 120px;
+}
+
+.fp-mini-thumb {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: var(--sub-surface);
+  border: 1px solid var(--border-soft);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fp-mini-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.fp-mini-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  background: var(--accent);
+  color: #fff;
+}
+
+.full-plan-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.fp-score-pill,
+.fp-coord-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(var(--card-rgb), 0.85);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+}
+
+.fp-score-pill strong {
+  color: var(--accent);
+}
+
+.fp-coord-pill strong {
+  color: var(--gold);
+}
+
+.full-plan-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.full-plan-details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fp-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.fp-detail-row:hover {
+  background: rgba(var(--card-rgb), 0.7);
+}
+
+.fp-detail-tgt {
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+
+.fp-detail-sub {
+  color: var(--ink);
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-detail-pct {
+  color: var(--accent);
+  font-weight: 700;
 }

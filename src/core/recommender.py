@@ -1042,10 +1042,23 @@ def _rarity_num(raw: Any) -> int:
 # 4. 视觉观感主导的智能平替推荐引擎（v3）+ 可插拔外层双因子重排
 # ---------------------------------------------------------------------------
 
-DUAL_FACTOR_DEFAULT_BLEND: tuple[float, float, float] = (0.75, 0.15, 0.10)  # (old, attr, sem)
+DUAL_FACTOR_DEFAULT_BLEND: tuple[float, float, float, float] = (0.60, 0.18, 0.12, 0.10)  # (old, attr, sem, geo)
+DEFAULT_OUTER_WEIGHTS: dict[str, int] = {"old": 60, "dual": 30, "geo": 10}
 DUAL_FACTOR_POOL_SIZE = 80
+CROSS_PREFILTER_K = 40
+CROSS_PENALTY_ACCESSORY = 0.92
+CROSS_PENALTY_GARMENT = 0.88
+ONE_FOR_TWO_PENALTY = 0.90
+TWO_FOR_ONE_PENALTY = 0.90
+COMBO_TRIGGER_SCORE = 0.55
+COMBO_PENALTY = 0.85
+ACCESSORY_CAT_IDS: frozenset[str] = frozenset(str(i) for i in range(101, 118))
+GARMENT_CROSS_CAT_IDS: frozenset[str] = frozenset(("2", "4", "5"))
 _SEM_CAL_FALLBACK: tuple[float, float] = (0.55, 0.12)
 _ATTR_CAL_FALLBACK: tuple[float, float] = (0.0, 0.15)
+_GEO_CAL_FALLBACK: tuple[float, float] = (0.76, 0.09)
+_REFRESH_BAND_DELTA = 0.03
+SLOT_ORDER: tuple[str, ...] = ("overall", "shape", "color", "attr", "sem", "geo", "dye")
 _REQUIRED_FACTOR_KEYS: tuple[str, ...] = (
     "data_version",
     "sem_icon_ids",
@@ -1106,10 +1119,125 @@ def _read_local_game_version(meta_path: Path = META_JSON) -> str:
     return ""
 
 
+def _resample_curve(vec: np.ndarray, out_len: int) -> np.ndarray:
+    """Linearly resample a 1D geometry width curve to out_len."""
+    src_len = int(vec.shape[0])
+    if src_len == out_len:
+        return vec.astype(np.float32, copy=False)
+    if src_len <= 1:
+        return np.full(out_len, float(vec[0]) if src_len == 1 else 0.0, dtype=np.float32)
+    x_old = np.linspace(0.0, 1.0, src_len, dtype=np.float32)
+    x_new = np.linspace(0.0, 1.0, out_len, dtype=np.float32)
+    return np.interp(x_new, x_old, vec.astype(np.float32, copy=False)).astype(np.float32)
+
+
+def _hue_coord_sim(lab_a: np.ndarray | None, lab_b: np.ndarray | None) -> float:
+    """CIELAB hue coordination score in [0, 1] for C2/C4."""
+    if lab_a is None or lab_b is None:
+        return 0.5
+    ca = float(math.hypot(float(lab_a[1]), float(lab_a[2])))
+    cb = float(math.hypot(float(lab_b[1]), float(lab_b[2])))
+    if ca < 12.0 or cb < 12.0:
+        # Neutral colors (black/white/grey) pair well with everything
+        return 0.85
+    ha = math.atan2(float(lab_a[2]), float(lab_a[1]))
+    hb = math.atan2(float(lab_b[2]), float(lab_b[1]))
+    dh = abs(ha - hb)
+    if dh > math.pi:
+        dh = 2.0 * math.pi - dh
+    deg = math.degrees(dh)
+    if deg <= 30.0:
+        return 0.95  # Monochromatic / same family
+    if deg <= 60.0:
+        return 0.85  # Analogous
+    if deg <= 110.0:
+        return 0.65 - (deg - 60.0) / 50.0 * 0.25
+    # Clashing region (>110 deg) softened near complementary (180 deg)
+    if deg >= 165.0:
+        return 0.55
+    return max(0.20, 0.40 - (deg - 110.0) / 55.0 * 0.20)
+
+
+def _normalize_outer_weights(
+    outer_weights: dict[str, Any] | None,
+    default_blend: tuple[float, float, float, float] = DUAL_FACTOR_DEFAULT_BLEND,
+) -> tuple[float, float, float, float]:
+    """Return (w_old, w_attr, w_sem, w_geo) summing to 1.0."""
+    if isinstance(outer_weights, dict):
+        try:
+            o = max(0.0, float(outer_weights.get("old", DEFAULT_OUTER_WEIGHTS["old"])))
+            d = max(0.0, float(outer_weights.get("dual", DEFAULT_OUTER_WEIGHTS["dual"])))
+            g = max(0.0, float(outer_weights.get("geo", DEFAULT_OUTER_WEIGHTS["geo"])))
+            tot = o + d + g
+            if tot > 1e-6:
+                return (o / tot, (d / tot) * 0.6, (d / tot) * 0.4, g / tot)
+        except Exception:
+            pass
+    tot = sum(default_blend)
+    if tot > 1e-6:
+        return (
+            default_blend[0] / tot,
+            default_blend[1] / tot,
+            default_blend[2] / tot,
+            default_blend[3] / tot,
+        )
+    return DUAL_FACTOR_DEFAULT_BLEND
+
+
+def _build_custom_hints(target_item: dict[str, Any]) -> list[str]:
+    """Build 4-language customization hints (A4) from custom_raw; empty if all defaults."""
+    raw = target_item.get("custom_raw")
+    if not isinstance(raw, dict):
+        return []
+    hints: list[str] = []
+    scale = raw.get("scale")
+    if isinstance(scale, (list, tuple)) and len(scale) >= 3:
+        sx, sy, sz = float(scale[0]), float(scale[1]), float(scale[2])
+        if abs(sx - 1.0) > 0.02 or abs(sy - 1.0) > 0.02 or abs(sz - 1.0) > 0.02:
+            if abs(sx - sy) < 0.02 and abs(sy - sz) < 0.02:
+                pct = int(round(sx * 100))
+                if pct > 100:
+                    hints.append(ui_text(f"需放大到 {pct}%", f"需放大到 {pct}%", f"Scale up to {pct}%", f"{pct}%に拡大"))
+                else:
+                    hints.append(ui_text(f"需缩小到 {pct}%", f"需縮小到 {pct}%", f"Scale down to {pct}%", f"{pct}%に縮小"))
+            else:
+                hints.append(ui_text(
+                    f"原搭配已缩放 X {int(round(sx*100))}% / Y {int(round(sy*100))}% / Z {int(round(sz*100))}%",
+                    f"原搭配已縮放 X {int(round(sx*100))}% / Y {int(round(sy*100))}% / Z {int(round(sz*100))}%",
+                    f"Original scaled X {int(round(sx*100))}% / Y {int(round(sy*100))}% / Z {int(round(sz*100))}%",
+                    f"元コーデ拡大縮小 X {int(round(sx*100))}% / Y {int(round(sy*100))}% / Z {int(round(sz*100))}%",
+                ))
+    trans = raw.get("translation")
+    if isinstance(trans, (list, tuple)) and len(trans) >= 3:
+        tx, ty, tz = float(trans[0]), float(trans[1]), float(trans[2])
+        if abs(tx) > 0.01 or abs(ty) > 0.01 or abs(tz) > 0.01:
+            hints.append(ui_text(
+                f"原搭配位移 X {tx:+.1f} / Y {ty:+.1f} / Z {tz:+.1f}，穿上后自行调整",
+                f"原搭配位移 X {tx:+.1f} / Y {ty:+.1f} / Z {tz:+.1f}，穿上後自行調整",
+                f"Original offset X {tx:+.1f} / Y {ty:+.1f} / Z {tz:+.1f}; adjust after wearing",
+                f"元コーデ位置調整 X {tx:+.1f} / Y {ty:+.1f} / Z {tz:+.1f}（着用後に調整）",
+            ))
+    rot = raw.get("rotation")
+    if isinstance(rot, (list, tuple)) and len(rot) >= 3:
+        rx, ry, rz = float(rot[0]), float(rot[1]), float(rot[2])
+        mags = [(abs(rx), rx, "X"), (abs(ry), ry, "Y"), (abs(rz), rz, "Z")]
+        max_m, max_v, max_ax = max(mags, key=lambda t: t[0])
+        if max_m > 0.5:
+            deg = int(round(max_v))
+            hints.append(ui_text(
+                f"原搭配已旋转 {deg:+d}°（{max_ax}轴），穿上后自行调整",
+                f"原搭配已旋轉 {deg:+d}°（{max_ax}軸），穿上後自行調整",
+                f"Original rotated {deg:+d}° ({max_ax}); adjust after wearing",
+                f"元コーデ回転 {deg:+d}°（{max_ax}軸・着用後に調整）",
+            ))
+    return hints
+
+
 class _DualFactorCache:
     """
-    外层双因子预计算缓存（DINOv2 气质向量 + SigLIP 零样本属性表）。
+    外层多因子预计算缓存（DINOv2 气质向量 + SigLIP 零样本属性表 + 几何轮廓曲线）。
     懒加载：仅在首次 recommend() 时读取；缺失、损坏或版本不匹配时静默降级为纯旧算法。
+    兼容读取无 geo 字段的 3.0.3 旧缓存（此时几何分取中性 0.5 且不报错）。
     """
 
     def __init__(
@@ -1122,21 +1250,48 @@ class _DualFactorCache:
         sem_detail: np.ndarray,
         sem_detail_idx: dict[str, int],
         attr_norm: dict[tuple[str, str], np.ndarray],
+        attr_univ_raw: dict[str, np.ndarray],
+        attr_univ_norm: dict[str, np.ndarray],
+        attr_tag_zh: list[str],
+        attr_tag_en: list[str],
+        attr_univ_cols: np.ndarray,
         cal_table: dict[str, tuple[float, float, float, float]],
+        geo_cal_table: dict[str, tuple[float, float]],
         weight_attr: float,
         weight_sem: float,
+        weight_geo: float,
+        has_geo: bool = False,
+        geo_idx: dict[str, int] | None = None,
+        geo_curve_raw: np.ndarray | None = None,
+        geo_curve_n: np.ndarray | None = None,
+        geo_scalars_n: np.ndarray | None = None,
     ) -> None:
         self.blend_old = float(blend_old)
+        self.weight_attr = float(weight_attr)
+        self.weight_sem = float(weight_sem)
+        self.weight_geo = float(weight_geo)
+        self.has_geo = bool(has_geo)
         self._sem_icon = sem_icon
         self._sem_icon_gray = sem_icon_gray
         self._sem_icon_idx = sem_icon_idx
         self._sem_detail = sem_detail
         self._sem_detail_idx = sem_detail_idx
         self._attr_norm = attr_norm
+        self._attr_univ_raw = attr_univ_raw
+        self._attr_univ_norm = attr_univ_norm
+        self._attr_tag_zh = attr_tag_zh
+        self._attr_tag_en = attr_tag_en
+        self._attr_univ_cols = attr_univ_cols
         self._cal_table = cal_table
+        self._geo_cal_table = geo_cal_table
+        self._geo_idx = geo_idx or {}
+        self._geo_curve_raw = geo_curve_raw
+        self._geo_curve_n = geo_curve_n
+        self._geo_scalars_n = geo_scalars_n
         self.outer_factors: tuple[OuterFactor, ...] = (
             OuterFactor(name="attr", weight=float(weight_attr), score_fn=self.score_attr),
             OuterFactor(name="sem", weight=float(weight_sem), score_fn=self.score_sem),
+            OuterFactor(name="geo", weight=float(weight_geo), score_fn=self.score_geo),
         )
 
     @classmethod
@@ -1168,19 +1323,22 @@ class _DualFactorCache:
                 ver_ok = (
                     (not local_ver)
                     or (cache_ver == local_ver)
-                    or (local_ver == "3.0.3" and cache_ver == "3.0.2")
+                    or (local_ver in ("3.0.3", "3.0.4") and cache_ver in ("3.0.2", "3.0.3", "3.0.4"))
                 )
                 if not ver_ok:
                     return None
 
                 if "blend" in z.files:
                     b_arr = np.asarray(z["blend"], dtype=np.float32).reshape(-1)
-                    if b_arr.size >= 3:
-                        blend_old, w_attr, w_sem = float(b_arr[0]), float(b_arr[1]), float(b_arr[2])
+                    if b_arr.size >= 4:
+                        blend_old, w_attr, w_sem, w_geo = float(b_arr[0]), float(b_arr[1]), float(b_arr[2]), float(b_arr[3])
+                    elif b_arr.size >= 3:
+                        # Legacy 3.0.3 cache: keep Section 0 A-plan default proportions
+                        blend_old, w_attr, w_sem, w_geo = DUAL_FACTOR_DEFAULT_BLEND
                     else:
-                        blend_old, w_attr, w_sem = DUAL_FACTOR_DEFAULT_BLEND
+                        blend_old, w_attr, w_sem, w_geo = DUAL_FACTOR_DEFAULT_BLEND
                 else:
-                    blend_old, w_attr, w_sem = DUAL_FACTOR_DEFAULT_BLEND
+                    blend_old, w_attr, w_sem, w_geo = DUAL_FACTOR_DEFAULT_BLEND
 
                 # --- 气质向量反量化 + L2 归一化 ---
                 sem_icon_ids = [str(x) for x in z["sem_icon_ids"]]
@@ -1211,6 +1369,8 @@ class _DualFactorCache:
                     + z["attr_detail_lo"].astype(np.float32)
                 )
                 attr_scopes = [str(x) for x in z["attr_tag_scope"]]
+                attr_tag_zh = [str(x) for x in z["attr_tag_zh"]] if "attr_tag_zh" in z.files else [""] * len(attr_scopes)
+                attr_tag_en = [str(x) for x in z["attr_tag_en"]] if "attr_tag_en" in z.files else [""] * len(attr_scopes)
 
                 # --- 按部位校准表 ---
                 cal_cats = [str(x) for x in z["cal_categories"]]
@@ -1227,6 +1387,30 @@ class _DualFactorCache:
                         float(attr_sd_arr[i]),
                     )
 
+                # --- 可选几何曲线特征（兼容无 geo 的旧版 3.0.3 缓存）---
+                has_geo = False
+                geo_idx: dict[str, int] = {}
+                geo_curve_raw: np.ndarray | None = None
+                geo_curve_n: np.ndarray | None = None
+                geo_scalars_n: np.ndarray | None = None
+                geo_cal_table: dict[str, tuple[float, float]] = {}
+                if all(k in z.files for k in ("geo_ids", "geo_curve", "geo_scalars")):
+                    g_ids = [str(x) for x in z["geo_ids"]]
+                    geo_idx = {vid: i for i, vid in enumerate(g_ids)}
+                    geo_curve_raw = z["geo_curve"].astype(np.float32)
+                    geo_curve_n = _l2_normalize_rows(geo_curve_raw)
+                    g_sc = z["geo_scalars"].astype(np.float32)
+                    g_std = g_sc.std(axis=0)
+                    g_std = np.where(g_std > 1e-6, g_std, 1.0).astype(np.float32)
+                    geo_scalars_n = (g_sc / g_std).astype(np.float32)
+                    if "geo_cal_mu" in z.files and "geo_cal_sd" in z.files:
+                        g_mu = z["geo_cal_mu"].astype(np.float32)
+                        g_sd = z["geo_cal_sd"].astype(np.float32)
+                        for i, cid in enumerate(cal_cats):
+                            if i < g_mu.size and i < g_sd.size:
+                                geo_cal_table[cid] = (float(g_mu[i]), float(g_sd[i]))
+                    has_geo = True
+
             # 按部位预计算融合属性画像并做 z 标准化 + [-3, 3] 截断 + L2 归一
             def _fuse_attr_row(vid: str, base_id: str) -> np.ndarray | None:
                 ii = attr_icon_idx.get(vid)
@@ -1242,6 +1426,11 @@ class _DualFactorCache:
             base_rows_by_cat: dict[str, list[np.ndarray]] = {}
             all_vids_by_cat: dict[str, list[tuple[str, np.ndarray]]] = {}
             cat_names: dict[str, str] = {}
+            attr_univ_raw: dict[str, np.ndarray] = {}
+            univ_cols = np.array(
+                [ci for ci, sc in enumerate(attr_scopes) if sc.startswith("universal")],
+                dtype=np.int32,
+            )
 
             for item in all_clothes:
                 cat_id = str(item.get("category_id") or "")
@@ -1258,6 +1447,8 @@ class _DualFactorCache:
                 if base_row is not None:
                     base_rows_by_cat.setdefault(cat_id, []).append(base_row)
                     all_vids_by_cat.setdefault(cat_id, []).append((base_id, base_row))
+                    if univ_cols.size > 0:
+                        attr_univ_raw[base_id] = base_row[univ_cols]
 
                 gu = item.get("glow_up")
                 if isinstance(gu, dict) and gu.get("id"):
@@ -1265,6 +1456,8 @@ class _DualFactorCache:
                     grow = _fuse_attr_row(gid, base_id)
                     if grow is not None:
                         all_vids_by_cat.setdefault(cat_id, []).append((gid, grow))
+                        if univ_cols.size > 0:
+                            attr_univ_raw[gid] = grow[univ_cols]
 
                 for ev in item.get("evolutions") or []:
                     if isinstance(ev, dict) and ev.get("id"):
@@ -1272,6 +1465,8 @@ class _DualFactorCache:
                         erow = _fuse_attr_row(eid, base_id)
                         if erow is not None:
                             all_vids_by_cat.setdefault(cat_id, []).append((eid, erow))
+                            if univ_cols.size > 0:
+                                attr_univ_raw[eid] = erow[univ_cols]
 
             attr_norm: dict[tuple[str, str], np.ndarray] = {}
             for cat_id, vid_rows in all_vids_by_cat.items():
@@ -1300,6 +1495,17 @@ class _DualFactorCache:
                 for row_i, (vid, _) in enumerate(vid_rows):
                     attr_norm[(cat_id, vid)] = z_norm[row_i]
 
+            attr_univ_norm: dict[str, np.ndarray] = {}
+            if attr_univ_raw and univ_cols.size > 0:
+                u_keys = list(attr_univ_raw.keys())
+                u_mat = np.stack([attr_univ_raw[k] for k in u_keys], axis=0).astype(np.float32)
+                u_mean = u_mat.mean(axis=0)
+                u_std = u_mat.std(axis=0)
+                u_std = np.where(u_std > 1e-6, u_std, 1.0).astype(np.float32)
+                u_zn = _l2_normalize_rows(np.clip((u_mat - u_mean) / u_std, -3.0, 3.0))
+                for idx_k, k in enumerate(u_keys):
+                    attr_univ_norm[k] = u_zn[idx_k]
+
             return cls(
                 blend_old=blend_old,
                 sem_icon=sem_icon,
@@ -1308,12 +1514,83 @@ class _DualFactorCache:
                 sem_detail=sem_detail,
                 sem_detail_idx=sem_detail_idx,
                 attr_norm=attr_norm,
+                attr_univ_raw=attr_univ_raw,
+                attr_univ_norm=attr_univ_norm,
+                attr_tag_zh=attr_tag_zh,
+                attr_tag_en=attr_tag_en,
+                attr_univ_cols=univ_cols,
                 cal_table=cal_table,
+                geo_cal_table=geo_cal_table,
                 weight_attr=w_attr,
                 weight_sem=w_sem,
+                weight_geo=w_geo,
+                has_geo=has_geo,
+                geo_idx=geo_idx,
+                geo_curve_raw=geo_curve_raw,
+                geo_curve_n=geo_curve_n,
+                geo_scalars_n=geo_scalars_n,
             )
         except Exception:
             return None
+
+    def get_sem_vec(self, vid: str, base_id: str) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        ii = self._sem_icon_idx.get(vid)
+        if ii is None:
+            ii = self._sem_icon_idx.get(base_id)
+        si = self._sem_icon[ii] if ii is not None else None
+        sg = self._sem_icon_gray[ii] if ii is not None else None
+        di = self._sem_detail_idx.get(base_id)
+        sd = self._sem_detail[di] if di is not None else None
+        return si, sg, sd
+
+    def get_attr_vec(self, vid: str, base_id: str, cat_id: str = "") -> np.ndarray | None:
+        if cat_id:
+            v = self._attr_norm.get((cat_id, vid))
+            if v is None:
+                v = self._attr_norm.get((cat_id, base_id))
+            if v is not None:
+                return v
+        v = self._attr_univ_norm.get(vid)
+        if v is None:
+            v = self._attr_univ_norm.get(base_id)
+        return v
+
+    def get_geo_raw(self, vid: str, base_id: str) -> tuple[np.ndarray | None, np.ndarray | None]:
+        if not self.has_geo or self._geo_curve_raw is None or self._geo_scalars_n is None:
+            return None, None
+        gi = self._geo_idx.get(vid)
+        if gi is None:
+            gi = self._geo_idx.get(base_id)
+        if gi is None:
+            return None, None
+        return self._geo_curve_raw[gi], self._geo_scalars_n[gi]
+
+    def score_sem_vecs(
+        self,
+        t_si: np.ndarray | None,
+        t_sg: np.ndarray | None,
+        t_sd: np.ndarray | None,
+        c_si: np.ndarray | None,
+        c_sg: np.ndarray | None,
+        c_sd: np.ndarray | None,
+        cat_id: str,
+    ) -> float:
+        score_sum = 0.0
+        w_sum = 0.0
+        if t_si is not None and c_si is not None:
+            score_sum += 0.5 * float(np.dot(t_si, c_si))
+            if t_sg is not None and c_sg is not None:
+                score_sum += 0.3 * float(np.dot(t_sg, c_sg))
+            w_sum += 0.8
+        if t_sd is not None and c_sd is not None:
+            score_sum += 0.2 * float(np.dot(t_sd, c_sd))
+            w_sum += 0.2
+        if w_sum <= 0.0:
+            return 0.5
+        raw_sem = score_sum / w_sum
+        cal = self._cal_table.get(cat_id)
+        mu, sd = (cal[0], cal[1]) if cal is not None else _SEM_CAL_FALLBACK
+        return _calibrate_score(raw_sem, mu, sd)
 
     def score_sem(
         self,
@@ -1323,25 +1600,9 @@ class _DualFactorCache:
         cand_base_id: str,
         cat_id: str,
     ) -> float:
-        score_sum = 0.0
-        w_sum = 0.0
-        ti = self._sem_icon_idx.get(target_vid)
-        ci = self._sem_icon_idx.get(cand_vid)
-        if ti is not None and ci is not None:
-            score_sum += 0.5 * float(np.dot(self._sem_icon[ti], self._sem_icon[ci]))
-            score_sum += 0.3 * float(np.dot(self._sem_icon_gray[ti], self._sem_icon_gray[ci]))
-            w_sum += 0.8
-        td = self._sem_detail_idx.get(target_base_id)
-        cd = self._sem_detail_idx.get(cand_base_id)
-        if td is not None and cd is not None:
-            score_sum += 0.2 * float(np.dot(self._sem_detail[td], self._sem_detail[cd]))
-            w_sum += 0.2
-        if w_sum <= 0.0:
-            return 0.5
-        raw_sem = score_sum / w_sum
-        cal = self._cal_table.get(cat_id)
-        mu, sd = (cal[0], cal[1]) if cal is not None else _SEM_CAL_FALLBACK
-        return _calibrate_score(raw_sem, mu, sd)
+        t_si, t_sg, t_sd = self.get_sem_vec(target_vid, target_base_id)
+        c_si, c_sg, c_sd = self.get_sem_vec(cand_vid, cand_base_id)
+        return self.score_sem_vecs(t_si, t_sg, t_sd, c_si, c_sg, c_sd, cat_id)
 
     def score_attr(
         self,
@@ -1350,19 +1611,116 @@ class _DualFactorCache:
         cand_vid: str,
         cand_base_id: str,
         cat_id: str,
+        cross_category: bool = False,
     ) -> float:
-        t_vec = self._attr_norm.get((cat_id, target_vid))
-        if t_vec is None:
-            t_vec = self._attr_norm.get((cat_id, target_base_id))
-        c_vec = self._attr_norm.get((cat_id, cand_vid))
-        if c_vec is None:
-            c_vec = self._attr_norm.get((cat_id, cand_base_id))
-        if t_vec is None or c_vec is None:
+        if cross_category:
+            t_vec = self._attr_univ_norm.get(target_vid)
+            if t_vec is None:
+                t_vec = self._attr_univ_norm.get(target_base_id)
+            c_vec = self._attr_univ_norm.get(cand_vid)
+            if c_vec is None:
+                c_vec = self._attr_univ_norm.get(cand_base_id)
+        else:
+            t_vec = self.get_attr_vec(target_vid, target_base_id, cat_id)
+            c_vec = self.get_attr_vec(cand_vid, cand_base_id, cat_id)
+        if t_vec is None or c_vec is None or t_vec.shape != c_vec.shape:
             return 0.5
         raw_attr = float(np.dot(t_vec, c_vec))
         cal = self._cal_table.get(cat_id)
         mu, sd = (cal[2], cal[3]) if cal is not None else _ATTR_CAL_FALLBACK
         return _calibrate_score(raw_attr, mu, sd)
+
+    def score_geo_vecs(
+        self,
+        t_curve_n: np.ndarray | None,
+        t_sc_n: np.ndarray | None,
+        c_curve_n: np.ndarray | None,
+        c_sc_n: np.ndarray | None,
+        cat_id: str,
+    ) -> float:
+        if t_curve_n is None or c_curve_n is None:
+            return 0.5
+        curve_sim = float(np.dot(t_curve_n, c_curve_n))
+        if t_sc_n is not None and c_sc_n is not None:
+            l1 = float(np.mean(np.abs(t_sc_n - c_sc_n)))
+            raw_geo = 0.7 * curve_sim + 0.3 * math.exp(-l1)
+        else:
+            raw_geo = curve_sim
+        mu, sd = self._geo_cal_table.get(cat_id, _GEO_CAL_FALLBACK)
+        return _calibrate_score(raw_geo, mu, sd)
+
+    def score_geo(
+        self,
+        target_vid: str,
+        target_base_id: str,
+        cand_vid: str,
+        cand_base_id: str,
+        cat_id: str,
+    ) -> float:
+        if not self.has_geo or self._geo_curve_n is None or self._geo_scalars_n is None:
+            return 0.5
+        ti = self._geo_idx.get(target_vid)
+        if ti is None:
+            ti = self._geo_idx.get(target_base_id)
+        ci = self._geo_idx.get(cand_vid)
+        if ci is None:
+            ci = self._geo_idx.get(cand_base_id)
+        if ti is None or ci is None:
+            return 0.5
+        return self.score_geo_vecs(
+            self._geo_curve_n[ti],
+            self._geo_scalars_n[ti],
+            self._geo_curve_n[ci],
+            self._geo_scalars_n[ci],
+            cat_id,
+        )
+
+    def score_components(
+        self,
+        raw_total: float,
+        target_vid: str,
+        target_base_id: str,
+        cand_vid: str,
+        cand_base_id: str,
+        cat_id: str,
+        outer_weights: dict[str, Any] | None = None,
+        cross_category: bool = False,
+    ) -> dict[str, float]:
+        s_attr = self.score_attr(target_vid, target_base_id, cand_vid, cand_base_id, cat_id, cross_category=cross_category)
+        s_sem = self.score_sem(target_vid, target_base_id, cand_vid, cand_base_id, cat_id)
+        s_geo = self.score_geo(target_vid, target_base_id, cand_vid, cand_base_id, cat_id)
+        w_old, w_attr, w_sem, w_geo = _normalize_outer_weights(
+            outer_weights,
+            (self.blend_old, self.weight_attr, self.weight_sem, self.weight_geo),
+        )
+        final = w_old * float(raw_total) + w_attr * s_attr + w_sem * s_sem + w_geo * s_geo
+        return {
+            "final": float(final),
+            "attr": float(s_attr),
+            "sem": float(s_sem),
+            "geo": float(s_geo),
+        }
+
+    def attr_cosine_univ(self, vid_a: str, base_a: str, vid_b: str, base_b: str) -> float:
+        va = self._attr_univ_norm.get(vid_a)
+        if va is None:
+            va = self._attr_univ_norm.get(base_a)
+        vb = self._attr_univ_norm.get(vid_b)
+        if vb is None:
+            vb = self._attr_univ_norm.get(base_b)
+        if va is None or vb is None:
+            return 0.5
+        return float(np.clip((float(np.dot(va, vb)) + 1.0) * 0.5, 0.0, 1.0))
+
+    def tag_label_for_univ_idx(self, univ_pos: int) -> str:
+        if 0 <= univ_pos < self._attr_univ_cols.size:
+            orig_ci = int(self._attr_univ_cols[univ_pos])
+            lang = get_active_ui_lang()
+            if lang == "en" and orig_ci < len(self._attr_tag_en) and self._attr_tag_en[orig_ci]:
+                return self._attr_tag_en[orig_ci]
+            if orig_ci < len(self._attr_tag_zh) and self._attr_tag_zh[orig_ci]:
+                return self._attr_tag_zh[orig_ci]
+        return ui_text("轮廓细节", "輪廓細節", "silhouette", "シルエット")
 
     def rerank_score(
         self,
@@ -1372,13 +1730,11 @@ class _DualFactorCache:
         cand_vid: str,
         cand_base_id: str,
         cat_id: str,
+        outer_weights: dict[str, Any] | None = None,
     ) -> float:
-        total = self.blend_old * float(raw_total)
-        for factor in self.outer_factors:
-            total += factor.weight * factor.score_fn(
-                target_vid, target_base_id, cand_vid, cand_base_id, cat_id
-            )
-        return total
+        return self.score_components(
+            raw_total, target_vid, target_base_id, cand_vid, cand_base_id, cat_id, outer_weights=outer_weights
+        )["final"]
 
 
 class SubstituteRecommender:
@@ -1664,17 +2020,28 @@ class SubstituteRecommender:
                 )
         return variants
 
-    def _shape_similarity(self, v1: dict[str, np.ndarray], v2: dict[str, np.ndarray]) -> float:
+    def _shape_similarity(
+        self,
+        v1: dict[str, np.ndarray],
+        v2: dict[str, np.ndarray],
+        ar_scale_ratio: float = 1.0,
+    ) -> float:
         """版型轮廓核心匹配：融合 62 维多向几何剖面 + 20×20 实心剪影与外轮廓边界 + 长宽比/尺幅硬约束。"""
-        diff = (v1["geo"] - v2["geo"]) / self._geo_scale
+        if abs(ar_scale_ratio - 1.0) > 1e-3 and ar_scale_ratio > 0.05:
+            g1 = v1["geo"].copy()
+            # geo[0] = log(bh/bw) * 1.55; scaling width/height by sx/sy scales bh/bw by 1/(sx/sy)
+            g1[0] = g1[0] + 1.55 * math.log(1.0 / ar_scale_ratio)
+        else:
+            g1 = v1["geo"]
+        diff = (g1 - v2["geo"]) / self._geo_scale
         geo_dist = float(np.sqrt(np.mean(diff * diff)))
         s_geo = math.exp(-0.56 * geo_dist * geo_dist)
 
         s_sil = float(np.clip(np.dot(v1["sil"], v2["sil"]), 0.0, 1.0))
 
         # 长宽比 & 占空尺幅双重软门控（严防长短/大小悬殊的误推）
-        ar_diff = abs(float(v1["geo"][0] - v2["geo"][0])) / 1.55
-        sc_diff = abs(float(v1["geo"][2] - v2["geo"][2])) / 1.40
+        ar_diff = abs(float(g1[0] - v2["geo"][0])) / 1.55
+        sc_diff = abs(float(g1[2] - v2["geo"][2])) / 1.40
         prop_gate = math.exp(-0.68 * ar_diff * ar_diff - 1.4 * sc_diff * sc_diff)
 
         return float(np.clip((0.54 * s_sil + 0.46 * s_geo) * (0.68 + 0.32 * prop_gate), 0.0, 1.0))
@@ -2014,18 +2381,366 @@ class SubstituteRecommender:
             f"原件をそのまま使う場合は、解放済みパレット「{p_join_zh}」の近い色を試せます。",
         )
 
+    def _score_to_pct(self, raw_s: float) -> int:
+        return int(round(np.clip(18.0 + float(raw_s) * 94.0, 32.0, 98.0)))
+
+    def _thumb_for(self, vid: str, cid: str) -> str:
+        if has_image("clothes", f"{vid}.webp"):
+            return f"/images/clothes/{vid}.webp"
+        if has_image("clothes", f"{cid}.webp"):
+            return f"/images/clothes/{cid}.webp"
+        return ""
+
+    def _dominant_lab_for(self, vid: str, base_id: str, is_hair: bool = False) -> np.ndarray | None:
+        v = self._get_vis(vid, is_hair=is_hair) or self._get_vis(base_id, is_hair=is_hair)
+        if v is not None and v["dom_lab"].shape[0] > 0:
+            return v["dom_lab"][0]
+        return None
+
+    def _pair_coordination(
+        self,
+        vid_a: str,
+        base_a: str,
+        vid_b: str,
+        base_b: str,
+        dual_cache: _DualFactorCache | None,
+    ) -> float:
+        """C2/C4 pairwise coordination: 0.5*CIELAB hue coord + 0.5*attr cosine."""
+        lab_a = self._dominant_lab_for(vid_a, base_a)
+        lab_b = self._dominant_lab_for(vid_b, base_b)
+        c_score = _hue_coord_sim(lab_a, lab_b)
+        a_score = dual_cache.attr_cosine_univ(vid_a, base_a, vid_b, base_b) if dual_cache is not None else 0.5
+        return 0.5 * c_score + 0.5 * a_score
+
+    def _build_entry_dye_and_rarity(
+        self,
+        cand_full: dict[str, Any],
+        my_rec: dict[str, Any],
+        target_rarity: int,
+        desired_colors: list[dict[str, Any]],
+        use_dye_target: bool,
+    ) -> tuple[float, float, str, list[str]]:
+        cand_rarity = _rarity_num(cand_full.get("version") or cand_full.get("rarity"))
+        r_diff = abs(target_rarity - cand_rarity)
+        s_rarity = 1.0 if r_diff == 0 else (0.78 if r_diff == 1 else (0.48 if r_diff == 2 else 0.25))
+
+        cand_suit_obj = cand_full.get("suit")
+        cand_suit_completed = bool(
+            isinstance(cand_suit_obj, dict)
+            and str(cand_suit_obj.get("id", "")) in self.wardrobe_store.completed_suit_ids
+        )
+        my_glowed = bool(my_rec.get("glowed_up"))
+        my_evo = int(my_rec.get("evolution_stage", 0) or 0)
+        cand_evs = cand_full.get("evolutions") or []
+        cand_max_evo = max((int(e.get("stage", 0) or 0) for e in cand_evs if isinstance(e, dict)), default=0)
+        cand_dyeable = bool(cand_full.get("dyeable"))
+        has_free_slider = bool(cand_dyeable and cand_max_evo >= 3 and my_evo >= cand_max_evo)
+
+        unlocked_metas: list[dict[str, Any]] = []
+        unlocked_labs: np.ndarray | None = None
+        if cand_dyeable and not has_free_slider:
+            unlocked_metas, unlocked_labs = self._collect_unlocked_swatches(
+                cand_full, cand_suit_completed, my_glowed, my_evo, cand_max_evo
+            )
+
+        if cand_dyeable:
+            s_dye_reach, dye_hint_text, dye_pal_names = self._match_unlocked_palettes(
+                desired_colors,
+                unlocked_metas,
+                unlocked_labs,
+                has_free_slider,
+                slider_score=0.95 if use_dye_target else 0.85,
+            )
+            cand_dye_areas = int(cand_full.get("dye_area_count") or 0)
+            if cand_dye_areas >= 5:
+                dye_area_mult = 1.00
+            elif cand_dye_areas >= 3:
+                dye_area_mult = 0.97
+            elif cand_dye_areas == 2:
+                dye_area_mult = 0.92
+            else:
+                dye_area_mult = 0.86
+            s_dye_reach *= dye_area_mult
+        else:
+            s_dye_reach, dye_hint_text, dye_pal_names = 0.0, "", []
+
+        return s_rarity, s_dye_reach, dye_hint_text, dye_pal_names
+
+    def _prefilter_by_dual_geo(
+        self,
+        target_vid: str,
+        target_base_id: str,
+        target_cat_id: str,
+        cand_cat_ids: set[str],
+        exclude_ids: set[str],
+        dual_cache: _DualFactorCache | None,
+        top_n: int = CROSS_PREFILTER_K,
+        t_curve_override: np.ndarray | None = None,
+        t_attr_override: np.ndarray | None = None,
+        t_sem_override: tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None] | None = None,
+    ) -> list[tuple[float, str, dict[str, Any], dict[str, Any], dict[str, Any]]]:
+        """Pre-filter owned items in cand_cat_ids by dual + geo score, returning top_n."""
+        scored_pre: list[tuple[float, str, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+        t_si, t_sg, t_sd = t_sem_override if t_sem_override is not None else (
+            dual_cache.get_sem_vec(target_vid, target_base_id) if dual_cache else (None, None, None)
+        )
+        t_attr = t_attr_override if t_attr_override is not None else (
+            dual_cache.get_attr_vec(target_vid, target_base_id, "") if dual_cache else None
+        )
+        t_curve_n: np.ndarray | None = None
+        t_sc_n: np.ndarray | None = None
+        if t_curve_override is not None:
+            norm = float(np.linalg.norm(t_curve_override))
+            t_curve_n = (t_curve_override / max(norm, 1e-8)).astype(np.float32)
+        elif dual_cache is not None and dual_cache.has_geo:
+            raw_c, sc_n = dual_cache.get_geo_raw(target_vid, target_base_id)
+            if raw_c is not None:
+                norm = float(np.linalg.norm(raw_c))
+                t_curve_n = (raw_c / max(norm, 1e-8)).astype(np.float32)
+                t_sc_n = sc_n
+
+        for cand_base_id, my_rec in self.wardrobe_store.my_by_id.items():
+            if cand_base_id in exclude_ids:
+                continue
+            cand_full = self.wardrobe_store.all_by_id.get(cand_base_id)
+            if not cand_full:
+                continue
+            if str(cand_full.get("category_id") or "") not in cand_cat_ids:
+                continue
+            owned_variants = self._owned_variants_for(cand_full, my_rec)
+            if not owned_variants:
+                continue
+            vinfo = owned_variants[0]
+            vid = vinfo["vid"]
+            if dual_cache is not None:
+                c_attr = dual_cache.get_attr_vec(vid, cand_base_id, "")
+                if t_attr is not None and c_attr is not None and t_attr.shape == c_attr.shape:
+                    cal = dual_cache._cal_table.get(target_cat_id)
+                    mu, sd = (cal[2], cal[3]) if cal is not None else _ATTR_CAL_FALLBACK
+                    s_attr = _calibrate_score(float(np.dot(t_attr, c_attr)), mu, sd)
+                else:
+                    s_attr = 0.5
+                c_si, c_sg, c_sd = dual_cache.get_sem_vec(vid, cand_base_id)
+                s_sem = dual_cache.score_sem_vecs(t_si, t_sg, t_sd, c_si, c_sg, c_sd, target_cat_id)
+                if dual_cache.has_geo and t_curve_n is not None:
+                    c_raw, c_sc = dual_cache.get_geo_raw(vid, cand_base_id)
+                    if c_raw is not None:
+                        cn = float(np.linalg.norm(c_raw))
+                        c_curve_n = (c_raw / max(cn, 1e-8)).astype(np.float32)
+                        s_geo = dual_cache.score_geo_vecs(t_curve_n, t_sc_n, c_curve_n, c_sc, target_cat_id)
+                    else:
+                        s_geo = 0.5
+                else:
+                    s_geo = 0.5
+                pre_s = 0.45 * s_attr + 0.30 * s_sem + 0.25 * s_geo
+            else:
+                pre_s = 0.5
+            scored_pre.append((pre_s, cand_base_id, cand_full, my_rec, vinfo))
+        scored_pre.sort(key=lambda x: -x[0])
+        return scored_pre[:top_n]
+
+    def _serialize_item(
+        self,
+        idx_rank: int,
+        entry: dict[str, Any],
+        target_cat_name: str,
+        dual_cache: _DualFactorCache | None,
+        use_dye_target: bool,
+        custom_hints: list[str],
+    ) -> dict[str, Any]:
+        vinfo = entry["vinfo"]
+        cfull = entry["cand_full"]
+        vid = vinfo["vid"]
+        cid = entry["cand_base_id"]
+        thumb_url = self._thumb_for(vid, cid)
+        raw_s = float(entry["final_score"])
+        match_pct = self._score_to_pct(raw_s)
+        kind = str(entry.get("kind") or "same")
+        penalty = float(entry.get("penalty", 1.0))
+
+        reasons: list[str] = []
+        if kind == "same":
+            if entry["s_shape"] >= 0.78:
+                reasons.append(ui_text("版型轮廓高度相似", "版型輪廓高度相似", "Very similar silhouette", "シルエットが非常に近い"))
+            elif entry["s_shape"] >= 0.64:
+                reasons.append(ui_text("版型轮廓接近", "版型輪廓接近", "Similar silhouette", "シルエットが近い"))
+            if entry["s_struct"] >= 0.66:
+                reasons.append(ui_text("剪裁与光影层次相近", "剪裁與光影層次相近", "Similar cut & shading", "カッティング・質感が近い"))
+            elif entry["s_struct"] >= 0.54 and len(reasons) < 2:
+                reasons.append(ui_text("结构细节接近", "結構細節接近", "Similar details", "ディテールが近い"))
+        elif kind == "cross":
+            reasons.append(ui_text("跨部位替代参考", "跨部位替代參考", "Cross-slot substitute", "別部位からの代替候補"))
+        elif kind == "one_for_two":
+            reasons.append(ui_text("一件连衣裙可覆盖上装+下装", "一件連身裙可覆蓋上裝+下裝", "Single dress covers Top+Bottom", "ワンピース1着で上下をカバー"))
+        elif kind == "two_for_one":
+            reasons.append(ui_text("上装+下装组合替代连衣裙", "上裝+下裝組合替代連身裙", "Top+Bottom combo replaces Dress", "上下セットでワンピースを代替"))
+        elif kind == "combo":
+            cr = entry.get("combo_reason") or ""
+            if cr:
+                reasons.append(cr)
+
+        if entry.get("use_dye_advice") and entry.get("dye_pal_names"):
+            p0 = entry["dye_pal_names"][0]
+            if p0 in ("自由调色盘", "自由調色盤", "Free Palette", "自由パレット"):
+                reasons.append(ui_text("满进可自由调色", "滿進可自由調色", "Free dye available", "完凸・自由調色可"))
+            else:
+                reasons.append(ui_text(f"可染「{p0}」", f"可染「{p0}」", f"Dyeable: {p0}", f"染色可「{p0}」"))
+        elif entry.get("s_color_nat", 0.0) >= 0.72:
+            vl = vinfo["variant_label"]
+            reasons.append(ui_text(f"{vl}配色相近", f"{vl}配色相近", "Close natural color", "元の色味が近い"))
+
+        if len(reasons) < 2 and entry.get("s_rarity", 0.0) >= 0.99:
+            r_str = get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else ""
+            if r_str:
+                reasons.append(ui_text(f"同{r_str}精细度", f"同{r_str}精細度", "Same rarity tier", "同レアリティ帯"))
+
+        has_cache = dual_cache is not None
+        out: dict[str, Any] = {
+            "rank": idx_rank,
+            "kind": kind,
+            "covers": list(entry.get("covers") or []),
+            "items": list(entry.get("items") or [vid]),
+            "penalty": round(penalty, 4),
+            "id_str": vid,
+            "base_id": cid,
+            "name": vinfo["name"],
+            "base_name": str(cfull.get("name") or ""),
+            "variant_type": vinfo["variant_type"],
+            "variant_label": vinfo["variant_label"],
+            "variant_stamp": vinfo["variant_stamp"],
+            "category_name": str(cfull.get("category_name") or target_cat_name),
+            "category_id": str(cfull.get("category_id") or ""),
+            "rarity_str": get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else "",
+            "style_zh": entry.get("cand_style", ""),
+            "tags_zh": entry.get("cand_tags", []),
+            "suit_name": entry.get("cand_suit_name", ""),
+            "thumb_url": thumb_url,
+            "onbody_url": f"/images/details/{cid}.webp",
+            "final_score": round(raw_s, 6),
+            "match_pct": match_pct,
+            "dye_advice_text": entry.get("dye_advice_text", ""),
+            "reasons": reasons[:3],
+            "custom_hints": list(custom_hints) if custom_hints else [],
+            "in_slots": list(entry.get("in_slots") or []),
+            "scores": {
+                "shape": round(float(entry.get("s_shape", 0.0)), 4),
+                "struct": round(float(entry.get("s_struct", 0.0)), 4),
+                "color": round(float(entry.get("s_color", 0.0)), 4),
+                "attr": round(float(entry["s_attr"]), 4) if (has_cache and entry.get("s_attr") is not None) else None,
+                "sem": round(float(entry["s_sem"]), 4) if (has_cache and entry.get("s_sem") is not None) else None,
+                "geo": round(float(entry["s_geo"]), 4) if (has_cache and entry.get("s_geo") is not None) else None,
+                "dye": round(float(entry["s_dye"]), 4) if (use_dye_target and entry.get("s_dye") is not None) else None,
+            },
+        }
+        if entry.get("pair_items"):
+            out["pair_items"] = entry["pair_items"]
+        if entry.get("combo_reason"):
+            out["combo_reason"] = entry["combo_reason"]
+        return out
+
+    def _build_slots(
+        self,
+        pool_entries: list[dict[str, Any]],
+        top_k: int,
+        refresh_seed: int,
+        dual_cache: _DualFactorCache | None,
+        use_dye_target: bool,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+        """Build fixed-order slots (A1) with deterministic refresh band rotation (A2)."""
+        overall_sorted = sorted(pool_entries, key=lambda x: -float(x["final_score"]))
+        refresh_cycled = False
+        if not overall_sorted:
+            return [], [], False
+
+        cutoff_idx = min(top_k, len(overall_sorted)) - 1
+        cutoff_score = float(overall_sorted[cutoff_idx]["final_score"])
+        band = [e for e in overall_sorted if float(e["final_score"]) >= cutoff_score - _REFRESH_BAND_DELTA]
+
+        if refresh_seed > 0 and len(band) > 1:
+            if len(band) > top_k:
+                cycle_len = len(band) - top_k + 1
+                shift = refresh_seed % cycle_len
+                if shift == 0:
+                    refresh_cycled = True
+                overall_top = band[shift : shift + top_k]
+            else:
+                cycle_len = len(band)
+                shift = refresh_seed % cycle_len
+                if shift == 0:
+                    refresh_cycled = True
+                overall_top = (band[shift:] + band[:shift])[:top_k]
+        else:
+            overall_top = overall_sorted[:top_k]
+
+        slot_defs: list[tuple[str, list[dict[str, Any]]]] = [
+            ("overall", overall_top),
+            ("shape", sorted(pool_entries, key=lambda x: (-float(x.get("s_shape", 0.0)), -float(x["final_score"])))[:top_k]),
+            ("color", sorted(pool_entries, key=lambda x: (-float(x.get("s_color", 0.0)), -float(x["final_score"])))[:top_k]),
+        ]
+        if dual_cache is not None:
+            slot_defs.append(("attr", sorted(pool_entries, key=lambda x: (-float(x.get("s_attr", 0.5)), -float(x["final_score"])))[:top_k]))
+            slot_defs.append(("sem", sorted(pool_entries, key=lambda x: (-float(x.get("s_sem", 0.5)), -float(x["final_score"])))[:top_k]))
+            if dual_cache.has_geo:
+                slot_defs.append(("geo", sorted(pool_entries, key=lambda x: (-float(x.get("s_geo", 0.5)), -float(x["final_score"])))[:top_k]))
+        if use_dye_target:
+            dye_qual = [e for e in pool_entries if float(e.get("s_dye", 0.0)) >= 0.50 or e.get("use_dye_advice")]
+            if dye_qual:
+                slot_defs.append(("dye", sorted(dye_qual, key=lambda x: (-float(x.get("s_dye", 0.0)), -float(x["final_score"])))[:top_k]))
+
+        # Populate cross-slot badges
+        def _entry_key(e: dict[str, Any]) -> str:
+            return f"{e.get('kind', 'same')}:{'+'.join(e.get('items') or [e['vinfo']['vid']])}"
+
+        key_slots: dict[str, list[str]] = {}
+        for skey, s_list in slot_defs:
+            for e in s_list:
+                ek = _entry_key(e)
+                arr = key_slots.setdefault(ek, [])
+                if skey not in arr:
+                    arr.append(skey)
+        for e in pool_entries:
+            e["in_slots"] = list(key_slots.get(_entry_key(e), []))
+
+        return slot_defs, overall_top, refresh_cycled
+
     def recommend(
         self,
         target_item: dict[str, Any],
         top_k: int = 10,
         weights: dict[str, Any] | None = None,
+        outer_weights: dict[str, Any] | None = None,
+        refresh_seed: int = 0,
+        allow_cross: bool = True,
+        partner_item: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """为红框/黄框服装部件从个人衣柜推荐 Top-K 双视角平替（支持玩家自定义各因子权重）。"""
+        """为红框/黄框服装部件从个人衣柜推荐 Top-K 双视角平替（支持外层多因子权重、分槽、刷新轮换、饰品自定义、三档跨部位）。"""
         self._ensure_ready()
         top_k = max(1, min(36, int(10 if top_k is None else top_k)))
+        refresh_seed = max(0, int(refresh_seed or 0))
+        allow_cross = bool(allow_cross)
 
         if target_item.get("is_makeup"):
-            return {"ok": False, "items": []}
+            return {"ok": False, "items": [], "slots": []}
+
+        if target_item.get("is_hidden_in_outfit"):
+            return {
+                "ok": True,
+                "hidden": True,
+                "target": {
+                    "id_str": str(target_item.get("id_str") or target_item.get("id") or ""),
+                    "base_id": str(target_item.get("base_id") or ""),
+                    "name": target_item.get("name") or "",
+                    "category_name": target_item.get("category_name") or "",
+                    "match_status": "hidden",
+                    "match_label": ui_text("原搭配已隐藏", "原搭配已隱藏", "Hidden in outfit", "元コーデで非表示"),
+                    "thumb_url": target_item.get("thumb_url") or "",
+                },
+                "items": [],
+                "slots": [],
+                "combo_items": [],
+                "total_candidates": 0,
+                "message": ui_text("原搭配已隐藏该部件，无需平替。", "原搭配已隱藏該部件，無需平替。", "Hidden in original outfit; no substitute needed.", "元コーデで非表示のため代替不要です。"),
+            }
 
         target_vid = str(target_item.get("id_str") or target_item.get("id") or "")
         target_base_id = str(target_item.get("base_id") or target_vid)
@@ -2035,6 +2750,7 @@ class SubstituteRecommender:
                 "ok": False,
                 "error": "总图鉴库中未收录该部件，暂无法计算平替。",
                 "items": [],
+                "slots": [],
             }
 
         target_base_id = str(target_full["id"])
@@ -2046,6 +2762,17 @@ class SubstituteRecommender:
         target_tag_set = set(target_tags)
         target_rarity = _rarity_num(target_full.get("version") or target_full.get("rarity"))
         match_status = str(target_item.get("match_status") or "red")
+
+        # A4: accessory scale aspect-ratio adjustment & hints
+        ar_scale_ratio = 1.0
+        raw_cust = target_item.get("custom_raw")
+        if isinstance(raw_cust, dict):
+            sc_arr = raw_cust.get("scale")
+            if isinstance(sc_arr, (list, tuple)) and len(sc_arr) >= 2:
+                sx, sy = float(sc_arr[0]), float(sc_arr[1])
+                if sx > 0.05 and sy > 0.05 and abs(sx - sy) > 1e-3:
+                    ar_scale_ratio = sx / sy
+        custom_hints = _build_custom_hints(target_item)
 
         target_vis = self._get_vis(target_vid, is_hair=is_hair) or self._get_vis(target_base_id, is_hair=is_hair)
         target_ob = self._get_onbody(target_base_id)
@@ -2084,7 +2811,7 @@ class SubstituteRecommender:
             if my_self_rec:
                 self_dye_hint = self._compute_self_dye_fallback_text(target_full, my_self_rec, target_item)
 
-        # 权重分配：支持玩家在「设置」中自由调节，默认保持视觉观感主导（版型 > 色盘 > 星级，属性标签=0）
+        # 权重分配
         use_custom_w = False
         if isinstance(weights, dict):
             u_shape = max(0.0, min(100.0, float(weights.get("shape", DEFAULT_MATCH_WEIGHTS["shape"]))))
@@ -2128,7 +2855,6 @@ class SubstituteRecommender:
                 )
 
         excl_pairs = MUTUALLY_EXCLUSIVE_SUBTYPES.get(target_cat_id, [])
-
         scored: list[dict[str, Any]] = []
         total_candidates = 0
 
@@ -2146,7 +2872,6 @@ class SubstituteRecommender:
             if not owned_variants:
                 continue
 
-            # 形制互斥保护（仅防裙/裤、伞/玩偶、眼镜/面具等明显形制冲突）
             cand_gset = self._guard_sets.get(cand_base_id, set())
             subtype_gate = 1.0
             for a_sub, b_sub in excl_pairs:
@@ -2156,12 +2881,10 @@ class SubstituteRecommender:
                     subtype_gate = 0.66
                     break
 
-            # 弱属性：星级精细度参考
-            cand_rarity = _rarity_num(cand_full.get("version") or cand_full.get("rarity"))
-            r_diff = abs(target_rarity - cand_rarity)
-            s_rarity = 1.0 if r_diff == 0 else (0.78 if r_diff == 1 else (0.48 if r_diff == 2 else 0.25))
+            s_rarity, s_dye_reach, dye_hint_text, dye_pal_names = self._build_entry_dye_and_rarity(
+                cand_full, my_rec, target_rarity, desired_colors, use_dye_target
+            )
 
-            # 可选属性/标签相似度（默认权重为 0，仅在玩家主动调高时参与排序）
             cand_style = str(cand_full.get("style_zh") or "")
             cand_tags = list(cand_full.get("tags_zh") or format_tags(cand_full.get("tag_ids")))
             if w_st > 0.0:
@@ -2177,62 +2900,18 @@ class SubstituteRecommender:
             else:
                 s_style_tag = 0.0
 
-            # 已解锁色盘可达性
-            cand_suit_obj = cand_full.get("suit")
-            cand_suit_completed = bool(
-                isinstance(cand_suit_obj, dict)
-                and str(cand_suit_obj.get("id", "")) in self.wardrobe_store.completed_suit_ids
-            )
-            my_glowed = bool(my_rec.get("glowed_up"))
-            my_evo = int(my_rec.get("evolution_stage", 0) or 0)
-            cand_evs = cand_full.get("evolutions") or []
-            cand_max_evo = max((int(e.get("stage", 0) or 0) for e in cand_evs if isinstance(e, dict)), default=0)
-            cand_dyeable = bool(cand_full.get("dyeable"))
-            has_free_slider = bool(cand_dyeable and cand_max_evo >= 3 and my_evo >= cand_max_evo)
-
-            unlocked_metas: list[dict[str, Any]] = []
-            unlocked_labs: np.ndarray | None = None
-            if cand_dyeable and not has_free_slider:
-                unlocked_metas, unlocked_labs = self._collect_unlocked_swatches(
-                    cand_full, cand_suit_completed, my_glowed, my_evo, cand_max_evo
-                )
-
-            if cand_dyeable:
-                s_dye_reach, dye_hint_text, dye_pal_names = self._match_unlocked_palettes(
-                    desired_colors,
-                    unlocked_metas,
-                    unlocked_labs,
-                    has_free_slider,
-                    slider_score=0.95 if use_dye_target else 0.85,
-                )
-                # 按可染区数量轻微加权，优先推荐大面积可染部件
-                cand_dye_areas = int(cand_full.get("dye_area_count") or 0)
-                if cand_dye_areas >= 5:
-                    dye_area_mult = 1.00
-                elif cand_dye_areas >= 3:
-                    dye_area_mult = 0.97
-                elif cand_dye_areas == 2:
-                    dye_area_mult = 0.92
-                else:
-                    dye_area_mult = 0.86
-                s_dye_reach *= dye_area_mult
-            else:
-                s_dye_reach, dye_hint_text, dye_pal_names = 0.0, "", []
-
-            # 上身实拍双视角版型与剪裁结构相似度（同基础件全形态共享同一 3D 上身版型）
             cand_ob = self._get_onbody(cand_base_id)
             has_ob_pair = target_ob is not None and cand_ob is not None
             s_ob_shape = self._onbody_shape_similarity(target_ob, cand_ob) if has_ob_pair else 0.0
             s_ob_struct = self._onbody_structure_similarity(target_ob, cand_ob) if has_ob_pair else 0.0
 
-            # 在该部件所有已拥有形态中择优
             best_v_entry: dict[str, Any] | None = None
             best_v_score = -1.0
 
             for vinfo in owned_variants:
                 cvis = self._get_vis(vinfo["vid"], is_hair=is_hair) or self._get_vis(cand_base_id, is_hair=is_hair)
                 if target_vis is not None and cvis is not None:
-                    s_ic_shape = self._shape_similarity(target_vis, cvis)
+                    s_ic_shape = self._shape_similarity(target_vis, cvis, ar_scale_ratio=ar_scale_ratio)
                     s_ic_struct = self._structure_similarity(target_vis, cvis)
                     if has_ob_pair:
                         s_shape = 0.56 * s_ob_shape + 0.44 * s_ic_shape
@@ -2267,7 +2946,6 @@ class SubstituteRecommender:
                     use_dye_advice = bool(dye_hint_text and s_color_nat < 0.62 and dye_eff > s_color_nat + 0.10)
                     s_color = max(s_color_nat, dye_eff)
 
-                # 版型-色彩协同门控：防止版型差距大但恰好解锁了同一个常见色盘的部件强行冲到前排
                 if use_dye_target and w_shape > 0.15:
                     s_color_eff = s_color * (0.62 + 0.38 * s_shape)
                 else:
@@ -2284,6 +2962,10 @@ class SubstituteRecommender:
                 if raw_total > best_v_score:
                     best_v_score = raw_total
                     best_v_entry = {
+                        "kind": "same",
+                        "covers": [target_base_id],
+                        "items": [vinfo["vid"]],
+                        "penalty": 1.0,
                         "vinfo": vinfo,
                         "cvis": cvis,
                         "raw_total": raw_total,
@@ -2293,6 +2975,7 @@ class SubstituteRecommender:
                         "s_color_nat": s_color_nat,
                         "s_rarity": s_rarity,
                         "s_style_tag": s_style_tag,
+                        "s_dye": s_dye_reach if use_dye_target else None,
                         "use_dye_advice": use_dye_advice,
                         "dye_advice_text": dye_hint_text if use_dye_advice else "",
                         "dye_pal_names": dye_pal_names if use_dye_advice else [],
@@ -2301,6 +2984,7 @@ class SubstituteRecommender:
             if best_v_entry is None:
                 continue
 
+            cand_suit_obj = cand_full.get("suit")
             best_v_entry["cand_base_id"] = cand_base_id
             best_v_entry["cand_full"] = cand_full
             best_v_entry["cand_style"] = cand_style
@@ -2309,46 +2993,25 @@ class SubstituteRecommender:
             best_v_entry["cand_suit_name"] = str(cand_suit_obj.get("name", "")) if isinstance(cand_suit_obj, dict) else ""
             scored.append(best_v_entry)
 
-        if not scored:
-            return {
-                "ok": True,
-                "target": {
-                    "id_str": target_vid,
-                    "base_id": target_base_id,
-                    "name": target_item.get("name") or target_full.get("name") or "",
-                    "category_name": target_cat_name,
-                    "style_zh": target_style,
-                    "tags_zh": target_tags,
-                    "match_status": match_status,
-                    "is_dyed": is_dyed,
-                    "thumb_url": target_item.get("thumb_url") or "",
-                },
-                "self_dye_hint": self_dye_hint,
-                "items": [],
-                "total_candidates": 0,
-                "message": f"衣柜中暂无其他「{target_cat_name}」部件可作平替。",
-            }
-
-        # 懒加载外层双因子缓存（缺失/损坏/版本不符时静默返回 None，退回纯旧算法）
         dual_cache = self._ensure_dual_factors()
         mmr_k = max(DUAL_FACTOR_POOL_SIZE, top_k) if dual_cache is not None else top_k
 
         # 软 MMR 去重（前 10 名兼顾视觉多样，第 11 名起紧贴真实相似度排序）
         scored.sort(key=lambda x: -x["raw_total"])
-        pool = scored[: max(mmr_k * 3, 60)]
+        pool_pre = scored[: max(mmr_k * 3, 60)]
         selected: list[dict[str, Any]] = []
         used_idx: set[int] = set()
 
-        for rank_i in range(min(mmr_k, len(pool))):
+        for rank_i in range(min(mmr_k, len(pool_pre))):
             if rank_i == 0:
-                selected.append(pool[0])
+                selected.append(pool_pre[0])
                 used_idx.add(0)
                 continue
             best_j = -1
             best_mmr = -1e9
             alpha = 0.94 if rank_i < 10 else 0.98
             beta = 1.0 - alpha
-            for j, cand in enumerate(pool):
+            for j, cand in enumerate(pool_pre):
                 if j in used_idx:
                     continue
                 max_red = 0.0
@@ -2367,97 +3030,474 @@ class SubstituteRecommender:
                     best_mmr = mmr
                     best_j = j
             if best_j >= 0:
-                selected.append(pool[best_j])
+                selected.append(pool_pre[best_j])
                 used_idx.add(best_j)
 
         if dual_cache is not None:
             for entry in selected:
-                entry["final_score"] = dual_cache.rerank_score(
+                comps = dual_cache.score_components(
                     entry["raw_total"],
                     target_vid,
                     target_base_id,
                     entry["vinfo"]["vid"],
                     entry["cand_base_id"],
                     target_cat_id,
+                    outer_weights=outer_weights,
                 )
-            selected.sort(key=lambda x: -x["final_score"])
-            selected = selected[:top_k]
+                entry["final_score"] = comps["final"]
+                entry["s_attr"] = comps["attr"]
+                entry["s_sem"] = comps["sem"]
+                entry["s_geo"] = comps["geo"]
         else:
             for entry in selected:
                 entry["final_score"] = entry["raw_total"]
-            selected.sort(key=lambda x: -x["final_score"])
+                entry["s_attr"] = None
+                entry["s_sem"] = None
+                entry["s_geo"] = None
 
-        results: list[dict[str, Any]] = []
-        for idx_rank, entry in enumerate(selected, start=1):
-            vinfo = entry["vinfo"]
-            cfull = entry["cand_full"]
-            vid = vinfo["vid"]
-            cid = entry["cand_base_id"]
-
-            if has_image("clothes", f"{vid}.webp"):
-                thumb_url = f"/images/clothes/{vid}.webp"
-            elif has_image("clothes", f"{cid}.webp"):
-                thumb_url = f"/images/clothes/{cid}.webp"
+        # ---- C1: 同大类跨小类 (配饰 101-117 互换 penalty 0.92; 上装/下装/连衣裙 互换 penalty 0.88) ----
+        cross_entries: list[dict[str, Any]] = []
+        if allow_cross and (target_cat_id in ACCESSORY_CAT_IDS or target_cat_id in GARMENT_CROSS_CAT_IDS):
+            if target_cat_id in ACCESSORY_CAT_IDS:
+                sib_cats = set(ACCESSORY_CAT_IDS) - {target_cat_id}
+                c1_penalty = CROSS_PENALTY_ACCESSORY
             else:
-                thumb_url = ""
+                sib_cats = set(GARMENT_CROSS_CAT_IDS) - {target_cat_id}
+                c1_penalty = CROSS_PENALTY_GARMENT
 
-            raw_s = entry["final_score"]
-            match_pct = int(round(np.clip(18.0 + raw_s * 94.0, 32.0, 98.0)))
-
-            # 纯观感与色盘推荐理由（不出现游戏属性/标签废话）
-            reasons: list[str] = []
-            if entry["s_shape"] >= 0.78:
-                reasons.append(ui_text("版型轮廓高度相似", "版型輪廓高度相似", "Very similar silhouette", "シルエットが非常に近い"))
-            elif entry["s_shape"] >= 0.64:
-                reasons.append(ui_text("版型轮廓接近", "版型輪廓接近", "Similar silhouette", "シルエットが近い"))
-
-            if entry["s_struct"] >= 0.66:
-                reasons.append(ui_text("剪裁与光影层次相近", "剪裁與光影層次相近", "Similar cut & shading", "カッティング・質感が近い"))
-            elif entry["s_struct"] >= 0.54 and len(reasons) < 2:
-                reasons.append(ui_text("结构细节接近", "結構細節接近", "Similar details", "ディテールが近い"))
-
-            if entry["use_dye_advice"] and entry["dye_pal_names"]:
-                p0 = entry["dye_pal_names"][0]
-                if p0 in ("自由调色盘", "自由調色盤", "Free Palette", "自由パレット"):
-                    reasons.append(ui_text("满进可自由调色", "滿進可自由調色", "Free dye available", "完凸・自由調色可"))
-                else:
-                    reasons.append(ui_text(f"可染「{p0}」", f"可染「{p0}」", f"Dyeable: {p0}", f"染色可「{p0}」"))
-            elif entry["s_color_nat"] >= 0.72:
-                vl = vinfo["variant_label"]
-                reasons.append(ui_text(f"{vl}配色相近", f"{vl}配色相近", "Close natural color", "元の色味が近い"))
-
-            if len(reasons) < 2 and entry["s_rarity"] >= 0.99:
-                r_str = get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else ""
-                if r_str:
-                    reasons.append(ui_text(f"同{r_str}精细度", f"同{r_str}精細度", "Same rarity tier", "同レアリティ帯"))
-
-            results.append(
-                {
-                    "rank": idx_rank,
-                    "id_str": vid,
-                    "base_id": cid,
-                    "name": vinfo["name"],
-                    "base_name": str(cfull.get("name") or ""),
-                    "variant_type": vinfo["variant_type"],
-                    "variant_label": vinfo["variant_label"],
-                    "variant_stamp": vinfo["variant_stamp"],
-                    "category_name": str(cfull.get("category_name") or target_cat_name),
-                    "rarity_str": get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else "",
-                    "style_zh": entry["cand_style"],
-                    "tags_zh": entry["cand_tags"],
-                    "suit_name": entry["cand_suit_name"],
-                    "thumb_url": thumb_url,
-                    "onbody_url": f"/images/details/{cid}.webp",
-                    "match_pct": match_pct,
-                    "dye_advice_text": entry["dye_advice_text"],
-                    "reasons": reasons[:3],
-                    "scores": {
-                        "shape": int(round(entry["s_shape"] * 100)),
-                        "struct": int(round(entry["s_struct"] * 100)),
-                        "color": int(round(entry["s_color"] * 100)),
-                    },
-                }
+            pre_c1 = self._prefilter_by_dual_geo(
+                target_vid, target_base_id, target_cat_id, sib_cats, {target_base_id}, dual_cache, top_n=CROSS_PREFILTER_K
             )
+            for _pre_s, cand_base_id, cand_full, my_rec, vinfo in pre_c1:
+                cvis = self._get_vis(vinfo["vid"]) or self._get_vis(cand_base_id)
+                s_rarity, s_dye_reach, dye_hint_text, dye_pal_names = self._build_entry_dye_and_rarity(
+                    cand_full, my_rec, target_rarity, desired_colors, use_dye_target
+                )
+                if target_vis is not None and cvis is not None:
+                    s_color_nat = (
+                        dye_dominance * self._target_colors_vs_variant(target_dye_colors, cvis)
+                        + (1.0 - dye_dominance) * self._lab_distribution_sim(target_vis, cvis)
+                        if use_dye_target
+                        else self._lab_distribution_sim(target_vis, cvis)
+                    )
+                    s_shape = self._shape_similarity(target_vis, cvis, ar_scale_ratio=ar_scale_ratio)
+                    s_struct = self._structure_similarity(target_vis, cvis)
+                else:
+                    s_color_nat = s_shape = s_struct = 0.40
+                dye_eff = s_dye_reach * (0.96 if use_dye_target else 0.80)
+                use_dye_advice = bool(dye_hint_text and dye_eff > s_color_nat + (0.03 if use_dye_target else 0.10))
+                s_color = max(s_color_nat, dye_eff)
+                old_cross = (16.2 * s_color + 3.0 * s_rarity) / 19.2
+                if dual_cache is not None:
+                    comps = dual_cache.score_components(
+                        old_cross,
+                        target_vid,
+                        target_base_id,
+                        vinfo["vid"],
+                        cand_base_id,
+                        target_cat_id,
+                        outer_weights=outer_weights,
+                        cross_category=True,
+                    )
+                    final_s = comps["final"] * c1_penalty
+                    s_attr, s_sem, s_geo = comps["attr"], comps["sem"], comps["geo"]
+                else:
+                    final_s = old_cross * c1_penalty
+                    s_attr = s_sem = s_geo = None
+                cand_suit_obj = cand_full.get("suit")
+                cross_entries.append({
+                    "kind": "cross",
+                    "covers": [target_base_id],
+                    "items": [vinfo["vid"]],
+                    "penalty": c1_penalty,
+                    "vinfo": vinfo,
+                    "cvis": cvis,
+                    "raw_total": old_cross,
+                    "final_score": final_s,
+                    "s_shape": s_shape,
+                    "s_struct": s_struct,
+                    "s_color": s_color,
+                    "s_color_nat": s_color_nat,
+                    "s_rarity": s_rarity,
+                    "s_attr": s_attr,
+                    "s_sem": s_sem,
+                    "s_geo": s_geo,
+                    "s_dye": s_dye_reach if use_dye_target else None,
+                    "use_dye_advice": use_dye_advice,
+                    "dye_advice_text": dye_hint_text if use_dye_advice else "",
+                    "dye_pal_names": dye_pal_names if use_dye_advice else [],
+                    "cand_base_id": cand_base_id,
+                    "cand_full": cand_full,
+                    "cand_style": str(cand_full.get("style_zh") or ""),
+                    "cand_tags": list(cand_full.get("tags_zh") or format_tags(cand_full.get("tag_ids"))),
+                    "cand_suit_id": str(cand_suit_obj.get("id", "")) if isinstance(cand_suit_obj, dict) else "",
+                    "cand_suit_name": str(cand_suit_obj.get("name", "")) if isinstance(cand_suit_obj, dict) else "",
+                })
+
+        # ---- C2a: 一替二 (上装+下装 -> 连衣裙, penalty 0.90) ----
+        if allow_cross and partner_item and target_cat_id in ("4", "5"):
+            p_vid = str(partner_item.get("id_str") or partner_item.get("id") or "")
+            p_bid = str(partner_item.get("base_id") or p_vid)
+            p_full = self.wardrobe_store.all_by_id.get(p_bid) or self.wardrobe_store.all_by_id.get(p_vid)
+            if p_full and str(p_full.get("category_id") or "") in ("4", "5") and p_bid != target_base_id:
+                top_bid, bot_bid = (target_base_id, p_bid) if target_cat_id == "4" else (p_bid, target_base_id)
+                top_vid, bot_vid = (target_vid, p_vid) if target_cat_id == "4" else (p_vid, target_vid)
+                w_top, w_bot = 0.45, 0.55
+                t_attr_syn = None
+                t_sem_syn = None
+                t_curve_syn = None
+                if dual_cache is not None:
+                    ta = dual_cache.get_attr_vec(top_vid, top_bid, "")
+                    ba = dual_cache.get_attr_vec(bot_vid, bot_bid, "")
+                    if ta is not None and ba is not None:
+                        t_attr_syn = w_top * ta + w_bot * ba
+                        n_a = float(np.linalg.norm(t_attr_syn))
+                        if n_a > 1e-8:
+                            t_attr_syn = (t_attr_syn / n_a).astype(np.float32)
+                    tsi, tsg, tsd = dual_cache.get_sem_vec(top_vid, top_bid)
+                    bsi, bsg, bsd = dual_cache.get_sem_vec(bot_vid, bot_bid)
+                    syn_si = _l2_normalize_rows((w_top * tsi + w_bot * bsi)[None, :])[0] if (tsi is not None and bsi is not None) else (tsi if tsi is not None else bsi)
+                    syn_sg = _l2_normalize_rows((w_top * tsg + w_bot * bsg)[None, :])[0] if (tsg is not None and bsg is not None) else (tsg if tsg is not None else bsg)
+                    syn_sd = _l2_normalize_rows((w_top * tsd + w_bot * bsd)[None, :])[0] if (tsd is not None and bsd is not None) else (tsd if tsd is not None else bsd)
+                    t_sem_syn = (syn_si, syn_sg, syn_sd)
+                    if dual_cache.has_geo:
+                        tc_raw, _ = dual_cache.get_geo_raw(top_vid, top_bid)
+                        bc_raw, _ = dual_cache.get_geo_raw(bot_vid, bot_bid)
+                        if tc_raw is not None and bc_raw is not None:
+                            t_curve_syn = np.concatenate([_resample_curve(tc_raw, 14), _resample_curve(bc_raw, 18)], axis=0)
+                pre_12 = self._prefilter_by_dual_geo(
+                    top_vid, top_bid, "2", {"2"}, {top_bid, bot_bid}, dual_cache,
+                    top_n=CROSS_PREFILTER_K,
+                    t_curve_override=t_curve_syn,
+                    t_attr_override=t_attr_syn,
+                    t_sem_override=t_sem_syn,
+                )
+                for _pre_s, cand_base_id, cand_full, my_rec, vinfo in pre_12[:15]:
+                    cvis = self._get_vis(vinfo["vid"]) or self._get_vis(cand_base_id)
+                    s_rarity, s_dye_reach, dye_hint_text, dye_pal_names = self._build_entry_dye_and_rarity(
+                        cand_full, my_rec, target_rarity, desired_colors, use_dye_target
+                    )
+                    s_color = self._lab_distribution_sim(target_vis, cvis) if (target_vis is not None and cvis is not None) else 0.40
+                    old_12 = (16.2 * s_color + 3.0 * s_rarity) / 19.2
+                    if dual_cache is not None:
+                        c_attr = dual_cache.get_attr_vec(vinfo["vid"], cand_base_id, "")
+                        if t_attr_syn is not None and c_attr is not None:
+                            mu, sd = dual_cache._cal_table.get("2", (0.0, 0.15, 0.0, 0.15))[2:4]
+                            s_attr = _calibrate_score(float(np.dot(t_attr_syn, c_attr)), mu, sd)
+                        else:
+                            s_attr = 0.5
+                        c_si, c_sg, c_sd = dual_cache.get_sem_vec(vinfo["vid"], cand_base_id)
+                        s_sem = dual_cache.score_sem_vecs(
+                            t_sem_syn[0], t_sem_syn[1], t_sem_syn[2], c_si, c_sg, c_sd, "2"
+                        ) if t_sem_syn else 0.5
+                        if dual_cache.has_geo and t_curve_syn is not None:
+                            c_raw, _ = dual_cache.get_geo_raw(vinfo["vid"], cand_base_id)
+                            if c_raw is not None:
+                                tcn = t_curve_syn / max(float(np.linalg.norm(t_curve_syn)), 1e-8)
+                                ccn = c_raw / max(float(np.linalg.norm(c_raw)), 1e-8)
+                                s_geo = _calibrate_score(float(np.dot(tcn, ccn)), *dual_cache._geo_cal_table.get("2", _GEO_CAL_FALLBACK))
+                            else:
+                                s_geo = 0.5
+                        else:
+                            s_geo = 0.5
+                        w_old, w_attr, w_sem, w_geo = _normalize_outer_weights(
+                            outer_weights, (dual_cache.blend_old, dual_cache.weight_attr, dual_cache.weight_sem, dual_cache.weight_geo)
+                        )
+                        final_s = (w_old * old_12 + w_attr * s_attr + w_sem * s_sem + w_geo * s_geo) * ONE_FOR_TWO_PENALTY
+                    else:
+                        final_s = old_12 * ONE_FOR_TWO_PENALTY
+                        s_attr = s_sem = s_geo = None
+                    cand_suit_obj = cand_full.get("suit")
+                    cross_entries.append({
+                        "kind": "one_for_two",
+                        "covers": [top_bid, bot_bid],
+                        "items": [vinfo["vid"]],
+                        "penalty": ONE_FOR_TWO_PENALTY,
+                        "vinfo": vinfo,
+                        "cvis": cvis,
+                        "raw_total": old_12,
+                        "final_score": final_s,
+                        "s_shape": s_geo if s_geo is not None else 0.5,
+                        "s_struct": 0.5,
+                        "s_color": s_color,
+                        "s_color_nat": s_color,
+                        "s_rarity": s_rarity,
+                        "s_attr": s_attr,
+                        "s_sem": s_sem,
+                        "s_geo": s_geo,
+                        "s_dye": s_dye_reach if use_dye_target else None,
+                        "use_dye_advice": False,
+                        "dye_advice_text": "",
+                        "dye_pal_names": [],
+                        "cand_base_id": cand_base_id,
+                        "cand_full": cand_full,
+                        "cand_style": str(cand_full.get("style_zh") or ""),
+                        "cand_tags": list(cand_full.get("tags_zh") or format_tags(cand_full.get("tag_ids"))),
+                        "cand_suit_id": str(cand_suit_obj.get("id", "")) if isinstance(cand_suit_obj, dict) else "",
+                        "cand_suit_name": str(cand_suit_obj.get("name", "")) if isinstance(cand_suit_obj, dict) else "",
+                    })
+
+        # ---- C2b: 二替一 (连衣裙 -> 上装 top 15 × 下装 top 15 = 225 对, penalty 0.90) ----
+        if allow_cross and target_cat_id == "2":
+            top_curve_tgt = bot_curve_tgt = None
+            if dual_cache is not None and dual_cache.has_geo:
+                d_raw, _ = dual_cache.get_geo_raw(target_vid, target_base_id)
+                if d_raw is not None:
+                    top_curve_tgt = _resample_curve(d_raw[:14], 32)
+                    bot_curve_tgt = _resample_curve(d_raw[14:], 32)
+            top_15 = self._prefilter_by_dual_geo(
+                target_vid, target_base_id, "4", {"4"}, {target_base_id}, dual_cache,
+                top_n=15, t_curve_override=top_curve_tgt
+            )
+            bot_15 = self._prefilter_by_dual_geo(
+                target_vid, target_base_id, "5", {"5"}, {target_base_id}, dual_cache,
+                top_n=15, t_curve_override=bot_curve_tgt
+            )
+            pair_scored: list[tuple[float, dict[str, Any]]] = []
+            for t_pre, t_bid, t_full, t_rec, t_vi in top_15:
+                t_cvis = self._get_vis(t_vi["vid"]) or self._get_vis(t_bid)
+                t_col = self._lab_distribution_sim(target_vis, t_cvis) if (target_vis is not None and t_cvis is not None) else 0.45
+                t_s = 0.55 * t_pre + 0.45 * t_col
+                for b_pre, b_bid, b_full, b_rec, b_vi in bot_15:
+                    b_cvis = self._get_vis(b_vi["vid"]) or self._get_vis(b_bid)
+                    b_col = self._lab_distribution_sim(target_vis, b_cvis) if (target_vis is not None and b_cvis is not None) else 0.45
+                    b_s = 0.55 * b_pre + 0.45 * b_col
+                    coord = self._pair_coordination(t_vi["vid"], t_bid, b_vi["vid"], b_bid, dual_cache)
+                    pair_final = ((0.5 * t_s + 0.5 * b_s + 0.1 * coord) / 1.1) * TWO_FOR_ONE_PENALTY
+                    pair_scored.append((pair_final, {
+                        "kind": "two_for_one",
+                        "covers": [target_base_id],
+                        "items": [t_vi["vid"], b_vi["vid"]],
+                        "penalty": TWO_FOR_ONE_PENALTY,
+                        "vinfo": t_vi,
+                        "cvis": t_cvis,
+                        "raw_total": 0.5 * t_col + 0.5 * b_col,
+                        "final_score": pair_final,
+                        "s_shape": 0.5 * t_pre + 0.5 * b_pre,
+                        "s_struct": coord,
+                        "s_color": 0.5 * t_col + 0.5 * b_col,
+                        "s_color_nat": 0.5 * t_col + 0.5 * b_col,
+                        "s_rarity": 0.75,
+                        "s_attr": 0.5 * t_pre + 0.5 * b_pre if dual_cache else None,
+                        "s_sem": 0.5 * t_pre + 0.5 * b_pre if dual_cache else None,
+                        "s_geo": 0.5 * t_pre + 0.5 * b_pre if (dual_cache and dual_cache.has_geo) else None,
+                        "s_dye": None,
+                        "use_dye_advice": False,
+                        "dye_advice_text": "",
+                        "dye_pal_names": [],
+                        "cand_base_id": t_bid,
+                        "cand_full": t_full,
+                        "cand_style": str(t_full.get("style_zh") or ""),
+                        "cand_tags": [],
+                        "cand_suit_id": "",
+                        "cand_suit_name": "",
+                        "pair_items": [
+                            {
+                                "id_str": t_vi["vid"],
+                                "base_id": t_bid,
+                                "name": t_vi["name"],
+                                "category_name": str(t_full.get("category_name") or ""),
+                                "thumb_url": self._thumb_for(t_vi["vid"], t_bid),
+                                "score": round(float(t_s), 4),
+                            },
+                            {
+                                "id_str": b_vi["vid"],
+                                "base_id": b_bid,
+                                "name": b_vi["name"],
+                                "category_name": str(b_full.get("category_name") or ""),
+                                "thumb_url": self._thumb_for(b_vi["vid"], b_bid),
+                                "score": round(float(b_s), 4),
+                            },
+                        ],
+                    }))
+            pair_scored.sort(key=lambda x: -x[0])
+            for _, pe in pair_scored[:5]:
+                cross_entries.append(pe)
+
+        pool_all = selected + cross_entries
+        best_overall_score = max((float(e["final_score"]) for e in pool_all), default=0.0)
+
+        # ---- C3: 档3 组合平替 (仅当最佳 final < COMBO_TRIGGER_SCORE 0.55 时触发) ----
+        combo_entries: list[dict[str, Any]] = []
+        if allow_cross and dual_cache is not None and best_overall_score < COMBO_TRIGGER_SCORE:
+            t_attr_u = dual_cache.get_attr_vec(target_vid, target_base_id, "")
+            main_cat_set = set(ACCESSORY_CAT_IDS) if target_cat_id in ACCESSORY_CAT_IDS else {target_cat_id}
+            main_10 = self._prefilter_by_dual_geo(
+                target_vid, target_base_id, target_cat_id, main_cat_set, {target_base_id}, dual_cache, top_n=10
+            )
+            acc_owned: list[tuple[str, dict[str, Any], dict[str, Any], np.ndarray]] = []
+            for abid, arec in self.wardrobe_store.my_by_id.items():
+                if abid == target_base_id:
+                    continue
+                afull = self.wardrobe_store.all_by_id.get(abid)
+                if not afull or str(afull.get("category_id") or "") not in ACCESSORY_CAT_IDS:
+                    continue
+                avars = self._owned_variants_for(afull, arec)
+                if not avars:
+                    continue
+                avec = dual_cache.get_attr_vec(avars[0]["vid"], abid, "")
+                if avec is not None:
+                    acc_owned.append((abid, afull, avars[0], avec))
+
+            t_si, t_sg, t_sd = dual_cache.get_sem_vec(target_vid, target_base_id)
+            t_raw_c, t_sc_n = dual_cache.get_geo_raw(target_vid, target_base_id)
+            t_cn = (t_raw_c / max(float(np.linalg.norm(t_raw_c)), 1e-8)).astype(np.float32) if t_raw_c is not None else None
+            w_old, w_attr, w_sem, w_geo = _normalize_outer_weights(
+                outer_weights, (dual_cache.blend_old, dual_cache.weight_attr, dual_cache.weight_sem, dual_cache.weight_geo)
+            )
+            c3_cands: list[tuple[float, dict[str, Any]]] = []
+            for _mp, mbid, mfull, mrec, mvi in main_10:
+                m_attr = dual_cache.get_attr_vec(mvi["vid"], mbid, "")
+                if t_attr_u is None or m_attr is None:
+                    continue
+                diff_pos = np.maximum(t_attr_u - m_attr, 0.0)
+                if float(diff_pos.max()) <= 1e-6:
+                    continue
+                # Top 10 accessories by dot product with positive diff vector
+                acc_ranked = sorted(
+                    ((float(np.dot(diff_pos, av)), ab, af, avi, av) for ab, af, avi, av in acc_owned if ab != mbid),
+                    key=lambda x: -x[0],
+                )[:10]
+                m_si, m_sg, m_sd = dual_cache.get_sem_vec(mvi["vid"], mbid)
+                m_cvis = self._get_vis(mvi["vid"]) or self._get_vis(mbid)
+                m_col = self._lab_distribution_sim(target_vis, m_cvis) if (target_vis is not None and m_cvis is not None) else 0.40
+                m_raw_c, m_sc_n = dual_cache.get_geo_raw(mvi["vid"], mbid)
+                m_cn = (m_raw_c / max(float(np.linalg.norm(m_raw_c)), 1e-8)).astype(np.float32) if m_raw_c is not None else None
+                s_geo_m = dual_cache.score_geo_vecs(t_cn, t_sc_n, m_cn, m_sc_n, target_cat_id) if (dual_cache.has_geo and t_cn is not None and m_cn is not None) else 0.5
+                for _dp, abid, afull, avi, a_attr in acc_ranked:
+                    comb_attr = np.maximum(m_attr, a_attr)
+                    ca_n = float(np.linalg.norm(comb_attr))
+                    if ca_n > 1e-8:
+                        comb_attr = comb_attr / ca_n
+                    cal = dual_cache._cal_table.get(target_cat_id)
+                    mu_a, sd_a = (cal[2], cal[3]) if cal is not None else _ATTR_CAL_FALLBACK
+                    s_attr_c = _calibrate_score(float(np.dot(t_attr_u, comb_attr)), mu_a, sd_a)
+
+                    a_si, a_sg, a_sd = dual_cache.get_sem_vec(avi["vid"], abid)
+                    c_si = (0.75 * m_si + 0.25 * a_si) if (m_si is not None and a_si is not None) else m_si
+                    c_sg = (0.75 * m_sg + 0.25 * a_sg) if (m_sg is not None and a_sg is not None) else m_sg
+                    c_sd = (0.75 * m_sd + 0.25 * a_sd) if (m_sd is not None and a_sd is not None) else m_sd
+                    s_sem_c = dual_cache.score_sem_vecs(t_si, t_sg, t_sd, c_si, c_sg, c_sd, target_cat_id)
+
+                    a_cvis = self._get_vis(avi["vid"]) or self._get_vis(abid)
+                    a_col = self._lab_distribution_sim(target_vis, a_cvis) if (target_vis is not None and a_cvis is not None) else 0.40
+                    comb_col = 0.8 * m_col + 0.2 * a_col
+                    old_c = comb_col
+                    final_c = (w_old * old_c + w_attr * s_attr_c + w_sem * s_sem_c + w_geo * s_geo_m) * COMBO_PENALTY
+
+                    top1_idx = int(np.argmax(diff_pos * np.maximum(a_attr, 0.0)))
+                    tag_lbl = dual_cache.tag_label_for_univ_idx(top1_idx)
+                    a_cat_short = str(afull.get("category_name") or "").split("/")[-1]
+                    reason_c = ui_text(
+                        f"靠{a_cat_short}补「{tag_lbl}」",
+                        f"靠{a_cat_short}補「{tag_lbl}」",
+                        f"Add {a_cat_short} for \"{tag_lbl}\"",
+                        f"{a_cat_short}で「{tag_lbl}」を補完",
+                    )
+                    c3_cands.append((final_c, {
+                        "kind": "combo",
+                        "covers": [target_base_id],
+                        "items": [mvi["vid"], avi["vid"]],
+                        "penalty": COMBO_PENALTY,
+                        "vinfo": mvi,
+                        "cvis": m_cvis,
+                        "raw_total": old_c,
+                        "final_score": final_c,
+                        "s_shape": s_geo_m,
+                        "s_struct": 0.5,
+                        "s_color": comb_col,
+                        "s_color_nat": comb_col,
+                        "s_rarity": 0.7,
+                        "s_attr": s_attr_c,
+                        "s_sem": s_sem_c,
+                        "s_geo": s_geo_m,
+                        "s_dye": None,
+                        "use_dye_advice": False,
+                        "dye_advice_text": "",
+                        "dye_pal_names": [],
+                        "cand_base_id": mbid,
+                        "cand_full": mfull,
+                        "cand_style": str(mfull.get("style_zh") or ""),
+                        "cand_tags": [],
+                        "cand_suit_id": "",
+                        "cand_suit_name": "",
+                        "combo_reason": reason_c,
+                        "pair_items": [
+                            {
+                                "id_str": mvi["vid"],
+                                "base_id": mbid,
+                                "name": mvi["name"],
+                                "category_name": str(mfull.get("category_name") or ""),
+                                "thumb_url": self._thumb_for(mvi["vid"], mbid),
+                            },
+                            {
+                                "id_str": avi["vid"],
+                                "base_id": abid,
+                                "name": avi["name"],
+                                "category_name": str(afull.get("category_name") or ""),
+                                "thumb_url": self._thumb_for(avi["vid"], abid),
+                            },
+                        ],
+                    }))
+            c3_cands.sort(key=lambda x: -x[0])
+            seen_main: set[str] = set()
+            for _, ce in c3_cands:
+                mb = ce["cand_base_id"]
+                if mb in seen_main:
+                    continue
+                seen_main.add(mb)
+                combo_entries.append(ce)
+                if len(combo_entries) >= 3:
+                    break
+
+        if not pool_all and not combo_entries:
+            return {
+                "ok": True,
+                "target": {
+                    "id_str": target_vid,
+                    "base_id": target_base_id,
+                    "name": target_item.get("name") or target_full.get("name") or "",
+                    "category_name": target_cat_name,
+                    "style_zh": target_style,
+                    "tags_zh": target_tags,
+                    "match_status": match_status,
+                    "is_dyed": is_dyed,
+                    "thumb_url": target_item.get("thumb_url") or "",
+                    "custom_hints": custom_hints,
+                },
+                "self_dye_hint": self_dye_hint,
+                "items": [],
+                "slots": [],
+                "combo_items": [],
+                "total_candidates": 0,
+                "refresh_seed": refresh_seed,
+                "refresh_cycled": False,
+                "degraded": dual_cache is None,
+                "message": f"衣柜中暂无其他「{target_cat_name}」部件可作平替。",
+            }
+
+        slot_defs, overall_top, refresh_cycled = self._build_slots(
+            pool_all, top_k, refresh_seed, dual_cache, use_dye_target
+        )
+
+        results = [
+            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+            for i, e in enumerate(overall_top, start=1)
+        ]
+        slots_out = [
+            {
+                "key": skey,
+                "items": [
+                    self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+                    for i, e in enumerate(s_list, start=1)
+                ],
+            }
+            for skey, s_list in slot_defs
+        ]
+        combo_out = [
+            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+            for i, e in enumerate(combo_entries, start=1)
+        ]
 
         return {
             "ok": True,
@@ -2477,11 +3517,153 @@ class SubstituteRecommender:
                 "is_dyed": is_dyed,
                 "thumb_url": target_item.get("thumb_url") or "",
                 "onbody_url": f"/images/details/{target_base_id}.webp",
+                "custom_hints": custom_hints,
             },
             "self_dye_hint": self_dye_hint,
+            "custom_hints": custom_hints,
             "items": results,
+            "slots": slots_out,
+            "combo_items": combo_out,
             "total_candidates": total_candidates,
             "top_k": top_k,
+            "refresh_seed": refresh_seed,
+            "refresh_cycled": refresh_cycled,
+            "degraded": dual_cache is None,
+            "has_geo": bool(dual_cache is not None and dual_cache.has_geo),
+        }
+
+    def recommend_full_outfit(
+        self,
+        clothes_items: list[dict[str, Any]],
+        weights: dict[str, Any] | None = None,
+        outer_weights: dict[str, Any] | None = None,
+        allow_cross: bool = True,
+        refresh_seed: int = 0,
+    ) -> dict[str, Any]:
+        """C4: 全套平替方案（贪心初始化 + 最多 3 轮局部替换，目标 0.85*final均值 + 0.15*协调分，预算 <= 5s）。"""
+        import time as _time
+        t0 = _time.monotonic()
+        self._ensure_ready()
+        dual_cache = self._ensure_dual_factors()
+
+        missing = [
+            it for it in (clothes_items or [])
+            if isinstance(it, dict)
+            and not it.get("is_makeup")
+            and not it.get("is_hidden_in_outfit")
+            and it.get("found")
+            and it.get("match_status") in ("red", "yellow")
+        ]
+        if not missing:
+            return {"ok": True, "plan_items": [], "total_score": 0.0, "coord_score": 0.0, "refresh_seed": refresh_seed}
+
+        top_item = next((it for it in missing if it.get("cloth_type") == 30), None)
+        bot_item = next((it for it in missing if it.get("cloth_type") == 41), None)
+
+        cand_lists: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+        for it in missing:
+            if _time.monotonic() - t0 > 4.2:
+                break
+            partner = None
+            if allow_cross and top_item and bot_item:
+                if it is top_item:
+                    partner = bot_item
+                elif it is bot_item:
+                    partner = top_item
+            res = self.recommend(
+                it,
+                top_k=5,
+                weights=weights,
+                outer_weights=outer_weights,
+                refresh_seed=refresh_seed,
+                allow_cross=allow_cross,
+                partner_item=partner,
+            )
+            cands = list(res.get("items") or [])
+            if allow_cross and not cands and res.get("combo_items"):
+                cands = list(res.get("combo_items") or [])
+            if cands:
+                cand_lists.append((it, cands[:5]))
+
+        if not cand_lists:
+            return {"ok": True, "plan_items": [], "total_score": 0.0, "coord_score": 0.0, "refresh_seed": refresh_seed}
+
+        def _eval_plan(picks: list[int]) -> tuple[float, float, list[int]]:
+            active_idx: list[int] = []
+            covered: set[str] = set()
+            for idx_m, pick_i in enumerate(picks):
+                tgt, cands = cand_lists[idx_m]
+                tgt_bid = str(tgt.get("base_id") or tgt.get("id_str") or "")
+                if tgt_bid in covered:
+                    continue
+                cand = cands[pick_i]
+                for cv in (cand.get("covers") or [tgt_bid]):
+                    covered.add(str(cv))
+                active_idx.append(idx_m)
+            if not active_idx:
+                return 0.0, 0.0, []
+            finals = [float(cand_lists[i][1][picks[i]]["final_score"]) for i in active_idx]
+            mean_final = sum(finals) / len(finals)
+            if len(active_idx) <= 1:
+                coord_mean = 1.0
+            else:
+                pair_scores: list[float] = []
+                for ai in range(len(active_idx)):
+                    ca = cand_lists[active_idx[ai]][1][picks[active_idx[ai]]]
+                    for bi in range(ai + 1, len(active_idx)):
+                        cb = cand_lists[active_idx[bi]][1][picks[active_idx[bi]]]
+                        pair_scores.append(self._pair_coordination(
+                            ca["id_str"], ca["base_id"], cb["id_str"], cb["base_id"], dual_cache
+                        ))
+                coord_mean = sum(pair_scores) / len(pair_scores) if pair_scores else 1.0
+            total = 0.85 * mean_final + 0.15 * coord_mean
+            return total, coord_mean, active_idx
+
+        picks = [0] * len(cand_lists)
+        best_total, best_coord, best_active = _eval_plan(picks)
+
+        for _round in range(3):
+            if _time.monotonic() - t0 > 4.5:
+                break
+            improved = False
+            for idx_m in range(len(cand_lists)):
+                if _time.monotonic() - t0 > 4.5:
+                    break
+                cur_p = picks[idx_m]
+                for alt_p in range(len(cand_lists[idx_m][1])):
+                    if alt_p == cur_p:
+                        continue
+                    picks[idx_m] = alt_p
+                    tot, co, act = _eval_plan(picks)
+                    if tot > best_total + 1e-6:
+                        best_total, best_coord, best_active = tot, co, act
+                        cur_p = alt_p
+                        improved = True
+                    else:
+                        picks[idx_m] = cur_p
+                picks[idx_m] = cur_p
+            if not improved:
+                break
+
+        plan_items: list[dict[str, Any]] = []
+        for idx_m in best_active:
+            tgt, cands = cand_lists[idx_m]
+            chosen = dict(cands[picks[idx_m]])
+            chosen["target_id_str"] = str(tgt.get("id_str") or "")
+            chosen["target_base_id"] = str(tgt.get("base_id") or "")
+            chosen["target_name"] = str(tgt.get("name") or "")
+            chosen["target_category_short"] = str(tgt.get("category_short") or "")
+            plan_items.append(chosen)
+
+        return {
+            "ok": True,
+            "plan_items": plan_items,
+            "total_score": round(best_total, 4),
+            "total_pct": self._score_to_pct(best_total),
+            "coord_score": round(best_coord, 4),
+            "coord_pct": int(round(best_coord * 100)),
+            "refresh_seed": refresh_seed,
+            "elapsed_ms": int((_time.monotonic() - t0) * 1000),
         }
 
 

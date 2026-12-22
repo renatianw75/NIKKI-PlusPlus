@@ -170,6 +170,7 @@ from core.recorder import (
 from core.recommender import (
     DEFAULT_MAKEUP_WEIGHTS,
     DEFAULT_MATCH_WEIGHTS,
+    DEFAULT_OUTER_WEIGHTS,
     MakeupSubstituteRecommender,
     SubstituteRecommender,
 )
@@ -258,7 +259,10 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "substitute_count": 10,
     "display_image_mode": "icon",
     "icon_size": "small",
+    "font_size": "small",
     "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
+    "outer_weights": dict(DEFAULT_OUTER_WEIGHTS),
+    "allow_cross_category": True,
     "makeup_substitute_count": 3,
     "makeup_display_image_mode": "onbody",
     "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
@@ -1590,6 +1594,9 @@ class _WebApi:
     def apply_icon_to_shortcut(self, mode: str = "desktop") -> dict[str, Any]:
         return self._app.apply_icon_to_shortcut(mode=mode)
 
+    def create_desktop_shortcut(self) -> dict[str, Any]:
+        return self._app.create_desktop_shortcut()
+
     def get_stats(self) -> dict[str, Any]:
         return self._app.get_stats()
 
@@ -1728,8 +1735,29 @@ class _WebApi:
         return self._app.search_part_states_for_picker(params or {})
 
     # 平替推荐与程序设置 API
-    def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
-        return self._app.recommend_substitutes(target_item=target_item, top_k=top_k)
+    def recommend_substitutes(
+        self,
+        target_item: dict[str, Any],
+        top_k: int | None = None,
+        refresh_seed: int = 0,
+        partner_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._app.recommend_substitutes(
+            target_item=target_item,
+            top_k=top_k,
+            refresh_seed=refresh_seed,
+            partner_item=partner_item,
+        )
+
+    def recommend_full_outfit(
+        self,
+        clothes_items: list[dict[str, Any]],
+        refresh_seed: int = 0,
+    ) -> dict[str, Any]:
+        return self._app.recommend_full_outfit(
+            clothes_items=clothes_items,
+            refresh_seed=refresh_seed,
+        )
 
     def get_app_settings(self) -> dict[str, Any]:
         return self._app.get_app_settings()
@@ -1960,12 +1988,29 @@ class Nikki5App:
                         pass
         return out
 
+    def _normalize_outer_weights(self, raw: Any) -> dict[str, int]:
+        out = dict(DEFAULT_OUTER_WEIGHTS)
+        if isinstance(raw, dict):
+            try:
+                dual = max(0, min(60, int(round(float(raw.get("dual", out["dual"]))))))
+                geo = max(0, min(60, int(round(float(raw.get("geo", out["geo"]))))))
+                if dual + geo > 100:
+                    geo = max(0, 100 - dual)
+                old = 100 - dual - geo
+                out = {"old": old, "dual": dual, "geo": geo}
+            except Exception:
+                pass
+        return out
+
     def _load_app_settings(self) -> dict[str, Any]:
         cfg = {
             "substitute_count": DEFAULT_APP_SETTINGS["substitute_count"],
             "display_image_mode": DEFAULT_APP_SETTINGS["display_image_mode"],
             "icon_size": DEFAULT_APP_SETTINGS["icon_size"],
+            "font_size": DEFAULT_APP_SETTINGS["font_size"],
             "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
+            "outer_weights": dict(DEFAULT_OUTER_WEIGHTS),
+            "allow_cross_category": bool(DEFAULT_APP_SETTINGS["allow_cross_category"]),
             "makeup_substitute_count": DEFAULT_APP_SETTINGS["makeup_substitute_count"],
             "makeup_display_image_mode": DEFAULT_APP_SETTINGS["makeup_display_image_mode"],
             "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
@@ -1991,8 +2036,14 @@ class Nikki5App:
                         cfg["display_image_mode"] = loaded["display_image_mode"]
                     if loaded.get("icon_size") in ("small", "medium", "large"):
                         cfg["icon_size"] = str(loaded["icon_size"])
+                    if loaded.get("font_size") in ("small", "medium", "large"):
+                        cfg["font_size"] = str(loaded["font_size"])
                     if "match_weights" in loaded:
                         cfg["match_weights"] = self._normalize_match_weights(loaded["match_weights"])
+                    if "outer_weights" in loaded:
+                        cfg["outer_weights"] = self._normalize_outer_weights(loaded["outer_weights"])
+                    if "allow_cross_category" in loaded:
+                        cfg["allow_cross_category"] = bool(loaded["allow_cross_category"])
                     if "makeup_substitute_count" in loaded:
                         cfg["makeup_substitute_count"] = max(1, min(7, int(loaded["makeup_substitute_count"])))
                     if loaded.get("makeup_display_image_mode") in ("icon", "onbody"):
@@ -2059,7 +2110,10 @@ class Nikki5App:
             "substitute_count": int(self.app_settings.get("substitute_count", 10)),
             "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
             "icon_size": str(self.app_settings.get("icon_size", "small")) if self.app_settings.get("icon_size") in ("small", "medium", "large") else "small",
+            "font_size": str(self.app_settings.get("font_size", "small")) if self.app_settings.get("font_size") in ("small", "medium", "large") else "small",
             "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
+            "outer_weights": dict(self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)),
+            "allow_cross_category": bool(self.app_settings.get("allow_cross_category", True)),
             "makeup_substitute_count": int(self.app_settings.get("makeup_substitute_count", 3)),
             "makeup_display_image_mode": str(self.app_settings.get("makeup_display_image_mode", "onbody")),
             "makeup_match_weights": dict(self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)),
@@ -2140,8 +2194,17 @@ class Nikki5App:
             if cfg.get("icon_size") in ("small", "medium", "large"):
                 self.app_settings["icon_size"] = str(cfg["icon_size"])
                 changed = True
+            if cfg.get("font_size") in ("small", "medium", "large"):
+                self.app_settings["font_size"] = str(cfg["font_size"])
+                changed = True
             if "match_weights" in cfg:
                 self.app_settings["match_weights"] = self._normalize_match_weights(cfg["match_weights"])
+                changed = True
+            if "outer_weights" in cfg:
+                self.app_settings["outer_weights"] = self._normalize_outer_weights(cfg["outer_weights"])
+                changed = True
+            if "allow_cross_category" in cfg:
+                self.app_settings["allow_cross_category"] = bool(cfg["allow_cross_category"])
                 changed = True
             if "makeup_substitute_count" in cfg:
                 try:
@@ -2240,13 +2303,7 @@ class Nikki5App:
         self.store.reload(force=True)
         self.makeup_store.reload(force=True)
         self.warehouse_store.reload()
-        self.appearance = self._load_appearance()
-        self.app_settings = self._load_app_settings()
-        self.overlay.apply_visual(self._resolve_overlay_theme(), self.appearance)
-        self._apply_main_window_chrome()
         self._push_stats()
-        res["appearance"] = self._appearance_payload()
-        res["app_settings"] = self.get_app_settings()
         return res
 
     def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
@@ -2393,6 +2450,7 @@ class Nikki5App:
 
     def reset_match_weights(self) -> dict[str, Any]:
         self.app_settings["match_weights"] = dict(DEFAULT_MATCH_WEIGHTS)
+        self.app_settings["outer_weights"] = dict(DEFAULT_OUTER_WEIGHTS)
         self._save_app_settings_file()
         return self.get_app_settings()
 
@@ -2462,9 +2520,14 @@ class Nikki5App:
         return self._validate_custom_image_path(self.appearance.get("custom_image", ""))
 
     def _get_active_icon_ico_path(self) -> Path:
-        if self.appearance.get("custom_icon") and CUSTOM_APP_ICON_ICO.exists():
-            return CUSTOM_APP_ICON_ICO
-        if DEFAULT_APP_ICON_ICO.exists():
+        raw_ci = str(self.appearance.get("custom_icon") or "").strip()
+        if raw_ci:
+            ci_p = Path(raw_ci)
+            if ci_p.is_file():
+                return ci_p
+            if CUSTOM_APP_ICON_ICO.is_file():
+                return CUSTOM_APP_ICON_ICO
+        if DEFAULT_APP_ICON_ICO.is_file():
             return DEFAULT_APP_ICON_ICO
         return APP_ICON_ICO
 
@@ -2585,21 +2648,27 @@ class Nikki5App:
         changelog_history_text = self._read_service_text(_pick_service_path(SERVICE_CHANGELOG_HISTORY_TXT)).strip()
 
         _contact_title_map: dict[str, dict[str, str]] = {
-            "tw": {"小红书": "小紅書", "邮箱": "信箱", "待定": "待定", "github": "GitHub", "line": "LINE"},
-            "en": {"小红书": "Xiaohongshu (RedNote)", "邮箱": "Email", "待定": "TBD", "github": "GitHub", "line": "LINE"},
-            "ja": {"小红书": "Xiaohongshu", "邮箱": "メール", "待定": "未定", "github": "GitHub", "line": "LINE"},
+            "tw": {"小红书": "小紅書", "邮箱": "信箱", "github": "GitHub", "x": "X"},
+            "en": {"小红书": "Xiaohongshu (RedNote)", "邮箱": "Email", "github": "GitHub", "x": "X"},
+            "ja": {"小红书": "Xiaohongshu", "邮箱": "メール", "github": "GitHub", "x": "X"},
         }
         title_map = _contact_title_map.get(ui_lang, {})
         _fallback_title = {"zh": "联系方式", "tw": "聯絡方式", "en": "Contact", "ja": "連絡先"}.get(ui_lang, "Contact")
 
         contacts: list[dict[str, Any]] = []
-        for idx in range(1, 6):
+        for idx in range(1, 5):
             cpath = SERVICE_CONTACTS_DIR / f"contact_{idx}.txt"
+            if not cpath.is_file():
+                continue
             raw_txt = self._read_service_text(cpath)
+            if not raw_txt.strip():
+                continue
             lines = raw_txt.splitlines()
             raw_title = lines[0].strip() if lines and lines[0].strip() else ""
             title = title_map.get(raw_title.lower(), title_map.get(raw_title, raw_title)) if raw_title else f"{_fallback_title} {idx}"
             body = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
+            if not title and not body:
+                continue
             contacts.append({
                 "index": idx,
                 "title": title,
@@ -2747,48 +2816,71 @@ class Nikki5App:
         )
 
     @staticmethod
-    def _refresh_shell_icon_cache() -> None:
+    def _refresh_shell_icon_cache(lnk_path: Path | None = None) -> None:
         try:
-            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+            shell32 = ctypes.windll.shell32
+            if lnk_path is not None:
+                shell32.SHChangeNotify(0x00002000, 0x0005, str(lnk_path), None)  # SHCNE_UPDATEITEM | SHCNF_PATHW
+            shell32.SHChangeNotify(0x08000000, 0x0000, None, None)  # SHCNE_ASSOCCHANGED
         except Exception:
             pass
 
+    @staticmethod
+    def _get_real_desktop_dir() -> Path:
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_DESKTOPDIRECTORY = 0x0010 (handles OneDrive / redirected Desktop)
+            hr = ctypes.windll.shell32.SHGetFolderPathW(0, 0x0010, 0, 0, buf)
+            if hr == 0 and buf.value:
+                p = Path(buf.value)
+                if p.is_dir():
+                    return p
+        except Exception:
+            pass
+        return Path.home() / "Desktop"
+
     def _update_lnk_icon(self, lnk_path: Path, ico_path: Path, create_if_missing: bool = False) -> tuple[bool, str]:
+        import base64
         if not lnk_path.exists() and not create_if_missing:
-            return False, "未找到目标快捷方式"
+            return False, self._ui_text("未找到目标快捷方式", "未找到目標捷徑", "Shortcut not found", "ショートカットが見つかりません")
         exe_target = ROOT_DIR / "NIKKI++.exe"
+        if not exe_target.is_file():
+            exe_target = Path(sys.executable).resolve()
         lnk_esc = str(lnk_path).replace("'", "''")
         ico_esc = str(ico_path).replace("'", "''")
         exe_esc = str(exe_target).replace("'", "''")
         wd_esc = str(ROOT_DIR).replace("'", "''")
-        ps_script = (
-            "$ws = New-Object -ComObject WScript.Shell; "
-            f"$sc = $ws.CreateShortcut('{lnk_esc}'); "
-            + (
-                f"if (-not $sc.TargetPath) {{ $sc.TargetPath = '{exe_esc}'; $sc.WorkingDirectory = '{wd_esc}'; }} "
-                if create_if_missing
-                else ""
-            )
-            + f"$sc.IconLocation = '{ico_esc},0'; "
-            "$sc.Save();"
-        )
+        ps_lines = [
+            "$ErrorActionPreference = 'Stop'",
+            "$ws = New-Object -ComObject WScript.Shell",
+            f"$sc = $ws.CreateShortcut('{lnk_esc}')",
+        ]
+        if create_if_missing:
+            ps_lines.append(f"if (-not $sc.TargetPath) {{ $sc.TargetPath = '{exe_esc}'; $sc.WorkingDirectory = '{wd_esc}'; $sc.Description = 'NIKKI++' }}")
+        ps_lines.append(f"$sc.IconLocation = '{ico_esc},0'")
+        ps_lines.append("$sc.Save()")
+        ps_script = "; ".join(ps_lines)
+        encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
         try:
             res = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
                 capture_output=True,
                 text=True,
-                timeout=12,
+                timeout=15,
                 creationflags=0x08000000,  # CREATE_NO_WINDOW
             )
             if res.returncode != 0:
-                return False, (res.stderr or "修改快捷方式失败").strip()
-            self._refresh_shell_icon_cache()
+                err_msg = (res.stderr or res.stdout or "修改快捷方式失败").strip()
+                return False, err_msg
+            if not lnk_path.is_file():
+                return False, self._ui_text("快捷方式文件未能生成", "捷徑檔案未能建立", "Shortcut file was not created", "ショートカットを作成できませんでした")
+            self._refresh_shell_icon_cache(lnk_path)
             return True, str(lnk_path)
         except Exception as exc:
             return False, str(exc)
 
     def _find_desktop_shortcut(self) -> Path:
-        desktop = Path.home() / "Desktop"
+        desktop = self._get_real_desktop_dir()
         for name in ("NIKKI++.lnk", "NIKKI++ - 快捷方式.lnk"):
             p = desktop / name
             if p.exists():
@@ -2812,17 +2904,29 @@ class Nikki5App:
             return {"ok": False}
         src = Path(files[0])
         if not src.exists():
-            return {"ok": False, "error": "所选文件不存在"}
+            return {"ok": False, "error": self._ui_text("所选文件不存在", "所選檔案不存在", "Selected file does not exist", "選択したファイルが存在しません")}
         try:
-            self._build_rounded_icon_pair(src, CUSTOM_APP_ICON_PNG, CUSTOM_APP_ICON_ICO)
-            self.appearance["custom_icon"] = str(CUSTOM_APP_ICON_ICO)
+            ts_ms = int(time.time() * 1000)
+            versioned_ico = ASSETS_DIR / f"custom_app_icon_{ts_ms}.ico"
+            self._build_rounded_icon_pair(src, CUSTOM_APP_ICON_PNG, versioned_ico)
+            try:
+                shutil.copy2(versioned_ico, CUSTOM_APP_ICON_ICO)
+            except Exception:
+                pass
+            # Clean up older versioned custom icons
+            for old_ico in ASSETS_DIR.glob("custom_app_icon_*.ico"):
+                if old_ico != versioned_ico:
+                    try:
+                        old_ico.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            self.appearance["custom_icon"] = str(versioned_ico)
             self._save_appearance_file()
             self._apply_main_window_chrome()
-            # 若桌面已有 NIKKI++.lnk 快捷方式，顺手同步其图标
             desk_lnk = self._find_desktop_shortcut()
             synced_desk = False
             if desk_lnk.exists():
-                synced_desk, _ = self._update_lnk_icon(desk_lnk, CUSTOM_APP_ICON_ICO, create_if_missing=False)
+                synced_desk, _ = self._update_lnk_icon(desk_lnk, versioned_ico, create_if_missing=False)
             return {
                 "ok": True,
                 "synced_desktop": synced_desk,
@@ -2849,28 +2953,10 @@ class Nikki5App:
             "appearance": self._appearance_payload(),
         }
 
-    def apply_icon_to_shortcut(self, mode: str = "desktop") -> dict[str, Any]:
+    def create_desktop_shortcut(self) -> dict[str, Any]:
         ico = self._get_active_icon_ico_path()
         if not ico.exists():
-            return {"ok": False, "error": "当前图标文件不存在"}
-        if mode == "pick":
-            if self.window is None:
-                return {"ok": False, "error": "窗口未就绪"}
-            dialog_type = getattr(webview, "FileDialog", None)
-            open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
-            files = self.window.create_file_dialog(
-                open_mode,
-                allow_multiple=False,
-                file_types=(
-                    self._ui_text("Windows 快捷方式 (*.lnk)", "Windows 捷徑 (*.lnk)", "Windows Shortcut (*.lnk)", "Windows ショートカット (*.lnk)"),
-                    self._ui_text("所有文件 (*.*)", "所有檔案 (*.*)", "All Files (*.*)", "すべてのファイル (*.*)"),
-                ),
-            )
-            if not files:
-                return {"ok": False}
-            ok, info = self._update_lnk_icon(Path(files[0]), ico, create_if_missing=False)
-            return {"ok": ok, "path": info if ok else "", "error": "" if ok else info}
-
+            return {"ok": False, "error": self._ui_text("当前图标文件不存在", "目前圖示檔案不存在", "Active icon file not found", "アイコンファイルが見つかりません")}
         desk_lnk = self._find_desktop_shortcut()
         existed = desk_lnk.exists()
         ok, info = self._update_lnk_icon(desk_lnk, ico, create_if_missing=True)
@@ -2880,6 +2966,9 @@ class Nikki5App:
             "path": info if ok else "",
             "error": "" if ok else info,
         }
+
+    def apply_icon_to_shortcut(self, mode: str = "desktop") -> dict[str, Any]:
+        return self.create_desktop_shortcut()
 
     def get_stats(self) -> dict[str, Any]:
         clothes_cnt = clothes_glow_lib = clothes_evo_lib = clothes_total_lib = suits_cnt = palettes_cnt = 0
@@ -4446,7 +4535,13 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def recommend_substitutes(self, target_item: dict[str, Any], top_k: int | None = None) -> dict[str, Any]:
+    def recommend_substitutes(
+        self,
+        target_item: dict[str, Any],
+        top_k: int | None = None,
+        refresh_seed: int = 0,
+        partner_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         try:
             if not isinstance(target_item, dict):
                 return {"ok": False, "error": "目标部件数据无效", "items": []}
@@ -4456,9 +4551,38 @@ class Nikki5App:
                 return self.makeup_recommender.recommend(target_item=target_item, top_k=k, weights=mk_weights)
             k = int(top_k) if top_k is not None else int(self.app_settings.get("substitute_count", 5))
             weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
-            return self.recommender.recommend(target_item=target_item, top_k=k, weights=weights)
+            outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
+            allow_cross = bool(self.app_settings.get("allow_cross_category", True))
+            return self.recommender.recommend(
+                target_item=target_item,
+                top_k=k,
+                weights=weights,
+                outer_weights=outer_weights,
+                refresh_seed=int(refresh_seed or 0),
+                allow_cross=allow_cross,
+                partner_item=partner_item if isinstance(partner_item, dict) else None,
+            )
         except Exception as exc:
             return {"ok": False, "error": f"平替计算异常：{exc}", "items": []}
+
+    def recommend_full_outfit(
+        self,
+        clothes_items: list[dict[str, Any]],
+        refresh_seed: int = 0,
+    ) -> dict[str, Any]:
+        try:
+            weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
+            outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
+            allow_cross = bool(self.app_settings.get("allow_cross_category", True))
+            return self.recommender.recommend_full_outfit(
+                clothes_items=clothes_items or [],
+                weights=weights,
+                outer_weights=outer_weights,
+                allow_cross=allow_cross,
+                refresh_seed=int(refresh_seed or 0),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"全套方案计算异常：{exc}", "plan_items": []}
 
     def get_accounts(self) -> dict[str, Any]:
         return _acc_list_with_stats()

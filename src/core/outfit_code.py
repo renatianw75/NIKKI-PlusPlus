@@ -733,6 +733,7 @@ def _extract_customizations(data: Any, root: dict[str, Any]) -> dict[int, dict[s
             trans_text = "默认 (0)"
 
         rot_obj = offset.get("Rotation") if isinstance(offset.get("Rotation"), dict) else {}
+        rx = ry = rz = 0.0
         if rot_obj:
             rx, ry, rz = _quat_to_euler_deg(rot_obj)
             if abs(rx) > 0.05 or abs(ry) > 0.05 or abs(rz) > 0.05:
@@ -750,6 +751,9 @@ def _extract_customizations(data: Any, root: dict[str, Any]) -> dict[int, dict[s
                 "scale_text": scale_text,
                 "translation_text": trans_text,
                 "rotation_text": rot_text,
+                "scale": [round(sx, 4), round(sy, 4), round(sz, 4)],
+                "translation": [round(tx, 4), round(ty, 4), round(tz, 4)],
+                "rotation": [round(rx, 2), round(ry, 2), round(rz, 2)],
             }
         )
 
@@ -1010,6 +1014,7 @@ class OutfitCodeAnalyzer:
             "red_count": sum(1 for x in all_items if x["match_status"] == "red"),
             "yellow_count": sum(1 for x in all_items if x["match_status"] == "yellow"),
             "green_count": sum(1 for x in all_items if x["match_status"] == "green"),
+            "hidden_count": sum(1 for x in all_items if x["match_status"] == "hidden"),
         }
 
         suggested_title = self._suggest_title(code, clothes_items)
@@ -1344,8 +1349,23 @@ class OutfitCodeAnalyzer:
             if variant_type == "glow_up"
             else v_raw
         )
+        regions = (custom_info.get("regions") or []) if isinstance(custom_info, dict) else []
+        is_hidden_in_outfit = bool(regions) and all(bool(r.get("hidden")) for r in regions)
+        custom_raw: dict[str, Any] | None = None
+        if regions:
+            pick_reg = next((r for r in regions if not r.get("hidden")), regions[0])
+            custom_raw = {
+                "hidden": is_hidden_in_outfit,
+                "scale": list(pick_reg.get("scale") or [1.0, 1.0, 1.0]),
+                "translation": list(pick_reg.get("translation") or [0.0, 0.0, 0.0]),
+                "rotation": list(pick_reg.get("rotation") or [0.0, 0.0, 0.0]),
+            }
+
         missing_reasons: list[str] = []
-        if not owns_base:
+        if is_hidden_in_outfit:
+            match_status = "hidden"
+            match_label = ui_text("原搭配已隐藏", "原搭配已隱藏", "Hidden in outfit", "元コーデで非表示")
+        elif not owns_base:
             match_status = "red"
             match_label = (
                 ui_text(f"未拥有（{v_txt}）", f"未擁有（{v_txt}）", f"Unowned ({v_txt})", f"未所持（{v_txt}）")
@@ -1428,6 +1448,8 @@ class OutfitCodeAnalyzer:
             "dye_groups": dye_groups,
             "dye_notes": dye_notes,
             "is_customized": custom_info is not None,
+            "is_hidden_in_outfit": is_hidden_in_outfit,
+            "custom_raw": custom_raw,
             "custom_summary": custom_info,
             "match_status": match_status,
             "match_label": match_label,
