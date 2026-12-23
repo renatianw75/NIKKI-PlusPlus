@@ -2466,9 +2466,10 @@ class CaptureController:
         return bool(self.thread and self.thread.is_alive())
 
     def stop(self, by_user: bool = True) -> None:
-        if by_user:
-            self.user_interrupted = True
-        self.stop_event.set()
+        with self._cursor_lock:
+            if by_user:
+                self.user_interrupted = True
+            self.stop_event.set()
         self.status_cb(self._tr("cap_stopped"))
 
     def _set_cursor(self, x: int, y: int) -> None:
@@ -2510,22 +2511,36 @@ class CaptureController:
             time.sleep(0.02)
         return self.stop_event.is_set()
 
+    def _finish_capture_phase(self) -> bool:
+        """原子结束录入监听阶段：在锁内关闭 _monitor_active 并快照录入阶段是否被中断，后续操作不得翻案。"""
+        with self._cursor_lock:
+            self._monitor_active = False
+            return bool(self.user_interrupted or self.stop_event.is_set())
+
     def _mouse_takeover_watcher(self) -> None:
         """监听用户主动移动鼠标接管屏幕（偏移超过 48px 立即中断录入）。"""
-        while self._monitor_active and not self.stop_event.is_set():
+        while not self.stop_event.is_set():
             with self._cursor_lock:
+                if not self._monitor_active:
+                    return
                 exp = self._expected_pos
                 cur = get_cursor_pos()
             if exp is not None:
                 dist = math.hypot(cur[0] - exp[0], cur[1] - exp[1])
                 if dist > 48.0:
-                    self.user_interrupted = True
-                    self.stop_event.set()
+                    with self._cursor_lock:
+                        if not self._monitor_active:
+                            return
+                        self.user_interrupted = True
+                        self.stop_event.set()
                     self.status_cb(self._tr("cap_mouse_stop"))
                     return
             if is_key_pressed(VK_F8):
-                self.user_interrupted = True
-                self.stop_event.set()
+                with self._cursor_lock:
+                    if not self._monitor_active:
+                        return
+                    self.user_interrupted = True
+                    self.stop_event.set()
                 self.status_cb(self._tr("cap_f8_stop"))
                 return
             time.sleep(0.035)
@@ -2830,6 +2845,8 @@ class CaptureController:
             total_saved = 0
             cat_count = 0
             expected_total_cats = 23
+            skipped_cats: list[str] = []
+            interrupted: bool | None = None
             io_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
             futures: list[concurrent.futures.Future] = []
             watcher: threading.Thread | None = None
@@ -2923,15 +2940,15 @@ class CaptureController:
                         first_img=first_panel, page_check_cb=page_check_cb,
                         file_prefix=file_prefix, canonical_cat="",
                     )
+                    interrupted = self._finish_capture_phase()
                     futures.extend(cat_futs_single)
                     total_saved += pages_single
                     cat_count = 1
                     _dbg(f"SINGLE_REGION pages={pages_single} dir={cat_dir.name}")
                     for f in cat_futs_single:
                         f.result()
-                    if page_check_cb is None and self.category_done_cb and any(cat_dir.glob("*.png")):
+                    if not interrupted and page_check_cb is None and self.category_done_cb and any(cat_dir.glob("*.png")):
                         self.category_done_cb(cat_dir, "", 1, 1)
-                    _flush_dbg()
                 else:
                     # 先将左侧主分区栏滚回最顶部，并动态定位图标中心 X
                     approx_bar_x = x1 + int(w_box * 0.095)
@@ -3033,7 +3050,6 @@ class CaptureController:
                     no_move_cats = 0
                     prev_cat_first = None
                     prev_main_title: np.ndarray | None = None
-                    skipped_cats: list[str] = []
 
                     # ===== 第一阶段：按固定顺序 1→7 精准录入七大主分区（发型 → 鞋子），每次切区前轻量重扫防漂移 =====
                     for m_idx, cname in enumerate(MAIN_CATEGORY_ORDER[:7]):
@@ -3459,13 +3475,16 @@ class CaptureController:
                                     futures.extend(cat_futs_s)
                                     total_saved += p_sub
                                     cat_count += 1
+                                    if target_idx == len(ACCESSORY_ORDER) - 1:
+                                        interrupted = self._finish_capture_phase()
                                     _flush_and_notify(cat_futs_s, cdir, f"饰品/{tname}")
                         elif not self.stop_event.is_set():
                             if self.notify_cb:
                                 self.notify_cb(self._tr("acc_fail_title"), self._tr("acc_fail_body"))
-                    _flush_dbg()
 
-                self._monitor_active = False
+                if interrupted is None:
+                    interrupted = self._finish_capture_phase()
+                _flush_dbg()
                 self.status_cb(self._tr("cap_saving"))
                 for fut in futures:
                     fut.result()
@@ -3481,14 +3500,13 @@ class CaptureController:
                             "categories_captured": cat_count,
                             "total_pages": total_saved,
                             "elapsed_seconds": round(elapsed, 1),
-                            "interrupted": bool(self.user_interrupted or self.stop_event.is_set()),
+                            "interrupted": interrupted,
                         },
                         ensure_ascii=False,
                         indent=2,
                     ),
                     encoding="utf-8",
                 )
-                interrupted = bool(self.user_interrupted or self.stop_event.is_set())
                 if interrupted:
                     msg = self._tr("cap_interrupted_msg", cats=cat_count, pages=total_saved, secs=f"{elapsed:.0f}")
                     self.progress_cb(min(95.0, (cat_count / expected_total_cats) * 95.0), msg)
@@ -3580,6 +3598,7 @@ class CaptureController:
             total_saved = 0
             cat_count = 0
             pct = 2.0
+            interrupted: bool | None = None
             io_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
             futures: list[concurrent.futures.Future] = []
             try:
@@ -3662,13 +3681,14 @@ class CaptureController:
                         max_scrolls, same_stop, diff_thr, first_img=first_panel,
                         page_check_cb=page_check_cb, file_prefix=mk_file_prefix, canonical_cat="",
                     )
+                    interrupted = self._finish_capture_phase()
                     futures.extend(futs_single)
                     total_saved += pages_s
                     cat_count = 1
                     _dbg(f"SINGLE_MK pages={pages_s} dir={sub_dir.name}")
                     for f in futs_single:
                         f.result()
-                    if page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
+                    if not interrupted and page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
                         self.category_done_cb(sub_dir, "", 1, 1)
                 else:
 
@@ -3950,21 +3970,22 @@ class CaptureController:
                             total_saved += pages
                             cat_count += 1
                             _dbg(f"CAPTURED [{target_name}] pages={pages}")
+                            if target_name == MAKEUP_TARGET_ORDER[-1]:
+                                interrupted = self._finish_capture_phase()
                             for f in futs_s:
                                 f.result()
                             if page_check_cb is None and self.category_done_cb and any(sub_dir.glob("*.png")):
                                 self.category_done_cb(sub_dir, target_name, cat_count, 5)
 
+                if interrupted is None:
+                    interrupted = self._finish_capture_phase()
                 _flush_dbg()
-
-                self._monitor_active = False
                 for fut in futures:
                     fut.result()
 
                 actual_dirs = [d for d in session_dir.iterdir() if d.is_dir() and any(d.glob("*.png"))]
                 cat_count = len(actual_dirs)
                 elapsed = time.time() - t_start
-                interrupted = bool(self.user_interrupted or self.stop_event.is_set())
                 msg = (
                     self._tr("mk_interrupted_msg", cats=cat_count, pages=total_saved, secs=f"{elapsed:.0f}")
                     if interrupted
