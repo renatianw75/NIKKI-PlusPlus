@@ -41,7 +41,7 @@
   }
 
   const state = {
-    nav: 'manage',
+    nav: 'home',
     hasAccounts: true,
     i18n: {
       lang: 'zh',
@@ -423,9 +423,10 @@
   }
 
   // ==================== 导航切换 ====================
-  const ACCOUNT_REQUIRED_NAVS = new Set(['manage', 'wardrobe', 'makeup', 'code-helper', 'warehouse']);
+  const ACCOUNT_REQUIRED_NAVS = new Set(['wardrobe', 'makeup', 'code-helper', 'warehouse']);
 
   function switchNav(nav) {
+    if (nav === 'manage') nav = 'home';
     if (!state.hasAccounts && ACCOUNT_REQUIRED_NAVS.has(nav)) {
       showToast(t('home.need_account_toast'));
       nav = 'home';
@@ -451,8 +452,6 @@
 
     if (nav === 'home') {
       loadAccounts();
-    } else if (nav === 'manage') {
-      loadStats();
     } else if (nav === 'wardrobe') {
       loadGallery(false);
     } else if (nav === 'makeup') {
@@ -676,6 +675,7 @@
       const ringC = 2 * Math.PI * ringR;
       const ringOffset = ringC * (1 - rateClamped / 100);
       const baseText = cLib > 0 ? `${cBase} / ${cLib}` : `${cBase}`;
+      const latestTxt = acc.latest_recorded_at ? String(acc.latest_recorded_at) : t('manage.no_data');
       return `
         <div class="account-card${activeCls}" data-acc-id="${escapeHtml(acc.id)}" role="button" tabindex="0">
           <div class="account-card-head">
@@ -685,6 +685,7 @@
               ${acc.active ? `<span class="account-active-badge">${escapeHtml(t('home.current_account'))}</span>` : ''}
             </div>
             <div class="account-card-actions">
+              <button class="account-icon-btn" type="button" data-acc-exp="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="${escapeHtml(t('home.export'))}">${escapeHtml(t('home.export'))}</button>
               <button class="account-icon-btn" type="button" data-acc-ren="${escapeHtml(acc.id)}" data-acc-name="${escapeHtml(acc.name)}" title="${escapeHtml(t('home.rename'))}">${escapeHtml(t('home.rename'))}</button>
               ${delBtn}
             </div>
@@ -715,6 +716,9 @@
                 <span class="account-mini-val mono">${Number(acc.warehouse_count || 0)}</span>
               </div>
             </div>
+          </div>
+          <div class="account-card-meta">
+            <span>${escapeHtml(t('home.latest_recorded'))}<span class="mono">${escapeHtml(latestTxt)}</span></span>
           </div>
         </div>
       `;
@@ -758,6 +762,22 @@
             }
           },
         });
+      });
+    });
+
+    grid.querySelectorAll('[data-acc-exp]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const aid = btn.dataset.accExp;
+        if (!aid) return;
+        const a = api();
+        if (!a || typeof a.export_personal_data !== 'function') return;
+        const res = await a.export_personal_data(aid);
+        if (res && res.ok) {
+          showToast(t('manage.export_ok_acc', { name: res.account_name || btn.dataset.accName || '', n: res.file_count || 0 }));
+        } else {
+          showToast((res && res.error) || t('manage.export_fail'));
+        }
       });
     });
 
@@ -838,12 +858,12 @@
 
   function renderProgress(pct, text, busy) {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
-    $('progress-pct').textContent = `${Math.round(p)}%`;
-    $('progress-bar').style.width = `${p}%`;
-    if (text !== undefined && text !== null) {
+    if ($('progress-pct')) $('progress-pct').textContent = `${Math.round(p)}%`;
+    if ($('progress-bar')) $('progress-bar').style.width = `${p}%`;
+    if (text !== undefined && text !== null && $('progress-text')) {
       $('progress-text').textContent = text;
     }
-    if (typeof busy === 'boolean') {
+    if (typeof busy === 'boolean' && $('btn-start-match')) {
       const btn = $('btn-start-match');
       btn.disabled = busy;
       btn.textContent = busy ? t('home.matching_clothes') : t('manage.start_match');
@@ -852,12 +872,12 @@
 
   function renderMakeupProgress(pct, text, busy) {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
-    $('mk-progress-pct').textContent = `${Math.round(p)}%`;
-    $('mk-progress-bar').style.width = `${p}%`;
-    if (text !== undefined && text !== null) {
+    if ($('mk-progress-pct')) $('mk-progress-pct').textContent = `${Math.round(p)}%`;
+    if ($('mk-progress-bar')) $('mk-progress-bar').style.width = `${p}%`;
+    if (text !== undefined && text !== null && $('mk-progress-text')) {
       $('mk-progress-text').textContent = text;
     }
-    if (typeof busy === 'boolean') {
+    if (typeof busy === 'boolean' && $('btn-start-mk-match')) {
       const btn = $('btn-start-mk-match');
       btn.disabled = busy;
       btn.textContent = busy ? t('home.matching_makeup') : t('manage.start_mk_match');
@@ -4813,30 +4833,8 @@
       if (e.target === $('confirm-overlay')) closeConfirmModal(false);
     });
 
-    $('btn-open-captures').addEventListener('click', () => api()?.open_captures_dir());
     const manualBtn = $('btn-open-manual-entry');
     if (manualBtn) manualBtn.addEventListener('click', () => openManualEntryModal());
-    $('btn-open-library').addEventListener('click', () => {
-      state.source = 'all';
-      state.page = 0;
-      document.querySelectorAll('#page-wardrobe .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.source === 'all');
-      });
-      switchNav('wardrobe');
-    });
-    $('btn-start-match').addEventListener('click', () => api()?.start_match());
-
-    // 独立妆容录入/匹配操作
-    $('btn-open-mk-captures').addEventListener('click', () => api()?.open_makeup_captures_dir());
-    $('btn-open-mk-library').addEventListener('click', () => {
-      state.mkSource = 'all';
-      state.mkPage = 0;
-      document.querySelectorAll('#page-makeup .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.mkSource === 'all');
-      });
-      switchNav('makeup');
-    });
-    $('btn-start-mk-match').addEventListener('click', () => api()?.start_makeup_match());
 
     // 妆容室筛选与分页
     document.querySelectorAll('#page-makeup .seg-btn').forEach((btn) => {
@@ -6386,33 +6384,82 @@
       });
     }
 
-    // 个人数据导出 / 导入（按当前选中账号导出，导入自动新建账号）
-    if ($('btn-export-personal')) {
-      $('btn-export-personal').addEventListener('click', async () => {
-        const a = api();
-        if (!a || typeof a.export_personal_data !== 'function') return;
-        const res = await a.export_personal_data();
-        if (res && res.ok) {
-          showToast(t('manage.export_ok_acc', { name: res.account_name || '', n: res.file_count || 0 }));
-        } else {
-          showToast((res && res.error) || t('manage.export_fail'));
-        }
-      });
-    }
+    // 首页：导入衣柜（点击选择或拖拽 .zip 文件进来，自动新建账号，不影响已有账号）
+    const finishImportRes = async (res) => {
+      if (res && res.cancelled) return;
+      if (res && res.ok) {
+        if (typeof loadAccounts === 'function') await loadAccounts();
+        await loadStats();
+        if (typeof loadWarehouse === 'function') loadWarehouse();
+        showToast(t('manage.import_ok_acc', { name: res.account_name || '', n: res.count || 0 }));
+      } else {
+        showToast((res && res.error) || t('manage.import_fail'));
+      }
+    };
     if ($('btn-import-personal')) {
       $('btn-import-personal').addEventListener('click', async () => {
         const a = api();
         if (!a || typeof a.import_personal_data !== 'function') return;
         const res = await a.import_personal_data();
-        if (res && res.cancelled) return;
-        if (res && res.ok) {
-          if (typeof loadAccounts === 'function') await loadAccounts();
-          await loadStats();
-          if (typeof loadWarehouse === 'function') loadWarehouse();
-          showToast(t('manage.import_ok_acc', { name: res.account_name || '', n: res.count || 0 }));
-        } else {
-          showToast((res && res.error) || t('manage.import_fail'));
+        await finishImportRes(res);
+      });
+    }
+    const importDropzone = $('home-import-dropzone');
+    if (importDropzone) {
+      let dragDepth = 0;
+      const setDragState = (on) => {
+        importDropzone.classList.toggle('is-dragover', on);
+        const hintEl = $('home-import-hint');
+        if (hintEl) hintEl.textContent = on ? t('home.import_drop_active') : t('home.import_drop_hint');
+      };
+      window.addEventListener('dragover', (e) => { e.preventDefault(); });
+      window.addEventListener('drop', (e) => {
+        if (!importDropzone.contains(e.target)) e.preventDefault();
+      });
+      importDropzone.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dragDepth += 1;
+        setDragState(true);
+      });
+      importDropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+      importDropzone.addEventListener('dragleave', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) setDragState(false);
+      });
+      importDropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dragDepth = 0;
+        setDragState(false);
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || !files.length) return;
+        const file = files[0];
+        if (!file.name || !file.name.toLowerCase().endsWith('.zip')) {
+          showToast(t('home.import_only_zip'));
+          return;
         }
+        const a = api();
+        if (!a || typeof a.import_personal_data_bytes !== 'function') return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          try {
+            const dataUrl = String(reader.result || '');
+            const b64 = dataUrl.includes(',') ? dataUrl.split(',', 2)[1] : dataUrl;
+            const res = await a.import_personal_data_bytes(file.name, b64);
+            await finishImportRes(res);
+          } catch (err) {
+            showToast(t('manage.import_fail'));
+          }
+        };
+        reader.onerror = () => showToast(t('manage.import_fail'));
+        reader.readAsDataURL(file);
       });
     }
 

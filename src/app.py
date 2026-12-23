@@ -6,6 +6,7 @@ NIKKI++
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import hmac
 import json
@@ -15,6 +16,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 def _set_process_dpi_awareness() -> bool:
@@ -1796,11 +1798,14 @@ class _WebApi:
     def set_clipboard_text(self, text: str) -> dict[str, Any]:
         return {"ok": _win_set_clipboard_text(text)}
 
-    def export_personal_data(self) -> dict[str, Any]:
-        return self._app.export_personal_data()
+    def export_personal_data(self, account_id: str | None = None) -> dict[str, Any]:
+        return self._app.export_personal_data(account_id=account_id)
 
     def import_personal_data(self) -> dict[str, Any]:
         return self._app.import_personal_data()
+
+    def import_personal_data_bytes(self, filename: str, data_b64: str) -> dict[str, Any]:
+        return self._app.import_personal_data_bytes(filename=filename, data_b64=data_b64)
 
     def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
         return self._app.get_update_status(force_check=force_check)
@@ -1996,8 +2001,8 @@ class Nikki5App:
         out = dict(DEFAULT_OUTER_WEIGHTS)
         if isinstance(raw, dict):
             try:
-                dual = max(0, min(60, int(round(float(raw.get("dual", out["dual"]))))))
-                geo = max(0, min(60, int(round(float(raw.get("geo", out["geo"]))))))
+                dual = max(0, min(60, int(round(float(raw["dual"] if raw.get("dual") is not None else out["dual"])))))
+                geo = max(0, min(60, int(round(float(raw["geo"] if raw.get("geo") is not None else out["geo"])))))
                 if dual + geo > 100:
                     geo = max(0, 100 - dual)
                 old = 100 - dual - geo
@@ -2111,14 +2116,14 @@ class Nikki5App:
         if item_l != "follow" and item_l not in SUPPORTED_LANGS:
             item_l = "follow"
         return {
-            "substitute_count": int(self.app_settings.get("substitute_count", 10)),
+            "substitute_count": int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 10),
             "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
             "icon_size": str(self.app_settings.get("icon_size", "small")) if self.app_settings.get("icon_size") in ("small", "medium", "large") else "small",
             "font_size": str(self.app_settings.get("font_size", "small")) if self.app_settings.get("font_size") in ("small", "medium", "large") else "small",
             "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
             "outer_weights": dict(self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)),
             "allow_cross_category": bool(self.app_settings.get("allow_cross_category", True)),
-            "makeup_substitute_count": int(self.app_settings.get("makeup_substitute_count", 3)),
+            "makeup_substitute_count": int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3),
             "makeup_display_image_mode": str(self.app_settings.get("makeup_display_image_mode", "onbody")),
             "makeup_match_weights": dict(self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)),
             "auto_update_enabled": bool(self.app_settings.get("auto_update_enabled", True)),
@@ -2278,15 +2283,37 @@ class Nikki5App:
         self.save_app_settings(patch)
 
     # ==================== 个人数据导出/导入与自动更新 ====================
-    def export_personal_data(self) -> dict[str, Any]:
+    def export_personal_data(self, account_id: str | None = None) -> dict[str, Any]:
         try:
-            return export_personal_data(reveal_in_explorer=True)
+            return export_personal_data(reveal_in_explorer=True, account_id=account_id)
         except Exception as exc:
-            return {"ok": False, "error": f"导出失败：{exc}"}
+            return {
+                "ok": False,
+                "error": self._ui_text(
+                    f"导出失败：{exc}",
+                    f"匯出失敗：{exc}",
+                    f"Export failed: {exc}",
+                    f"エクスポートに失敗しました：{exc}",
+                ),
+            }
+
+    def _finish_import_personal(self, src_path: Path) -> dict[str, Any]:
+        res = import_personal_data(src_path)
+        if not res.get("ok"):
+            return res
+        reload_accounts()
+        self.store.reload(force=True)
+        self.makeup_store.reload(force=True)
+        self.warehouse_store.reload()
+        self._push_stats()
+        return res
 
     def import_personal_data(self) -> dict[str, Any]:
         if not self.window:
-            return {"ok": False, "error": "窗口未就绪"}
+            return {
+                "ok": False,
+                "error": self._ui_text("窗口未就绪", "視窗未就緒", "Window is not ready", "ウィンドウの準備ができていません"),
+            }
         dialog_type = getattr(webview, "FileDialog", None)
         open_mode = dialog_type.OPEN if dialog_type is not None else webview.OPEN_DIALOG
         picked = self.window.create_file_dialog(
@@ -2299,16 +2326,71 @@ class Nikki5App:
         )
         if not picked:
             return {"ok": False, "cancelled": True}
-        src_path = Path(picked[0])
-        res = import_personal_data(src_path)
-        if not res.get("ok"):
-            return res
-        reload_accounts()
-        self.store.reload(force=True)
-        self.makeup_store.reload(force=True)
-        self.warehouse_store.reload()
-        self._push_stats()
-        return res
+        return self._finish_import_personal(Path(picked[0]))
+
+    def import_personal_data_bytes(self, filename: str, data_b64: str) -> dict[str, Any]:
+        fn = Path(str(filename or "")).name
+        if not fn.lower().endswith(".zip"):
+            return {
+                "ok": False,
+                "error": self._ui_text(
+                    "仅支持导入 .zip 格式的衣柜备份文件",
+                    "僅支援匯入 .zip 格式的衣櫃備份檔案",
+                    "Only .zip backup files are supported",
+                    ".zip 形式のバックアップファイルのみ対応しています",
+                ),
+            }
+        raw_b64 = str(data_b64 or "").strip()
+        if not raw_b64:
+            return {
+                "ok": False,
+                "error": self._ui_text("备份文件内容为空", "備份檔案內容為空", "Backup file is empty", "バックアップファイルが空です"),
+            }
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        # 50 MB decoded cap (~68 MB base64)
+        if len(raw_b64) > 70 * 1024 * 1024:
+            return {
+                "ok": False,
+                "error": self._ui_text(
+                    "备份文件过大（上限 50 MB）",
+                    "備份檔案過大（上限 50 MB）",
+                    "Backup file is too large (max 50 MB)",
+                    "バックアップファイルが大きすぎます（上限 50 MB）",
+                ),
+            }
+        try:
+            payload = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            return {
+                "ok": False,
+                "error": self._ui_text("备份文件解码失败", "備份檔案解碼失敗", "Failed to decode backup file", "バックアップファイルのデコードに失敗しました"),
+            }
+        if len(payload) > 50 * 1024 * 1024:
+            return {
+                "ok": False,
+                "error": self._ui_text(
+                    "备份文件过大（上限 50 MB）",
+                    "備份檔案過大（上限 50 MB）",
+                    "Backup file is too large (max 50 MB)",
+                    "バックアップファイルが大きすぎます（上限 50 MB）",
+                ),
+            }
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp_zip = Path(td) / fn
+                tmp_zip.write_bytes(payload)
+                return self._finish_import_personal(tmp_zip)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": self._ui_text(
+                    f"导入失败：{exc}",
+                    f"匯入失敗：{exc}",
+                    f"Import failed: {exc}",
+                    f"インポートに失敗しました：{exc}",
+                ),
+            }
 
     def get_update_status(self, force_check: bool = False) -> dict[str, Any]:
         enabled = bool(self.app_settings.get("auto_update_enabled", True))
@@ -4550,10 +4632,10 @@ class Nikki5App:
             if not isinstance(target_item, dict):
                 return {"ok": False, "error": "目标部件数据无效", "items": []}
             if target_item.get("is_makeup"):
-                k = int(top_k) if top_k is not None else int(self.app_settings.get("makeup_substitute_count", 3))
+                k = int(top_k) if top_k is not None else int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3)
                 mk_weights = self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)
                 return self.makeup_recommender.recommend(target_item=target_item, top_k=k, weights=mk_weights)
-            k = int(top_k) if top_k is not None else int(self.app_settings.get("substitute_count", 5))
+            k = int(top_k) if top_k is not None else int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 5)
             weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
             outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
             allow_cross = bool(self.app_settings.get("allow_cross_category", True))
@@ -4863,8 +4945,8 @@ class Nikki5App:
     ) -> None:
         self._stream_reviewed_done = reviewed_done
         self._stream_submitted = max(self._stream_submitted, submitted)
-        rep = int(stats.get("rescued", 0)) + int(stats.get("repaired_variant", 0))
-        ign = int(stats.get("ignored_base", 0))
+        rep = int(stats.get("rescued") or 0) + int(stats.get("repaired_variant") or 0)
+        ign = int(stats.get("ignored_base") or 0)
         tail = f"修复{rep}/忽略{ign}" if (rep or ign) else "已复核"
         sub_txt = f"三线并发 · 匹配 {self._stream_matched_done}/{submitted} · 审查 {reviewed_done}（{cat_name} {tail}）"
         if self.overlay.ball:
@@ -4892,17 +4974,20 @@ class Nikki5App:
             res = None
             err_txt = None
             if sm is not None:
-                rem = max(0, self._stream_submitted - self._stream_matched_done)
-                fin_title = (
-                    self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
-                    if rem > 0
-                    else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
-                )
-                self.update_progress(96.0, fin_title)
-                try:
-                    res = sm.finalize()
-                except Exception as e:
-                    err_txt = str(e)
+                if interrupted:
+                    sm.cancel()
+                else:
+                    rem = max(0, self._stream_submitted - self._stream_matched_done)
+                    fin_title = (
+                        self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
+                        if rem > 0
+                        else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
+                    )
+                    self.update_progress(96.0, fin_title)
+                    try:
+                        res = sm.finalize()
+                    except Exception as e:
+                        err_txt = str(e)
 
             self._stream_matcher = None
             self.busy = False
@@ -4972,20 +5057,26 @@ class Nikki5App:
                     title = self._ui_text("录入与匹配全部完成！", "錄入與匹配全部完成！", "Capture & Match Complete!", "スキャンと照合が完了！")
                 toast_msg = final_msg
             else:
-                self._push_progress(self._last_prog_pct, msg, False)
-                toast_msg = (
-                    self._ui_text(f"{msg}\n（后台匹配失败：{err_txt}，可点击重新匹配）", f"{msg}\n（背景匹配失敗：{err_txt}，可點擊重新匹配）", f"{msg}\n(Background match failed: {err_txt})", f"{msg}\n（照合に失敗：{err_txt}）")
-                    if err_txt
-                    else msg
-                )
-                title = (
-                    self._ui_text("录入已中断", "錄入已中斷", "Capture Interrupted", "スキャン中断")
-                    if interrupted
-                    else self._ui_text("衣柜录入完成！", "衣櫃錄入完成！", "Wardrobe Capture Complete!", "ワードローブスキャン完了！")
-                )
+                if interrupted:
+                    toast_msg = self._ui_text(
+                        "录入已中断，本次结果未写入，衣柜保持原样。",
+                        "錄入已中斷，本次結果未寫入，衣櫃保持原樣。",
+                        "Capture interrupted. No changes were written; your wardrobe remains unchanged.",
+                        "スキャンを中断しました。結果は保存されず、ワードローブは変更されていません。",
+                    )
+                    title = self._ui_text("录入已中断（衣柜未改动）", "錄入已中斷（衣櫃未改動）", "Capture Interrupted (Unchanged)", "スキャン中断（変更なし）")
+                else:
+                    toast_msg = (
+                        self._ui_text(f"{msg}\n（后台匹配失败：{err_txt}，衣柜保持原样）", f"{msg}\n（背景匹配失敗：{err_txt}，衣櫃保持原樣）", f"{msg}\n(Matching failed: {err_txt}. Wardrobe remains unchanged.)", f"{msg}\n（照合に失敗：{err_txt}。ワードローブは変更されていません）")
+                        if err_txt
+                        else msg
+                    )
+                    title = self._ui_text("衣柜录入完成！", "衣櫃錄入完成！", "Wardrobe Capture Complete!", "ワードローブスキャン完了！")
+                self._push_progress(0.0 if interrupted else self._last_prog_pct, toast_msg, False)
 
             self._push_stats()
-            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
+            target_nav = "wardrobe" if res is not None else "home"
+            self._eval_js(f'window.__nikki_on_nav && window.__nikki_on_nav("{target_nav}");')
             self.show_main()
             self._on_notify(title, toast_msg)
 
@@ -5162,11 +5253,14 @@ class Nikki5App:
             res = None
             err_txt = None
             if sm is not None:
-                self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
-                try:
-                    res = sm.finalize()
-                except Exception as e:
-                    err_txt = str(e)
+                if interrupted:
+                    sm.cancel()
+                else:
+                    self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
+                    try:
+                        res = sm.finalize()
+                    except Exception as e:
+                        err_txt = str(e)
             self._stream_makeup_matcher = None
             self.makeup_busy = False
             if self.overlay.ball:
@@ -5218,19 +5312,25 @@ class Nikki5App:
                 )
                 toast_msg = final_msg
             else:
-                self._push_makeup_progress(self._last_mk_pct, msg, False)
-                title = (
-                    self._ui_text("妆容录入已中断", "妝容錄入已中斷", "Makeup Capture Interrupted", "メイクスキャン中断")
-                    if interrupted
-                    else self._ui_text("妆容录入完成", "妝容錄入完成", "Makeup Capture Complete", "メイクスキャン完了")
-                )
-                toast_msg = (
-                    self._ui_text(f"{msg}\n（匹配失败：{err_txt}）", f"{msg}\n（匹配失敗：{err_txt}）", f"{msg}\n(Match failed: {err_txt})", f"{msg}\n（照合失敗：{err_txt}）")
-                    if err_txt
-                    else msg
-                )
+                if interrupted:
+                    title = self._ui_text("妆容录入已中断（妆容未改动）", "妝容錄入已中斷（妝容未改動）", "Makeup Capture Interrupted (Unchanged)", "メイクスキャン中断（変更なし）")
+                    toast_msg = self._ui_text(
+                        "妆容录入已中断，本次结果未写入，现有妆容保持原样。",
+                        "妝容錄入已中斷，本次結果未寫入，現有妝容保持原樣。",
+                        "Makeup capture interrupted. No changes were written; existing makeup remains unchanged.",
+                        "メイクスキャンを中断しました。結果は保存されず、既存のメイクは変更されていません。",
+                    )
+                else:
+                    title = self._ui_text("妆容录入完成", "妝容錄入完成", "Makeup Capture Complete", "メイクスキャン完了")
+                    toast_msg = (
+                        self._ui_text(f"{msg}\n（匹配失败：{err_txt}，现有妆容保持原样）", f"{msg}\n（匹配失敗：{err_txt}，現有妝容保持原樣）", f"{msg}\n(Match failed: {err_txt}. Existing makeup remains unchanged.)", f"{msg}\n（照合失敗：{err_txt}。既存のメイクは変更されていません）")
+                        if err_txt
+                        else msg
+                    )
+                self._push_makeup_progress(0.0 if interrupted else self._last_mk_pct, toast_msg, False)
             self._push_stats()
-            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("manage");')
+            target_nav = "makeup" if res is not None else "home"
+            self._eval_js(f'window.__nikki_on_nav && window.__nikki_on_nav("{target_nav}");')
             self.show_main()
             self._on_notify(title, toast_msg)
 

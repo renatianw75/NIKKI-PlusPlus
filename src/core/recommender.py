@@ -1165,9 +1165,9 @@ def _normalize_outer_weights(
     """Return (w_old, w_attr, w_sem, w_geo) summing to 1.0."""
     if isinstance(outer_weights, dict):
         try:
-            o = max(0.0, float(outer_weights.get("old", DEFAULT_OUTER_WEIGHTS["old"])))
-            d = max(0.0, float(outer_weights.get("dual", DEFAULT_OUTER_WEIGHTS["dual"])))
-            g = max(0.0, float(outer_weights.get("geo", DEFAULT_OUTER_WEIGHTS["geo"])))
+            o = max(0.0, float(outer_weights["old"] if outer_weights.get("old") is not None else DEFAULT_OUTER_WEIGHTS["old"]))
+            d = max(0.0, float(outer_weights["dual"] if outer_weights.get("dual") is not None else DEFAULT_OUTER_WEIGHTS["dual"]))
+            g = max(0.0, float(outer_weights["geo"] if outer_weights.get("geo") is not None else DEFAULT_OUTER_WEIGHTS["geo"]))
             tot = o + d + g
             if tot > 1e-6:
                 return (o / tot, (d / tot) * 0.6, (d / tot) * 0.4, g / tot)
@@ -2556,7 +2556,7 @@ class SubstituteRecommender:
         raw_s = float(entry["final_score"])
         match_pct = self._score_to_pct(raw_s)
         kind = str(entry.get("kind") or "same")
-        penalty = float(entry.get("penalty", 1.0))
+        penalty = float(entry["penalty"] if entry.get("penalty") is not None else 1.0)
 
         reasons: list[str] = []
         if kind == "same":
@@ -2623,9 +2623,9 @@ class SubstituteRecommender:
             "custom_hints": list(custom_hints) if custom_hints else [],
             "in_slots": list(entry.get("in_slots") or []),
             "scores": {
-                "shape": round(float(entry.get("s_shape", 0.0)), 4),
-                "struct": round(float(entry.get("s_struct", 0.0)), 4),
-                "color": round(float(entry.get("s_color", 0.0)), 4),
+                "shape": round(float(entry.get("s_shape") or 0.0), 4),
+                "struct": round(float(entry.get("s_struct") or 0.0), 4),
+                "color": round(float(entry.get("s_color") or 0.0), 4),
                 "attr": round(float(entry["s_attr"]), 4) if (has_cache and entry.get("s_attr") is not None) else None,
                 "sem": round(float(entry["s_sem"]), 4) if (has_cache and entry.get("s_sem") is not None) else None,
                 "geo": round(float(entry["s_geo"]), 4) if (has_cache and entry.get("s_geo") is not None) else None,
@@ -2674,18 +2674,18 @@ class SubstituteRecommender:
 
         slot_defs: list[tuple[str, list[dict[str, Any]]]] = [
             ("overall", overall_top),
-            ("shape", sorted(pool_entries, key=lambda x: (-float(x.get("s_shape", 0.0)), -float(x["final_score"])))[:top_k]),
-            ("color", sorted(pool_entries, key=lambda x: (-float(x.get("s_color", 0.0)), -float(x["final_score"])))[:top_k]),
+            ("shape", sorted(pool_entries, key=lambda x: (-float(x.get("s_shape") or 0.0), -float(x["final_score"])))[:top_k]),
+            ("color", sorted(pool_entries, key=lambda x: (-float(x.get("s_color") or 0.0), -float(x["final_score"])))[:top_k]),
         ]
         if dual_cache is not None:
-            slot_defs.append(("attr", sorted(pool_entries, key=lambda x: (-float(x.get("s_attr", 0.5)), -float(x["final_score"])))[:top_k]))
-            slot_defs.append(("sem", sorted(pool_entries, key=lambda x: (-float(x.get("s_sem", 0.5)), -float(x["final_score"])))[:top_k]))
+            slot_defs.append(("attr", sorted(pool_entries, key=lambda x: (-(float(x["s_attr"]) if x.get("s_attr") is not None else 0.5), -float(x["final_score"])))[:top_k]))
+            slot_defs.append(("sem", sorted(pool_entries, key=lambda x: (-(float(x["s_sem"]) if x.get("s_sem") is not None else 0.5), -float(x["final_score"])))[:top_k]))
             if dual_cache.has_geo:
-                slot_defs.append(("geo", sorted(pool_entries, key=lambda x: (-float(x.get("s_geo", 0.5)), -float(x["final_score"])))[:top_k]))
+                slot_defs.append(("geo", sorted(pool_entries, key=lambda x: (-(float(x["s_geo"]) if x.get("s_geo") is not None else 0.5), -float(x["final_score"])))[:top_k]))
         if use_dye_target:
-            dye_qual = [e for e in pool_entries if float(e.get("s_dye", 0.0)) >= 0.50 or e.get("use_dye_advice")]
+            dye_qual = [e for e in pool_entries if float(e.get("s_dye") or 0.0) >= 0.50 or e.get("use_dye_advice")]
             if dye_qual:
-                slot_defs.append(("dye", sorted(dye_qual, key=lambda x: (-float(x.get("s_dye", 0.0)), -float(x["final_score"])))[:top_k]))
+                slot_defs.append(("dye", sorted(dye_qual, key=lambda x: (-float(x.get("s_dye") or 0.0), -float(x["final_score"])))[:top_k]))
 
         # Populate cross-slot badges
         def _entry_key(e: dict[str, Any]) -> str:
@@ -2814,11 +2814,11 @@ class SubstituteRecommender:
         # 权重分配
         use_custom_w = False
         if isinstance(weights, dict):
-            u_shape = max(0.0, min(100.0, float(weights.get("shape", DEFAULT_MATCH_WEIGHTS["shape"]))))
-            u_struct = max(0.0, min(100.0, float(weights.get("struct", DEFAULT_MATCH_WEIGHTS["struct"]))))
-            u_color = max(0.0, min(100.0, float(weights.get("color", DEFAULT_MATCH_WEIGHTS["color"]))))
-            u_rarity = max(0.0, min(100.0, float(weights.get("rarity", DEFAULT_MATCH_WEIGHTS["rarity"]))))
-            u_st = max(0.0, min(100.0, float(weights.get("style_tag", DEFAULT_MATCH_WEIGHTS["style_tag"]))))
+            u_shape = max(0.0, min(100.0, float(weights["shape"] if weights.get("shape") is not None else DEFAULT_MATCH_WEIGHTS["shape"])))
+            u_struct = max(0.0, min(100.0, float(weights["struct"] if weights.get("struct") is not None else DEFAULT_MATCH_WEIGHTS["struct"])))
+            u_color = max(0.0, min(100.0, float(weights["color"] if weights.get("color") is not None else DEFAULT_MATCH_WEIGHTS["color"])))
+            u_rarity = max(0.0, min(100.0, float(weights["rarity"] if weights.get("rarity") is not None else DEFAULT_MATCH_WEIGHTS["rarity"])))
+            u_st = max(0.0, min(100.0, float(weights["style_tag"] if weights.get("style_tag") is not None else DEFAULT_MATCH_WEIGHTS["style_tag"])))
             u_sum = u_shape + u_struct + u_color + u_rarity + u_st
             if u_sum > 1e-6:
                 is_default = (
@@ -3917,7 +3917,7 @@ class SubstituteRecommender:
                 # Sort by weakest lookalike pre_score first so most distinctive owned items are kept
                 ranked_owned = sorted(
                     owned_indices,
-                    key=lambda i: float(raw_pools[i][0].get("pre_score", 0.0)) if raw_pools[i] else -1.0,
+                    key=lambda i: float(raw_pools[i][0].get("pre_score") or 0.0) if raw_pools[i] else -1.0,
                 )
                 rot = int(refresh_seed or 0) % len(ranked_owned)
                 rotated = ranked_owned[rot:] + ranked_owned[:rot]
@@ -4589,10 +4589,10 @@ class MakeupSubstituteRecommender:
         # 权重：支持玩家自定义 4 因子；默认按 5 个妆容部位自适应微调
         use_custom = False
         if isinstance(weights, dict):
-            u_c = max(0.0, min(100.0, float(weights.get("color", DEFAULT_MAKEUP_WEIGHTS["color"]))))
-            u_s = max(0.0, min(100.0, float(weights.get("shape", DEFAULT_MAKEUP_WEIGHTS["shape"]))))
-            u_t = max(0.0, min(100.0, float(weights.get("texture", DEFAULT_MAKEUP_WEIGHTS["texture"]))))
-            u_m = max(0.0, min(100.0, float(weights.get("meta", DEFAULT_MAKEUP_WEIGHTS["meta"]))))
+            u_c = max(0.0, min(100.0, float(weights["color"] if weights.get("color") is not None else DEFAULT_MAKEUP_WEIGHTS["color"])))
+            u_s = max(0.0, min(100.0, float(weights["shape"] if weights.get("shape") is not None else DEFAULT_MAKEUP_WEIGHTS["shape"])))
+            u_t = max(0.0, min(100.0, float(weights["texture"] if weights.get("texture") is not None else DEFAULT_MAKEUP_WEIGHTS["texture"])))
+            u_m = max(0.0, min(100.0, float(weights["meta"] if weights.get("meta") is not None else DEFAULT_MAKEUP_WEIGHTS["meta"])))
             u_sum = u_c + u_s + u_t + u_m
             if u_sum > 1e-6:
                 is_def = (

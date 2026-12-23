@@ -2001,7 +2001,7 @@ class StreamingMatcher:
         with self._lock:
             self.reviewed_count += 1
             for k in self._review_stats_total:
-                self._review_stats_total[k] += int(rstats.get(k, 0))
+                self._review_stats_total[k] += int(rstats.get(k) or 0)
             rc, sc = self.reviewed_count, self.submitted_count
         if self.on_folder_reviewed:
             self.on_folder_reviewed(rc, sc, str(out_fres.get("detected_cat") or folder_name), dict(rstats))
@@ -2512,6 +2512,25 @@ class StreamingMatcher:
             )
         return hit_existing
 
+    def cancel(self) -> None:
+        """Abort in-flight matching without writing any wardrobe or unmatched files."""
+        with self._lock:
+            self._futures.clear()
+            self._review_futures.clear()
+            self._inc_page_results.clear()
+        if self._pool:
+            try:
+                self._pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._pool = None
+        if self._review_pool:
+            try:
+                self._review_pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._review_pool = None
+
     def finalize(self) -> dict[str, Any] | None:
         """等待最后几个在途分区匹配完成，并汇总导出我的衣柜 JSON/CSV 与未匹配汇总。"""
         with self._lock:
@@ -2553,7 +2572,7 @@ class StreamingMatcher:
             )
             folder_results.append(out_inc)
             for k in self._review_stats_total:
-                self._review_stats_total[k] += int(rstats.get(k, 0))
+                self._review_stats_total[k] += int(rstats.get(k) or 0)
         deadline = time.monotonic() + 300.0
         if rfuts:
             for _name, rfut in rfuts:
@@ -2937,7 +2956,7 @@ def rematch_unmatched(
                     "dye_palettes": base_cloth.get("dye_palettes"),
                 },
             )
-            entry["max_score"] = max(float(entry.get("max_score", 0.0)), round(best_score, 4))
+            entry["max_score"] = max(float(entry.get("max_score") or 0.0), round(best_score, 4))
             if chosen_iid not in entry["owned_icon_ids"]:
                 entry["owned_icon_ids"].append(chosen_iid)
             if accept_variant:
@@ -3029,7 +3048,7 @@ def rematch_unmatched(
                     "dye_palettes": bc_m.get("dye_palettes"),
                 },
             )
-            entry["max_score"] = max(float(entry.get("max_score", 0.0)), round(m_sc, 4))
+            entry["max_score"] = max(float(entry.get("max_score") or 0.0), round(m_sc, 4))
             if chosen_iid not in entry["owned_icon_ids"]:
                 entry["owned_icon_ids"].append(chosen_iid)
             if m_acc:
@@ -3058,7 +3077,7 @@ def rematch_unmatched(
                         cp_r.unlink(missing_ok=True)
                     except Exception:
                         pass
-        newly_ignored = int(rstats.get("ignored_base", 0))
+        newly_ignored = int(rstats.get("ignored_base") or 0)
         remaining_items = new_rem
 
     if newly_matched > 0:

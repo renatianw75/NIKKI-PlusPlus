@@ -161,7 +161,7 @@
   "pager.page_unit": "頁",
   "pager.jump_btn": "跳轉",
   "code_helper.title": "搭配碼輔助",
-  "code_helper.input_ph": "貼上遊戲內搭配碼或包含分享碼的文字，例如 70fT8wCQPJB#",
+  "code_helper.input_ph": "貼上遊戲內搭配碼或包含分享碼的文字",
   "code_helper.parse": "解析",
   "code_helper.parsing": "正在解析搭配碼...",
   "code_helper.save_to_wh": "儲存到倉庫",
@@ -322,7 +322,7 @@
   "tut.s2_title": "2. 全新錄入 / 更新錄入 / 單獨區域",
   "tut.s2_body": "• 全新錄入：適合首次建庫或全盤重錄。\n• 更新錄入：請先於遊戲內將排序設為【按獲取時間 + 最新在前】，遇到已擁有的部件時自動停下並切換下一分區，僅增量寫入新服飾。\n• 單獨區域：只錄取目前遊戲介面所在的單個分區並合併進現有資料，方便漏錄補錄。",
   "tut.s3_title": "3. 手動錄入與「修改獲取」",
-  "tut.s3_body": "• 資料管理 →「手動錄入」：整合全量服裝與妝容圖鑑，支援多選分區/星級/標籤及跨語言搜尋，點擊部件即可勾選原色、煥新與進化形態。\n• 衣櫃管理 / 妝容室 →「查看獲取」：每列最左側新增「修改獲取」按鈕，無需進入手動錄入頁面即可一鍵調整擁有狀態。",
+  "tut.s3_body": "• 衣櫃管理 →「手動錄入」：整合全量服裝與妝容圖鑑，支援多選分區/星級/標籤及跨語言搜尋，點擊部件即可勾選原色、煥新與進化形態。\n• 衣櫃管理 / 妝容室 →「查看取得」：每行最左側新增「修改取得」按鈕，無需進手動錄入頁面即可一鍵調整擁有狀態。",
   "tut.s4_title": "4. 搭配碼輔助：跨服解析與平替推薦",
   "tut.s4_body": "貼上任意區服（國服/亞服/港澳台/美服/歐服）的搭配碼並點擊解析，即可檢視全套服裝、妝容、染色色盤與配飾自訂參數。對未擁有、缺染色或進化形態不足的部件，點擊即可按輪廓/色系/標籤推薦本地衣櫃平替並一鍵採納。",
   "tut.s5_title": "5. 倉庫：儲存、自訂收藏與集裝箱",
@@ -872,5 +872,11 @@
   "full_plan.gen_conservative": "產生新保守方案",
   "full_plan.gen_aggressive": "產生新激進方案",
   "full_plan.mode_conservative": "保守",
-  "full_plan.mode_aggressive": "激進"
+  "full_plan.mode_aggressive": "激進",
+  "home.import_wardrobe": "匯入衣櫃",
+  "home.import_drop_hint": "支援拖曳 .zip 備份檔案到此處（自動新建帳號，不影響已有帳號）",
+  "home.import_drop_active": "放開即可匯入衣櫃備份",
+  "home.import_only_zip": "僅支援匯入 .zip 格式的衣櫃備份檔案",
+  "home.export": "匯出",
+  "home.latest_recorded": "最新錄入："
 }

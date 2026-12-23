@@ -34,15 +34,6 @@
             <span class="nav-star" aria-hidden="true">✦</span>
           </button>
 
-          <button class="nav-item" data-nav="manage" type="button">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
-              <path d="M4 7.2H15.5M12.5 4.2L15.5 7.2L12.5 10.2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M16 12.8H4.5M7.5 9.8L4.5 12.8L7.5 15.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span data-i18n="nav.manage">数据管理</span>
-            <span class="nav-star" aria-hidden="true">✦</span>
-          </button>
-
           <button class="nav-item" data-nav="wardrobe" type="button">
             <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
               <path d="M10 5.5C10 4.3 10.8 3.5 11.8 3.5C12.8 3.5 13.4 4.2 13.4 5C13.4 5.9 12.5 6.4 10 7.3L3.2 11.4C2.5 11.8 2.8 12.9 3.6 12.9H16.4C17.2 12.9 17.5 11.8 16.8 11.4L10 7.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -128,7 +119,7 @@
         <header class="page-header">
           <h1 class="page-title" data-i18n="home.title">首页</h1>
           <div class="version-status-bar">
-            <span id="app-version-badge" class="version-pill mono">v1.2.9</span>
+            <span id="app-version-badge" class="version-pill mono">v1.2.10</span>
             <label class="home-lang-pill" title="System Language">
               <span class="home-lang-globe" aria-hidden="true">🌐</span>
               <select id="home-ui-lang-sel" class="home-lang-select" aria-label="System Language"></select>
@@ -138,99 +129,18 @@
           </div>
         </header>
 
+        <div id="home-import-dropzone" class="atelier-card home-import-bar" role="region" data-i18n-aria="home.import_wardrobe" aria-label="导入衣柜">
+          <div class="home-import-info">
+            <svg class="home-import-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.5V12.5M6.5 9L10 12.5L13.5 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 13.8V15.5C4 16.1 4.5 16.5 5 16.5H15C15.5 16.5 16 16.1 16 15.5V13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span id="home-import-hint" class="home-import-hint" data-i18n="home.import_drop_hint">支持拖拽 .zip 备份文件到此处（自动新建账号，不影响已有账号）</span>
+          </div>
+          <button id="btn-import-personal" class="btn btn-secondary btn-sm" type="button" data-i18n="home.import_wardrobe">导入衣柜</button>
+        </div>
+
         <div id="accounts-grid" class="accounts-grid"></div>
-      </section>
-
-      <!-- ==================== 页面 1：数据管理 ==================== -->
-      <section id="page-manage" class="page">
-        <header class="page-header">
-          <h1 class="page-title" data-i18n="manage.title">数据管理</h1>
-        </header>
-
-        <!-- 卡片 1：总库数据与个人数据导入导出 -->
-        <div class="atelier-card">
-          <div class="card-head">
-            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="manage.lib_title">总库数据</span></h2>
-            <div class="card-head-right">
-              <button id="btn-export-personal" class="btn btn-secondary btn-xs" type="button" data-i18n="manage.export">导出个人数据</button>
-              <button id="btn-import-personal" class="btn btn-secondary btn-xs" type="button" data-i18n="manage.import">导入个人数据</button>
-            </div>
-          </div>
-          <div class="stat-grid stat-grid-2">
-            <div class="stat-cell">
-              <div class="stat-label" data-i18n="manage.clothes_lib">服装总库（全形态）</div>
-              <div class="stat-value mono" id="stat-lib-clothes">—</div>
-              <div class="stat-sub" id="stat-lib-meta">—</div>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat-cell">
-              <div class="stat-label" data-i18n="manage.makeup_lib">妆容总库</div>
-              <div class="stat-value mono" id="stat-lib-makeups">—</div>
-              <div class="stat-sub" id="stat-lib-makeup-meta">—</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 手动录入快捷入口（位于两个录入框上方） -->
-        <div class="atelier-card manual-entry-banner">
-          <div class="manual-entry-banner-text">
-            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="manage.manual_title">手动录入（衣柜 + 妆容总和）</span></h2>
-            <p class="manual-entry-banner-desc" data-i18n="manage.manual_desc">可多选分区、筛选标签或搜索名称，查看并手动添加/修改任意部件的原色、焕新与进化形态。</p>
-          </div>
-          <button id="btn-open-manual-entry" class="btn btn-primary" type="button" data-i18n="manage.manual_btn">手动录入</button>
-        </div>
-
-        <!-- 卡片 2：服装数据与匹配操作 + 独立进度条 -->
-        <div class="atelier-card">
-          <div class="card-head">
-            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="manage.cloth_card">服装数据与匹配</span></h2>
-            <span id="stat-latest-pill" class="subtle-pill">—</span>
-          </div>
-          <div class="action-rows">
-            <div class="action-row-1">
-              <button id="btn-open-captures" class="btn btn-secondary btn-grow" type="button" data-i18n="manage.view_captures">查看录入数据</button>
-            </div>
-            <div class="action-row-2">
-              <button id="btn-open-library" class="btn btn-secondary" type="button" data-i18n="manage.view_lib">查看总匹配库</button>
-              <button id="btn-start-match" class="btn btn-primary" type="button" data-i18n="manage.start_match">开始匹配 / 重新匹配</button>
-            </div>
-          </div>
-          <div class="inline-progress">
-            <div class="inline-prog-head">
-              <span id="progress-text" class="progress-text" data-i18n="manage.ready">就绪</span>
-              <span id="progress-pct" class="mono progress-pct">0%</span>
-            </div>
-            <div class="thread-track">
-              <div id="progress-bar" class="thread-fill" style="width: 0%;"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 卡片 3：妆容数据与匹配操作 + 独立进度条（数据独立不杂糅） -->
-        <div class="atelier-card">
-          <div class="card-head">
-            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="manage.mk_card">妆容数据与匹配</span></h2>
-            <span id="stat-mk-latest-pill" class="subtle-pill">—</span>
-          </div>
-          <div class="action-rows">
-            <div class="action-row-1">
-              <button id="btn-open-mk-captures" class="btn btn-secondary btn-grow" type="button" data-i18n="manage.view_mk_captures">查看妆容录入数据</button>
-            </div>
-            <div class="action-row-2">
-              <button id="btn-open-mk-library" class="btn btn-secondary" type="button" data-i18n="manage.view_mk_lib">查看妆容总库</button>
-              <button id="btn-start-mk-match" class="btn btn-primary" type="button" data-i18n="manage.start_mk_match">开始妆容匹配 / 重新匹配</button>
-            </div>
-          </div>
-          <div class="inline-progress">
-            <div class="inline-prog-head">
-              <span id="mk-progress-text" class="progress-text" data-i18n="manage.ready">就绪</span>
-              <span id="mk-progress-pct" class="mono progress-pct">0%</span>
-            </div>
-            <div class="thread-track">
-              <div id="mk-progress-bar" class="thread-fill" style="width: 0%;"></div>
-            </div>
-          </div>
-        </div>
       </section>
 
       <!-- ==================== 页面 2：衣柜管理 ==================== -->
@@ -263,6 +173,7 @@
                 </svg>
                 <input id="filter-search" type="text" data-i18n-placeholder="wardrobe.search_ph" placeholder="搜索服装或套装名称">
               </div>
+              <button id="btn-open-manual-entry" class="btn btn-secondary btn-sm" type="button" data-i18n="manage.manual_btn">手动录入</button>
               <button id="btn-refresh-gallery" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button>
             </div>
           </div>

@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.2.10"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -1044,7 +1044,15 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
     except zipfile.BadZipFile:
         return {"ok": False, "error": ui_text("文件不是有效的 ZIP 备份包", "檔案不是有效的 ZIP 備份包", "Invalid ZIP backup file", "有効な ZIP バックアップではありません")}
     except Exception as exc:
-        return {"ok": False, "error": f"导入失败：{exc}"}
+        return {
+            "ok": False,
+            "error": ui_text(
+                f"导入失败：{exc}",
+                f"匯入失敗：{exc}",
+                f"Import failed: {exc}",
+                f"インポートに失敗しました：{exc}",
+            ),
+        }
 
     if not extracted:
         return {"ok": False, "error": ui_text("备份包中未找到可恢复的账号数据文件", "備份包中未找到可恢復的帳號資料檔案", "No valid account data files found in backup", "バックアップ内に有効なアカウントデータが見つかりません")}

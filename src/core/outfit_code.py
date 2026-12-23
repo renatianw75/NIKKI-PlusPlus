@@ -1476,7 +1476,7 @@ class OutfitCodeAnalyzer:
         has_slider = False
 
         for d in raw_dyes:
-            pid = int(d.get("palette_id", -1))
+            pid = int(d["palette_id"]) if d.get("palette_id") is not None else -1
             slot = d.get("slot")
             hex_c = d.get("hex") or self._palette_slot_hex(pid, slot) or "#cccccc"
             area_num = int(d.get("area_num", 1) or 1)
@@ -1866,10 +1866,10 @@ class _WarehouseStore:
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
                     "updated_at": now,
-                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
-                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
-                    "dyed_count": int(summary.get("dyed_count", 0)),
-                    "customized_count": int(summary.get("customized_count", 0)),
+                    "cloth_count": int(summary["clothes_count"] if summary.get("clothes_count") is not None else len(clothes_items)),
+                    "makeup_count": int(summary["makeup_count"] if summary.get("makeup_count") is not None else len(makeup_items)),
+                    "dyed_count": int(summary.get("dyed_count") or 0),
+                    "customized_count": int(summary.get("customized_count") or 0),
                     "preview_items": preview_items,
                     "edits": old.get("edits") if isinstance(old.get("edits"), dict) else {},
                     "added_slots": old.get("added_slots") if isinstance(old.get("added_slots"), list) else [],
@@ -1887,10 +1887,10 @@ class _WarehouseStore:
                     "note": note.strip(),
                     "created_at": now,
                     "updated_at": now,
-                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
-                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
-                    "dyed_count": int(summary.get("dyed_count", 0)),
-                    "customized_count": int(summary.get("customized_count", 0)),
+                    "cloth_count": int(summary["clothes_count"] if summary.get("clothes_count") is not None else len(clothes_items)),
+                    "makeup_count": int(summary["makeup_count"] if summary.get("makeup_count") is not None else len(makeup_items)),
+                    "dyed_count": int(summary.get("dyed_count") or 0),
+                    "customized_count": int(summary.get("customized_count") or 0),
                     "preview_items": preview_items,
                     "edits": {},
                     "added_slots": [],
@@ -2126,10 +2126,10 @@ class _WarehouseStore:
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
                     "updated_at": now,
-                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
-                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
-                    "dyed_count": int(summary.get("dyed_count", 0)),
-                    "customized_count": int(summary.get("customized_count", 0)),
+                    "cloth_count": int(summary["clothes_count"] if summary.get("clothes_count") is not None else len(clothes_items)),
+                    "makeup_count": int(summary["makeup_count"] if summary.get("makeup_count") is not None else len(makeup_items)),
+                    "dyed_count": int(summary.get("dyed_count") or 0),
+                    "customized_count": int(summary.get("customized_count") or 0),
                     "replaced_count": len(clean_rep),
                     "replacements": clean_rep,
                     "preview_items": preview_items,
@@ -2150,10 +2150,10 @@ class _WarehouseStore:
                     "note": note.strip(),
                     "created_at": now,
                     "updated_at": now,
-                    "cloth_count": int(summary.get("clothes_count", len(clothes_items))),
-                    "makeup_count": int(summary.get("makeup_count", len(makeup_items))),
-                    "dyed_count": int(summary.get("dyed_count", 0)),
-                    "customized_count": int(summary.get("customized_count", 0)),
+                    "cloth_count": int(summary["clothes_count"] if summary.get("clothes_count") is not None else len(clothes_items)),
+                    "makeup_count": int(summary["makeup_count"] if summary.get("makeup_count") is not None else len(makeup_items)),
+                    "dyed_count": int(summary.get("dyed_count") or 0),
+                    "customized_count": int(summary.get("customized_count") or 0),
                     "replaced_count": len(clean_rep),
                     "replacements": clean_rep,
                     "preview_items": preview_items,

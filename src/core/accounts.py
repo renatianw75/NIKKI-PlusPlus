@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import shutil
@@ -299,6 +300,22 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
     )
 
 
+def _parse_session_ts(val: Any, fallback_path: Path, has_data: bool) -> dt.datetime | None:
+    s = str(val or "").strip()
+    m = re.search(r"(\d{8})_(\d{6})", s)
+    if m:
+        try:
+            return dt.datetime.strptime(f"{m.group(1)}_{m.group(2)}", "%Y%m%d_%H%M%S")
+        except Exception:
+            pass
+    if has_data and fallback_path.is_file():
+        try:
+            return dt.datetime.fromtimestamp(fallback_path.stat().st_mtime)
+        except Exception:
+            pass
+    return None
+
+
 def _read_account_stats(
     ap: AccountPaths,
     makeup_lib_total: int,
@@ -307,6 +324,7 @@ def _read_account_stats(
     corrupt_files: list[str] = []
     clothes_full = 0
     clothes_base = 0
+    latest_dt: dt.datetime | None = None
     if ap.my_wardrobe_json.is_file():
         mj, st = load_json_with_backup(ap.my_wardrobe_json)
         if st == "corrupt" or not isinstance(mj, dict):
@@ -323,6 +341,9 @@ def _read_account_stats(
                 else:
                     clothes_base = int(mj.get("matched_clothes_count", 0) or 0)
                     clothes_full = int(mj.get("total_variants", mj.get("matched_clothes_count", 0)) or 0)
+                w_dt = _parse_session_ts(mj.get("capture_session"), ap.my_wardrobe_json, clothes_base > 0)
+                if w_dt is not None and (latest_dt is None or w_dt > latest_dt):
+                    latest_dt = w_dt
             except Exception:
                 corrupt_files.append("my_wardrobe.json")
 
@@ -335,6 +356,9 @@ def _read_account_stats(
             try:
                 mk_list = mmj.get("makeups", [])
                 makeup_count = len(mk_list) if isinstance(mk_list, list) else int(mmj.get("matched_makeups_count", 0) or 0)
+                m_dt = _parse_session_ts(mmj.get("capture_session"), ap.my_makeups_json, makeup_count > 0)
+                if m_dt is not None and (latest_dt is None or m_dt > latest_dt):
+                    latest_dt = m_dt
             except Exception:
                 corrupt_files.append("my_makeups.json")
 
@@ -370,6 +394,7 @@ def _read_account_stats(
         "makeup_count": makeup_count,
         "makeup_total": makeup_lib_total,
         "warehouse_count": warehouse_count,
+        "latest_recorded_at": latest_dt.strftime("%Y-%m-%d %H:%M") if latest_dt is not None else "",
         "corrupt": bool(corrupt_files),
         "corrupt_files": corrupt_files,
     }

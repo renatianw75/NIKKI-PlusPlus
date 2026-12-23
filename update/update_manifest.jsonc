@@ -1,37 +1,37 @@
 {
-  "app_version": "1.2.9",
+  "app_version": "1.2.10",
   "data_version": "3.0.4",
-  "notes": "v1.2.9 更新事项：\n1. 修复平替推荐弹窗维度分槽崩溃：修正弹窗内容区 Flexbox 压缩问题，恢复 7 个维度分槽正常展开、折叠、标题显示与独立滚动体验。\n2. 重构搭配码四分区图标与全套双模式组合平替：将「全套 / 大件 / 配饰 / 妆容」改为顶部四个独立图标按钮并排切换（默认显示「大件」）；「全套」综合大件、配饰、妆容三大分区，新增「生成新保守方案」（缺件必换，约一半已有件保留原件或仅换同件染色）与「生成新激进方案」（默认，全套尽量平替组合）双按钮，按整套四维指标评分，支持多方案对比选中、逐件标注「缺件替换 / 已有件平替」及一键应用/撤销。\n",
+  "notes": "v1.2.10 更新事项：\n1. 修复搭配码平替推荐 s_dye 为空导致的崩溃（TypeError），并对全程序同类 numeric .get(..., 默认值) 写法完成兜底加固。\n2. 取消「数据管理」板块，简化录入体验：录入与并发匹配改为原子整体（中断不落盘、衣柜保持原样，不留残柜）；「导入衣柜」移至首页上方并支持拖拽 .zip 备份文件；每个账户卡片新增「导出」按钮（仅导出该账号，文件名带账号名）及「最新录入」时间显示；「手动录入」入口保留在衣柜管理页面右上角。\n",
   "notes_i18n": {
-    "zh": "v1.2.9 更新事项：\n1. 修复平替推荐弹窗维度分槽崩溃：修正弹窗内容区 Flexbox 压缩问题，恢复 7 个维度分槽正常展开、折叠、标题显示与独立滚动体验。\n2. 重构搭配码四分区图标与全套双模式组合平替：将「全套 / 大件 / 配饰 / 妆容」改为顶部四个独立图标按钮并排切换（默认显示「大件」）；「全套」综合大件、配饰、妆容三大分区，新增「生成新保守方案」（缺件必换，约一半已有件保留原件或仅换同件染色）与「生成新激进方案」（默认，全套尽量平替组合）双按钮，按整套四维指标评分，支持多方案对比选中、逐件标注「缺件替换 / 已有件平替」及一键应用/撤销。\n",
-    "tw": "v1.2.9 更新事項：\n1. 修復平替推薦彈窗維度分槽崩潰：修正彈窗內容區 Flexbox 壓縮問題，恢復 7 個維度分槽正常展開、折疊、標題顯示與獨立捲動體驗。\n2. 重構搭配碼四分區圖示與全套雙模式組合平替：將「全套 / 大件 / 配飾 / 妝容」改為頂部四個獨立圖示按鈕並排切換（預設顯示「大件」）；「全套」綜合大件、配飾、妝容三大分區，新增「產生新保守方案」（缺件必換，約一半已有件保留原件或僅換同件染色）與「產生新激進方案」（預設，全套盡量平替組合）雙按鈕，按整套四維指標評分，支援多方案對比選中、逐件標註「缺件替換 / 已有件平替」及一鍵套用/撤銷。\n",
-    "en": "v1.2.9 Release Notes:\n1. Fixed Substitute Modal Slot Collapse: Resolved a Flexbox shrinking bug inside the substitute modal body so all 7 dimension slots render proper headers, expand/collapse cleanly, and scroll smoothly.\n2. Four-Section Icon Tabs & Dual-Mode Full-Outfit Engine: Replaced the stacked headings with 4 side-by-side icon buttons (Full Set / Main Garments / Accessories / Makeup, defaulting to Main Garments). The Full Set tab combines all 3 sections with two generation buttons: \"New Conservative Plan\" (replaces missing items and keeps ~half of owned items as originals or same-item recolors) and \"New Aggressive Plan\" (default, swaps broadly for a cohesive lookalike set), scored holistically across 4 outfit-level dimensions with multi-plan selection and one-click Apply / Undo Apply.\n",
-    "ja": "v1.2.9 アップデート内容：\n1. 代替モーダルのスロット崩れを修正：モーダル本体内の Flexbox 縮小不具合を解消し、7つの次元スロットの見出し表示・開閉・スクロールを正常化しました。\n2. 4区分アイコンタブと2モード・フルセット組合せ代替：縦並び見出しを「フルセット / メイン衣装 / アクセサリー / メイク」の横並びアイコンボタンに変更（初期表示：メイン衣装）。フルセットタブでは3区分を統合し、「保守的な別案を生成」（不足パーツは必ず置換、所持パーツの約半分は原件または同パーツ色違いを保持）と「大胆な別案を生成」（既定、全体を広く代替）の2ボタンを追加。全体の4指標で評価し、複数案選択と一括適用・取り消しに対応しました。\n"
+    "zh": "v1.2.10 更新事项：\n1. 修复搭配码平替推荐 s_dye 为空导致的崩溃（TypeError），并对全程序同类 numeric .get(..., 默认值) 写法完成兜底加固。\n2. 取消「数据管理」板块，简化录入体验：录入与并发匹配改为原子整体（中断不落盘、衣柜保持原样，不留残柜）；「导入衣柜」移至首页上方并支持拖拽 .zip 备份文件；每个账户卡片新增「导出」按钮（仅导出该账号，文件名带账号名）及「最新录入」时间显示；「手动录入」入口保留在衣柜管理页面右上角。\n",
+    "tw": "v1.2.10 更新事項：\n1. 修復搭配碼平替推薦 s_dye 為空導致的崩潰（TypeError），並對全程式同類數值 .get(..., 預設值) 寫法完成兜底加固。\n2. 取消「資料管理」板塊，簡化錄入體驗：錄入與並發匹配改為原子整體（中斷不寫入、衣櫃保持原樣，不留殘櫃）；「匯入衣櫃」移至首頁上方並支援拖曳 .zip 備份檔案；每個帳戶卡片新增「匯出」按鈕（僅匯出該帳號，檔名帶帳號名）及「最新錄入」時間顯示；「手動錄入」入口保留在衣櫃管理頁面右上角。\n",
+    "en": "v1.2.10 Release Notes:\n1. Fixed a TypeError crash in outfit substitute recommendations when `s_dye` is None, and hardened similar numeric `.get(..., default)` lookups across the app.\n2. Removed the Data Management page for a simpler workflow: capture & concurrent matching are now atomic (interrupted runs discard in-flight results and leave your wardrobe untouched). \"Import Wardrobe\" moved to the top of Home with .zip drag-and-drop support; each account card now includes a per-account \"Export\" button (filename includes the account name) and a \"Last Recorded\" timestamp. Manual Entry remains available in the Wardrobe toolbar.\n",
+    "ja": "v1.2.10 アップデート内容：\n1. コーデコード代替おすすめで `s_dye` が None の場合に発生する TypeError クラッシュを修正し、同種の数値 `.get(..., 既定値)` 処理全体を安全化しました。\n2. 「データ管理」ページを廃止して操作を簡素化：スキャンと並列照合をアトミック化（中断時は書き込まず既存ワードローブをそのまま保持）。「ワードローブをインポート」をホーム上部に移動し .zip のドラッグ＆ドロップに対応。各アカウントカードに「エクスポート」ボタン（該当アカウントのみ出力・ファイル名にアカウント名付与）と「最終スキャン」時刻を追加しました。手動登録はワードローブ右上のボタンから引き続き利用できます。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374",
+  "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374"
+      "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.9/NIKKI++_v1.2.9_Windows.zip",
-      "sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/NIKKI++_v1.2.10_Windows.zip",
+      "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb"
     }
   ],
   "wincheng": {
-    "version": "1.2.9",
+    "version": "1.2.10",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56",
+    "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56"
+        "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.9/wincheng.zip",
-        "sha256": "109bf1a7a5b3fc78ee9dc67301fac4cbe887ca3eb2892b040945c61cfe079c56"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/wincheng.zip",
+        "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764"
       }
     ]
   },
@@ -45,14 +45,14 @@
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.8/winshu.zip",
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/winshu.zip",
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       }
     ]
   },
-  "version": "1.2.9",
-  "latest_version": "1.2.9",
+  "version": "1.2.10",
+  "latest_version": "1.2.10",
   "latest_data_version": "3.0.4",
-  "full_sha256": "1aaecb378d1f07b16069edcb84dc39e368952f4f033e177a42ae4f77770b9374",
-  "updated_at": "2026-12-22T08:16:04+00:00"
+  "full_sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb",
+  "updated_at": "2026-12-23T08:34:36+00:00"
 }

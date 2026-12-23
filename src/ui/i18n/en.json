@@ -161,7 +161,7 @@
   "pager.page_unit": "",
   "pager.jump_btn": "Go",
   "code_helper.title": "Outfit Code Helper",
-  "code_helper.input_ph": "Paste outfit share code or text, e.g. 70fT8wCQPJB#",
+  "code_helper.input_ph": "Paste outfit share code or text",
   "code_helper.parse": "Decode",
   "code_helper.parsing": "Decoding outfit code...",
   "code_helper.save_to_wh": "Save to Vault",
@@ -322,7 +322,7 @@
   "tut.s2_title": "2. Full / Incremental / Single-Area Modes",
   "tut.s2_body": "• Full Scan: Ideal for first-time setup or full re-scan.\n• Incremental: Set in-game sort to [Obtain Time: Newest First]; stops automatically when owned items are reached and merges only new items.\n• Single Area: Captures only the currently open category and merges safely without overwriting other tabs.",
   "tut.s3_title": "3. Manual Entry & Quick Edit Status",
-  "tut.s3_body": "• Data Management -> Manual Entry: Browse the full catalog with multi-category/star/tag filters and cross-language search to toggle base, glow-up, and evolution states.\n• Wardrobe / Makeup -> Unowned: Use the \"Edit Status\" button on any row to quickly mark items owned without leaving the list.",
+  "tut.s3_body": "• Wardrobe → \"Manual Entry\": Browse the full clothing & makeup catalog with multi-select categories, rarities, tags, and cross-language search. Click any item to toggle Base, Glow-up, and Evolution ownership.\n• Wardrobe / Makeup → \"Unowned\": Use the quick \"Edit Ownership\" button on each row to update ownership without opening Manual Entry.",
   "tut.s4_title": "4. Outfit Codes: Cross-Server & Substitutes",
   "tut.s4_body": "Paste an outfit code from any server (CN/Asia/TW/NA/EU) to view all items, dye palettes, and accessory offsets. Click any missing/undyed piece to get ranked local wardrobe substitutes and adopt them with one click.",
   "tut.s5_title": "5. Vault: Saving, Custom Favorites & Containers",
@@ -872,5 +872,11 @@
   "full_plan.gen_conservative": "New Conservative Plan",
   "full_plan.gen_aggressive": "New Aggressive Plan",
   "full_plan.mode_conservative": "Conservative",
-  "full_plan.mode_aggressive": "Aggressive"
+  "full_plan.mode_aggressive": "Aggressive",
+  "home.import_wardrobe": "Import Wardrobe",
+  "home.import_drop_hint": "Drag & drop a .zip backup here (creates a new account without touching existing ones)",
+  "home.import_drop_active": "Release to import wardrobe backup",
+  "home.import_only_zip": "Only .zip backup files are supported",
+  "home.export": "Export",
+  "home.latest_recorded": "Last Recorded: "
 }

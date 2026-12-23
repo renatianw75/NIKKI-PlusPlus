@@ -4397,7 +4397,59 @@ html, body {
   cursor: default;
 }
 
-/* ==================== 首页：多本地账号卡片 ==================== */
+/* ==================== 首页：导入衣柜拖放条 & 多本地账号卡片 ==================== */
+.home-import-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 18px;
+  margin-bottom: 16px;
+  border-style: dashed;
+  border-width: 1.5px;
+  border-color: var(--border);
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.home-import-bar:hover {
+  border-color: var(--accent-border);
+}
+
+.home-import-bar.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.home-import-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--ink-muted);
+}
+
+.home-import-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.home-import-hint {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.account-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
 .accounts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));

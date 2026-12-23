@@ -380,7 +380,7 @@ def _export_makeup_results(
     ap = get_account_paths()
     result_list = sorted(
         account_items.values(),
-        key=lambda x: (int(x.get("category_index", 0)), -(int(x.get("rarity") or 0)), x["id"]),
+        key=lambda x: (int(x.get("category_index") or 0), -(int(x.get("rarity") or 0)), x["id"]),
     )
     if protect_empty and not result_list and ap.my_makeups_json.exists():
         return None
@@ -936,6 +936,18 @@ class StreamingMakeupMatcher:
             )
         return hit_existing
 
+    def cancel(self) -> None:
+        """Abort in-flight makeup matching without writing any makeup or unmatched files."""
+        with self._lock:
+            self._futs.clear()
+            self._inc_page_results.clear()
+        if self._pool:
+            try:
+                self._pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._pool = None
+
     def finalize(self) -> dict[str, Any] | None:
         with self._lock:
             futs = list(self._futs)
@@ -1089,7 +1101,7 @@ def rematch_unmatched_makeups(
                 entry["max_score"] = round(best_score, 4)
                 account_items[mid] = entry
             else:
-                prev["max_score"] = max(float(prev.get("max_score", 0.0)), round(best_score, 4))
+                prev["max_score"] = max(float(prev.get("max_score") or 0.0), round(best_score, 4))
             newly_matched += 1
             try:
                 crop_path.unlink(missing_ok=True)
@@ -1106,7 +1118,7 @@ def rematch_unmatched_makeups(
     if newly_matched > 0:
         result_list = sorted(
             account_items.values(),
-            key=lambda x: (int(x.get("category_index", 0)), -(int(x.get("rarity") or 0)), x["id"]),
+            key=lambda x: (int(x.get("category_index") or 0), -(int(x.get("rarity") or 0)), x["id"]),
         )
         by_cat: dict[str, int] = {}
         for x in result_list:

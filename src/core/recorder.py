@@ -226,7 +226,7 @@ def load_config() -> dict:
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         save_config(cfg)
         return cfg
-    if int(cfg.get("config_version", 1)) < CONFIG_VERSION:
+    if int(cfg["config_version"] if cfg.get("config_version") is not None else 1) < CONFIG_VERSION:
         cfg["config_version"] = CONFIG_VERSION
         cfg["scroll_steps"] = DEFAULT_CONFIG["scroll_steps"]
         cfg["scroll_step_interval"] = DEFAULT_CONFIG["scroll_step_interval"]
@@ -2485,15 +2485,15 @@ class CaptureController:
                 sx = x1 + int(w_box * 0.685)
                 sy = y1 + int(h_box * 0.50)
 
-                scroll_steps = int(cfg.get("scroll_steps", 12))
-                scroll_delta = int(cfg.get("scroll_delta_per_step", -120))
-                step_interval = float(cfg.get("scroll_step_interval", 0.006))
-                scroll_delay = float(cfg.get("scroll_delay", 0.10))
-                click_delay = float(cfg.get("click_delay", 0.32))
-                probe_delay = float(cfg.get("probe_delay", 0.22))
-                max_scrolls = int(cfg.get("max_scrolls_per_category", 80))
-                same_stop = int(cfg.get("same_frame_stop_count", 2))
-                diff_thr = float(cfg.get("diff_threshold", 1.0))
+                scroll_steps = int(cfg["scroll_steps"] if cfg.get("scroll_steps") is not None else 12)
+                scroll_delta = int(cfg["scroll_delta_per_step"] if cfg.get("scroll_delta_per_step") is not None else -120)
+                step_interval = float(cfg["scroll_step_interval"] if cfg.get("scroll_step_interval") is not None else 0.006)
+                scroll_delay = float(cfg["scroll_delay"] if cfg.get("scroll_delay") is not None else 0.10)
+                click_delay = float(cfg["click_delay"] if cfg.get("click_delay") is not None else 0.32)
+                probe_delay = float(cfg["probe_delay"] if cfg.get("probe_delay") is not None else 0.22)
+                max_scrolls = int(cfg["max_scrolls_per_category"] if cfg.get("max_scrolls_per_category") is not None else 80)
+                same_stop = int(cfg["same_frame_stop_count"] if cfg.get("same_frame_stop_count") is not None else 2)
+                diff_thr = float(cfg["diff_threshold"] if cfg.get("diff_threshold") is not None else 1.0)
                 use_calibrated = bool(cfg.get("categories_calibrated", False))
 
                 if not is_admin():
@@ -3227,14 +3227,14 @@ class CaptureController:
 
                 sx = x1 + int(w_box * 0.685)
                 sy = y1 + int(h_box * 0.50)
-                scroll_steps = int(cfg.get("scroll_steps", 12))
-                scroll_delta = int(cfg.get("scroll_delta_per_step", -120))
-                step_interval = float(cfg.get("scroll_step_interval", 0.006))
-                scroll_delay = float(cfg.get("scroll_delay", 0.18))
-                click_delay = float(cfg.get("click_delay", 0.42))
-                max_scrolls = int(cfg.get("max_scrolls_per_category", 40))
-                same_stop = int(cfg.get("same_frame_stop_count", 2))
-                diff_thr = float(cfg.get("diff_threshold", 1.0))
+                scroll_steps = int(cfg["scroll_steps"] if cfg.get("scroll_steps") is not None else 12)
+                scroll_delta = int(cfg["scroll_delta_per_step"] if cfg.get("scroll_delta_per_step") is not None else -120)
+                step_interval = float(cfg["scroll_step_interval"] if cfg.get("scroll_step_interval") is not None else 0.006)
+                scroll_delay = float(cfg["scroll_delay"] if cfg.get("scroll_delay") is not None else 0.18)
+                click_delay = float(cfg["click_delay"] if cfg.get("click_delay") is not None else 0.42)
+                max_scrolls = int(cfg["max_scrolls_per_category"] if cfg.get("max_scrolls_per_category") is not None else 40)
+                same_stop = int(cfg["same_frame_stop_count"] if cfg.get("same_frame_stop_count") is not None else 2)
+                diff_thr = float(cfg["diff_threshold"] if cfg.get("diff_threshold") is not None else 1.0)
 
                 if not is_admin():
                     if self.notify_cb:

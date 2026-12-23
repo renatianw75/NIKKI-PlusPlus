@@ -1,3 +1,7 @@
+v1.2.9 Release Notes:
+1. Fixed Substitute Modal Slot Collapse: Resolved a Flexbox shrinking bug inside the substitute modal body so all 7 dimension slots render proper headers, expand/collapse cleanly, and scroll smoothly.
+2. Four-Section Icon Tabs & Dual-Mode Full-Outfit Engine: Replaced the stacked headings with 4 side-by-side icon buttons (Full Set / Main Garments / Accessories / Makeup, defaulting to Main Garments). The Full Set tab combines all 3 sections with two generation buttons: "New Conservative Plan" (replaces missing items and keeps ~half of owned items as originals or same-item recolors) and "New Aggressive Plan" (default, swaps broadly for a cohesive lookalike set), scored holistically across 4 outfit-level dimensions with multi-plan selection and one-click Apply / Undo Apply.
+
 v1.2.7 Release Notes:
 1. Smarter Substitute Recommendations: Added a pluggable dual-factor outer rerank (15% attribute profile + 10% visual vibe + 75% existing visual score) for more visually faithful matches. Gracefully falls back to the legacy algorithm if factor cache data is missing or mismatched.
 2. Subtle UI Polish & Counting Calibration: Home account cards now feature a circular collection-rate ring based on owned base clothes and an icon-count badge (base clothes + makeup icons, excluding glow-up & evolution variants) for clearer comparison with in-game counts. Moved the favorite star badge to the top-left corner so it no longer overlaps glow-up/evolution stamps.
