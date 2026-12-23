@@ -217,7 +217,8 @@
   }
 
   function t(key, params) {
-    let txt = (state.i18n && state.i18n.strings && state.i18n.strings[key]) || key;
+    const strings = state.i18n && state.i18n.strings;
+    let txt = (strings && Object.prototype.hasOwnProperty.call(strings, key)) ? String(strings[key]) : key;
     if (params && typeof params === 'object') {
       Object.keys(params).forEach((k) => {
         txt = txt.replace(new RegExp(`\\{${k}\\}`, 'g'), String(params[k] ?? ''));
@@ -262,6 +263,12 @@
     const s = String(tag || '');
     if (s === '原色') return t('variant.base');
     if (s === '焕新') return t('variant.glow');
+    if (s === '1进') return t('variant.evo1');
+    if (s === '2进') return t('variant.evo2');
+    if (s === '满进') return t('variant.evo3');
+    if (s === '已拥有') return t('variant.owned');
+    if (s === '常规妆') return t('variant.regular_makeup');
+    if (s === '满进妆') return t('variant.evolved_makeup');
     if (s.startsWith('进化')) return t(`variant.evo${s.replace('进化', '')}`) || s;
     return s;
   }
@@ -272,16 +279,13 @@
     if (s === '已拥有') return t('common.owned');
     if (s === '未拥有') return t('common.unowned');
     if (s === '已焕新') return t('cloth.stamp_glow');
-    if (s === '可染色') return ({ zh: '可染色', tw: '可染色', en: 'Dyeable', ja: '染色可' }[lang] || 'Dyeable');
-    if (s === '进化满进妆') return ({ zh: '进化满进妆', tw: '進化滿進妝', en: 'Evolved Makeup', ja: '進化メイク' }[lang] || 'Evolved Makeup');
-    if (s === '未知') return ({ zh: '未知', tw: '未知', en: 'Unknown', ja: '不明' }[lang] || 'Unknown');
+    if (s === '可染色') return t('badge.dyeable');
+    if (s === '进化满进妆') return t('badge.evolved_makeup');
+    if (s === '未知') return t('badge.unknown');
     const evoM = s.match(/^(\d+)进$/);
     if (evoM) return t('cloth.stamp_evo', { n: evoM[1] });
     const scoreM = s.match(/^匹配度\s+(.+)$/);
-    if (scoreM) {
-      const lbl = ({ zh: '匹配度', tw: '匹配度', en: 'Match', ja: '一致度' }[lang] || 'Match');
-      return `${lbl} ${scoreM[1]}`;
-    }
+    if (scoreM) return t('badge.match_score', { score: scoreM[1] });
     return s;
   }
 
@@ -295,6 +299,15 @@
     const k = String(code || 'cn').toLowerCase();
     const v = t(`region.${k}`);
     return v && v !== `region.${k}` ? v : k.toUpperCase();
+  }
+
+  function formatWarehouseCodeTitle(rec, isCustom) {
+    let base = String((rec && (rec.title || rec.code)) || '').trim();
+    if (isCustom) base += t('wh.title_custom_suffix');
+    const cidx = Number((rec && rec.copy_index) || 0);
+    if (cidx === 1) base += t('wh.title_copy_suffix');
+    else if (cidx > 1) base += t('wh.title_copy_suffix_n', { n: cidx });
+    return base;
   }
 
   function renderFilterCategorySelects() {
@@ -321,33 +334,23 @@
     const langCode = (state.i18n && state.i18n.lang) || 'zh';
     const htmlLangMap = { zh: 'zh-CN', tw: 'zh-TW', en: 'en', ja: 'ja' };
     document.documentElement.lang = htmlLangMap[langCode] || langCode;
+    const strings = (state.i18n && state.i18n.strings) || {};
+    const hasKey = (k) => k && Object.prototype.hasOwnProperty.call(strings, k);
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const k = el.getAttribute('data-i18n');
-      if (k) {
-        const val = t(k);
-        if (val !== k) el.textContent = val;
-      }
+      if (hasKey(k)) el.textContent = t(k);
     });
     document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
       const k = el.getAttribute('data-i18n-placeholder');
-      if (k) {
-        const val = t(k);
-        if (val !== k) el.setAttribute('placeholder', val);
-      }
+      if (hasKey(k)) el.setAttribute('placeholder', t(k));
     });
     document.querySelectorAll('[data-i18n-title]').forEach((el) => {
       const k = el.getAttribute('data-i18n-title');
-      if (k) {
-        const val = t(k);
-        if (val !== k) el.setAttribute('title', val);
-      }
+      if (hasKey(k)) el.setAttribute('title', t(k));
     });
     document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
       const k = el.getAttribute('data-i18n-aria');
-      if (k) {
-        const val = t(k);
-        if (val !== k) el.setAttribute('aria-label', val);
-      }
+      if (hasKey(k)) el.setAttribute('aria-label', t(k));
     });
     renderFilterCategorySelects();
     if (typeof renderUpdateStatus === 'function' && state.updateStatus) {
@@ -407,6 +410,9 @@
       if (typeof loadGallery === 'function' && state.nav === 'wardrobe') loadGallery(false);
       if (typeof loadMakeupGallery === 'function' && state.nav === 'makeup') loadMakeupGallery(false);
       if (typeof loadWarehouse === 'function' && state.nav === 'warehouse') loadWarehouse();
+      if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
+        parseCodeInput(state.codeHelper.currentCode, false);
+      }
     }
   }
 
@@ -419,6 +425,9 @@
       if (typeof loadGallery === 'function') loadGallery(false);
       if (typeof loadMakeupGallery === 'function') loadMakeupGallery(false);
       if (typeof loadWarehouse === 'function') loadWarehouse();
+      if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
+        parseCodeInput(state.codeHelper.currentCode, false);
+      }
     }
   }
 
@@ -1292,7 +1301,7 @@
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
           <div class="cloth-name is-renamable" data-rename-kind="makeup" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
-          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_name)}</div>
+          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_label || tCat(it.category_name))}</div>
         </div>
       `;
     }).join('');
@@ -1640,7 +1649,7 @@
         <button type="button" class="um-pick-card ${pickedMk && pickedMk.id === it.id ? 'is-selected' : ''}" data-mk-id="${escapeHtml(it.id)}" data-mk-name="${escapeHtml(it.name)}">
           <img src="${escapeAttr(safeUrl(it.thumb_url))}" alt="">
           <span class="um-pick-name">${escapeHtml(it.name)}</span>
-          <span class="um-pick-cat">${escapeHtml(it.category_name.replace('妆容/', ''))}</span>
+          <span class="um-pick-cat">${escapeHtml(tCat(it.category_name))}</span>
         </button>
       `).join('');
       box.querySelectorAll('.um-pick-card').forEach((btn) => {
@@ -1721,7 +1730,7 @@
             </div>
             <div class="unowned-main">
               <div class="unowned-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
-              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${it.suit_name ? ' · ' + escapeHtml(it.suit_name) : ''}</div>
+              <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}${it.suit_name ? ' · ' + escapeHtml(it.suit_name) : ''}</div>
             </div>
             <div class="unowned-source-col">
               <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
@@ -1762,7 +1771,7 @@
           ${stamp}
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
           <div class="cloth-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
-          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}</div>
+          <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}</div>
         </div>
       `;
     }).join('');
@@ -2039,7 +2048,7 @@
             <div class="picker-item" data-pick-snapshot-id="${escapeHtml(it.state_id)}" data-pick-cloth-id="${escapeHtml(it.cloth_id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
               <img src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
               <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
-              <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
+              <div class="picker-item-cat">${escapeHtml(tCat(it.category_short))}</div>
               ${badges.length ? `<div class="picker-item-badges">${badges.join('')}</div>` : ''}
             </div>
           `;
@@ -2063,7 +2072,7 @@
         <div class="picker-item${String(it.id) === String(c.selectedClothId) ? ' is-selected' : ''}" data-pick-cloth-id="${escapeHtml(it.id)}" data-pick-cloth-cat="${escapeHtml(it.category_name)}" title="${escapeHtml(it.display_name)} (${escapeHtml(it.category_name)})">
           <img src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
           <div class="picker-item-name">${escapeHtml(it.display_name)}</div>
-          <div class="picker-item-cat">${escapeHtml(it.category_short)}</div>
+          <div class="picker-item-cat">${escapeHtml(tCat(it.category_short))}</div>
         </div>
       `).join('');
     };
@@ -2255,7 +2264,7 @@
           <div class="detail-kicker">
             <span>${escapeHtml(d.rarity_str)}</span>
             <span>·</span>
-            <span>${escapeHtml(d.category_name)}</span>
+            <span>${escapeHtml(d.category_label || tCat(d.category_name))}</span>
             <span>·</span>
             <span class="mono">ID ${escapeHtml(d.id)}</span>
           </div>
@@ -2524,7 +2533,7 @@
         <button type="button" class="um-pick-card ${pickedItem && pickedItem.id === it.id ? 'is-selected' : ''}" data-cid="${escapeHtml(it.id)}">
           <img src="${escapeAttr(safeUrl(it.thumb_url))}" alt="">
           <span class="um-pick-name">${escapeHtml(it.name)}</span>
-          <span class="um-pick-cat">${escapeHtml(it.category_name)}</span>
+          <span class="um-pick-cat">${escapeHtml(tCat(it.category_name))}</span>
         </button>
       `).join('');
       const byId = Object.fromEntries(res.items.map((x) => [x.id, x]));
@@ -2883,7 +2892,7 @@
       ? '<div class="tile-thumb-fallback">+</div>'
       : (imgInfo.src
         ? `<img ${buildImgAttrs(imgInfo, 'tile-thumb')} loading="lazy" alt="">`
-        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`);
+        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short ? tCat(it.category_short) : '?')}</div>`);
 
     return `
       <div class="${cls.join(' ')}"
@@ -2905,7 +2914,7 @@
           ${stampHtml}
         </div>
         <div class="tile-name">${escapeHtml(it.name || t('code_helper.empty_slot'))}</div>
-        <div class="tile-cat">${escapeHtml(it.category_short || t('code_helper.click_pick'))}</div>
+        <div class="tile-cat">${escapeHtml(it.category_short ? tCat(it.category_short) : t('code_helper.click_pick'))}</div>
       </div>
     `;
   }
@@ -2951,7 +2960,7 @@
             if (ed._replaced_name) it.name = ed._replaced_name;
             if (ed._replaced_cat) {
               it.category_name = ed._replaced_cat;
-              it.category_short = ed._replaced_cat.split('/').pop();
+              it.category_short = tCat(ed._replaced_cat);
             }
             it.thumb_url = ed._replaced_thumb || `/images/clothes/${ed.replaced_cloth_id}.webp`;
             it.match_status = 'ok';
@@ -3000,7 +3009,7 @@
             base_id: cid,
             name: ed._replaced_name || cid,
             category_name: cat,
-            category_short: cat ? cat.split('/').pop() : '服装',
+            category_short: cat ? tCat(cat) : t('common.cloth'),
             thumb_url: ed._replaced_thumb || `/images/clothes/${cid}.webp`,
             is_makeup: false,
             found: true,
@@ -3213,7 +3222,7 @@
             return `<div class="fp-detail-row" data-fp-jump-id="${escapeAttr(p.target_id_str || '')}" data-fp-jump-sec="${escapeAttr(jumpSec)}" data-fp-scope="${escapeHtml(scope)}">
               ${changeBadgeHtml}
               ${origThumb}
-              <span class="fp-detail-tgt">${escapeHtml(p.target_category_short || '')} · ${escapeHtml(p.target_name || '')}</span>
+              <span class="fp-detail-tgt">${escapeHtml(tCat(p.target_category_short || ''))} · ${escapeHtml(p.target_name || '')}</span>
               <span class="fp-detail-arrow">→</span>
               ${subThumb}
               <span class="fp-detail-sub">${escapeHtml(subDispName)}</span>
@@ -3541,11 +3550,11 @@
     const imgInfo = resolveDisplayImg(it.is_makeup ? it.id_str : it.base_id, it.thumb_url, !!it.is_makeup);
     const thumb = imgInfo.src
       ? `<img ${buildImgAttrs(imgInfo, 'hover-thumb')} alt="">`
-      : `<div class="hover-thumb tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+      : `<div class="hover-thumb tile-thumb-fallback">${escapeHtml(it.category_short ? tCat(it.category_short) : '?')}</div>`;
     const metaParts = [];
     if (it.rarity_str) metaParts.push(escapeHtml(it.rarity_str));
     metaParts.push(escapeHtml(it.category_name));
-    if (it.variant_label && !it.is_makeup) metaParts.push(escapeHtml(it.variant_label));
+    if (it.variant_label && !it.is_makeup) metaParts.push(escapeHtml(tVariantTag(it.variant_label)));
     if (it.suit_name) metaParts.push(`《${escapeHtml(it.suit_name)}》`);
 
     const reasonsHtml = (it.missing_reasons && it.missing_reasons.length)
@@ -3657,9 +3666,9 @@
       : '';
 
     const adoptedHtml = it._adopted
-      ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.sub_from', { name: it._orig_name || it._adopted.target_name || '', v: it._adopted.sub_variant_label || t('variant.base') }))}${it._dye_advice_text ? `<br>${escapeHtml(t('wh.detail_dye_advice', { text: it._dye_advice_text }))}` : ''}</div>`
+      ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.sub_from', { name: it._orig_name || it._adopted.target_name || '', v: tVariantTag(it._adopted.sub_variant_label || '原色') }))}${it._dye_advice_text ? `<br>${escapeHtml(t('wh.detail_dye_advice', { text: it._dye_advice_text }))}` : ''}</div>`
       : (adopted
-        ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.adopted_box', { name: adopted.sub_name || '', v: adopted.sub_variant_label || t('variant.base') }))}</div>`
+        ? `<div class="hover-adopted-box">${escapeHtml(t('code_helper.adopted_box', { name: adopted.sub_name || '', v: tVariantTag(adopted.sub_variant_label || '原色') }))}</div>`
         : '');
 
     const canSub = !!it.found && (it.is_makeup ? it.match_status === 'red' : (it.match_status === 'red' || it.match_status === 'yellow'));
@@ -3911,7 +3920,7 @@
             ${cornerBtn}
             <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
             <div class="cloth-name is-renamable" ${nameAttr}>${escapeHtml(dispName)}</div>
-            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(it.category_short)}${isPs ? escapeHtml(t('wh.copy_suffix')) : ''}</div>
+            <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}${isPs ? escapeHtml(t('wh.copy_suffix')) : ''}</div>
             <div class="wh-item-card-foot">${buildContainerSelect(it.kind, it.id)}</div>
           </div>
         `;
@@ -3990,7 +3999,7 @@
         <article class="atelier-card wh-code-card" data-wh-id="${escapeHtml(recKey)}" data-wh-code="${escapeHtml(rec.code)}" data-wh-kind="${isCustom ? 'custom' : 'codes'}">
           <div class="wh-card-top">
             <div style="min-width:0;flex:1;">
-              <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="${escapeHtml(t('wh.code_rename_title'))}">${escapeHtml(rec.title || rec.code)}</div>
+              <div class="wh-card-title is-renamable" data-code-ren-kind="${isCustom ? 'custom' : 'codes'}" data-code-ren-id="${escapeHtml(recKey)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="${escapeHtml(t('wh.code_rename_title'))}">${escapeHtml(formatWarehouseCodeTitle(rec, isCustom))}</div>
               ${noteHtml}
             </div>
             <div class="wh-card-top-actions">
@@ -4065,7 +4074,7 @@
     syncCustomSaveButtons();
     syncWarehouseEditBar();
 
-    $('wh-view-title').textContent = rec.title || rec.code;
+    $('wh-view-title').textContent = formatWarehouseCodeTitle(rec, isCustom);
     const srvBadge = $('wh-view-server-badge');
     if (srvBadge) {
       const initSrv = String(rec.code_server || 'cn').toLowerCase();
@@ -4359,13 +4368,13 @@
     } else {
       const thumbImg = fallbackThumb
         ? `<img src="${escapeAttr(safeUrl(fallbackThumb))}" alt="">`
-        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short || '?')}</div>`;
+        : `<div class="tile-thumb-fallback">${escapeHtml(it.category_short ? tCat(it.category_short) : '?')}</div>`;
       visualHtml = `<div class="sub-target-thumb-wrap status-${statusCls}">${thumbImg}</div>`;
     }
     const metaParts = [];
     if (it.rarity_str) metaParts.push(escapeHtml(it.rarity_str));
     metaParts.push(escapeHtml(it.category_name || ''));
-    if (it.variant_label) metaParts.push(escapeHtml(it.variant_label));
+    if (it.variant_label) metaParts.push(escapeHtml(tVariantTag(it.variant_label)));
     if (it.suit_name) metaParts.push(`《${escapeHtml(it.suit_name)}》`);
 
     const tagPills = [];
@@ -4577,7 +4586,7 @@
               <span class="sub-name">${escapeHtml(displayName)}</span>
               ${kindBadgeHtml}
               ${inSlotsHtml}
-              <span class="sub-form-pill">${escapeHtml(t('common.available_variant', { label: sub.variant_label }))}</span>
+              <span class="sub-form-pill">${escapeHtml(t('common.available_variant', { label: tVariantTag(sub.variant_label) }))}</span>
               ${adoptedTagHtml}
             </div>
             <div class="sub-meta-line">${metaItems.join(' ')}</div>

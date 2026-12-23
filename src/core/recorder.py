@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageGrab
 
 from .accounts import get_account_paths
-from .i18n import get_active_ui_lang, get_item_locale_manager, normalize_lang_code
+from .i18n import SUPPORTED_LANGS, get_active_ui_lang, get_item_locale_manager, normalize_lang_code, t_ui
 from .paths import CAPTURES_DIR, CAPTURES_MAKEUP_DIR, CAT_ICONS_NPZ, CONFIG_PATH
 
 user32 = ctypes.windll.user32
@@ -826,398 +826,14 @@ def show_toast(master: tk.Tk, title: str, message: str, duration_ms: int = 5000)
     toast.after(duration_ms, lambda: toast.destroy() if toast.winfo_exists() else None)
 
 
-_BALL_I18N: dict[str, dict[str, str]] = {
-    "zh": {
-        "ready": "就绪 · 动鼠标可随时中断",
-        "open_main": "打开主页面",
-        "mode_scope": "录入模式与范围",
-        "full": "全新录入",
-        "inc": "更新录入",
-        "all": "全区域",
-        "single": "单独区域",
-        "c_full": "全新服装录入",
-        "m_full": "全新妆容录入",
-        "c_inc": "更新服装录入",
-        "m_inc": "更新妆容录入",
-        "c_s_full": "单区服装录入",
-        "m_s_full": "单区妆容录入",
-        "c_s_inc": "单区服装更新",
-        "m_s_inc": "单区妆容更新",
-        "recording": "录入中",
-        "prep": "准备录入...",
-        "prog_ready": "后台并发匹配就绪",
-        "inc_status": "更新录入模式 · 遇到已有部件自动换区",
-        "full_status": "全新录入模式 · 就绪 · 动鼠标可随时中断",
-        "single_status": "单独区域模式 · 只录取当前所在分区",
-        "all_status": "全区域模式 · 自动遍历全部游戏分区",
-        "cancel": "取消",
-        "ack": "我已知晓，不再提示",
-        "inc_title": "✦  更新录入模式 · 排序确认",
-        "inc_body": "请确认游戏内衣柜 / 妆容排序已设为：\n【按获取时间】且【最新获取在前】\n\n更新录入将逐屏后台匹配，遇到已有部件即自动停下换区，\n并在原录入数据中增量插入新服饰（不会覆盖旧数据）。",
-        "single_title": "✦  单独区域模式 · 确认提示",
-        "single_body": "请确认已经选好单独区域，本模式只录取当前区域。\n\n本模式不会自动切换左侧分区，\n匹配完成后自动合并到现有数据中（不会覆盖其他区域）。",
-    },
-    "tw": {
-        "ready": "就緒 · 移動滑鼠可隨時中斷",
-        "open_main": "開啟主頁面",
-        "mode_scope": "錄入模式與範圍",
-        "full": "全新錄入",
-        "inc": "更新錄入",
-        "all": "全區域",
-        "single": "單獨區域",
-        "c_full": "全新服裝錄入",
-        "m_full": "全新妝容錄入",
-        "c_inc": "更新服裝錄入",
-        "m_inc": "更新妝容錄入",
-        "c_s_full": "單區服裝錄入",
-        "m_s_full": "單區妝容錄入",
-        "c_s_inc": "單區服裝更新",
-        "m_s_inc": "單區妝容更新",
-        "recording": "錄入中",
-        "prep": "準備錄入...",
-        "prog_ready": "背景並發匹配就緒",
-        "inc_status": "更新錄入模式 · 遇到已有部件自動換區",
-        "full_status": "全新錄入模式 · 就緒 · 移動滑鼠可隨時中斷",
-        "single_status": "單獨區域模式 · 僅錄取目前所在分區",
-        "all_status": "全區域模式 · 自動遍歷全部遊戲分區",
-        "cancel": "取消",
-        "ack": "我已知曉，不再提示",
-        "inc_title": "✦  更新錄入模式 · 排序確認",
-        "inc_body": "請確認遊戲內衣櫃 / 妝容排序已設為：\n【按獲取時間】且【最新獲取在前】\n\n更新錄入將逐屏背景匹配，遇到已有部件即自動停下換區，\n並在原錄入資料中增量插入新服飾（不會覆蓋舊資料）。",
-        "single_title": "✦  單獨區域模式 · 確認提示",
-        "single_body": "請確認已經選好單獨區域，本模式僅錄取目前區域。\n\n本模式不會自動切換左側分區，\n匹配完成後自動合併到現有資料中（不會覆蓋其他區域）。",
-    },
-    "en": {
-        "ready": "Ready · Move mouse to stop",
-        "open_main": "Open Main Window",
-        "mode_scope": "Capture Mode & Scope",
-        "full": "Full Scan",
-        "inc": "Incremental",
-        "all": "All Areas",
-        "single": "Single Area",
-        "c_full": "Full Clothes",
-        "m_full": "Full Makeup",
-        "c_inc": "Update Clothes",
-        "m_inc": "Update Makeup",
-        "c_s_full": "Area Clothes",
-        "m_s_full": "Area Makeup",
-        "c_s_inc": "Update Area C",
-        "m_s_inc": "Update Area M",
-        "recording": "Capturing",
-        "prep": "Preparing...",
-        "prog_ready": "Background matcher ready",
-        "inc_status": "Incremental · Stops on owned items",
-        "full_status": "Full Scan · Move mouse to stop",
-        "single_status": "Single Area · Current category only",
-        "all_status": "All Areas · Auto-traverse all tabs",
-        "cancel": "Cancel",
-        "ack": "Got it, don't show again",
-        "inc_title": "✦  Incremental Mode · Sort Check",
-        "inc_body": "Ensure in-game Wardrobe / Makeup sort is:\n[By Obtain Time] with [Newest First]\n\nIncremental scan stops when owned items are reached\nand merges new items without overwriting.",
-        "single_title": "✦  Single Area Mode · Notice",
-        "single_body": "Ensure you have selected the target category.\n\nThis mode only captures the current category\nand merges into existing data without switching tabs.",
-    },
-    "ja": {
-        "ready": "待機中 · マウス移動で中断",
-        "open_main": "メイン画面を開く",
-        "mode_scope": "取込モードと範囲",
-        "full": "全件取込",
-        "inc": "差分更新",
-        "all": "全エリア",
-        "single": "単一エリア",
-        "c_full": "衣装 全件取込",
-        "m_full": "メイク 全件取込",
-        "c_inc": "衣装 差分更新",
-        "m_inc": "メイク 差分更新",
-        "c_s_full": "単区 衣装取込",
-        "m_s_full": "単区 メイク取込",
-        "c_s_inc": "単区 衣装更新",
-        "m_s_inc": "単区 メイク更新",
-        "recording": "取込中",
-        "prep": "準備中...",
-        "prog_ready": "バックグラウンド照合待機",
-        "inc_status": "差分更新 · 所持済みアイテムで自動停止",
-        "full_status": "全件取込 · マウス移動でいつでも中断",
-        "single_status": "単一エリア · 現在のカテゴリのみ取込",
-        "all_status": "全エリア · 全カテゴリを自動巡回",
-        "cancel": "キャンセル",
-        "ack": "確認しました（今後表示しない）",
-        "inc_title": "✦  差分更新モード · 並び順の確認",
-        "inc_body": "ゲーム内の並び順が【入手順（新しい順）】に\n設定されていることを確認してください。\n\n所持済みアイテムに到達すると自動で次の区分へ進み、\n既存データに新しいアイテムのみを追加します。",
-        "single_title": "✦  単一エリアモード · 確認",
-        "single_body": "対象のカテゴリを選択済みであることを確認してください。\n\n左側のタブを切り替えず現在の画面のみを取り込み、\n既存データへ安全に統合します。",
-    },
-}
-
-# Extend _BALL_I18N with capture flow, overlay, confirm dialog & status messages (4 languages)
-_BALL_I18N["zh"].update({
-    "move_to_stop": "动鼠标停",
-    "region_tip": "按住左键框选整个衣柜面板，松开确认  |  右键或 ESC 取消",
-    "confirm_title": "✦  准备开始自动录入",
-    "confirm_body": "录入途中接管屏幕将导致中断。\n数据会残留至中断处（移动鼠标即可中断）。",
-    "confirm_ok": "确定",
-    "confirm_cancel": "取消录入",
-    "cat_makeup": "妆容",
-    "current_area": "当前区域",
-    "current_makeup_area": "当前妆容区域",
-    "cap_stopped": "录入已中断...",
-    "cap_mouse_stop": "检测到手动移动鼠标，已中断录入",
-    "cap_f8_stop": "已按 F8 中断录入",
-    "cap_inc_match_page": "更新匹配 [{cat}] 第 {page} 屏...",
-    "cap_inc_hit_owned": "[{cat}] 命中已有部件，切换下一区",
-    "cap_scroll_adjust": "[{cat}] 滚动略慢，温和回调步数至 {steps}",
-    "cap_capturing_page": "录入中 [{cat}] 第 {page} 屏",
-    "admin_title": "缺少管理员权限",
-    "admin_body": "需要管理员权限才能模拟点击并置顶悬浮球；请重新启动并在 UAC 中选择「是」。",
-    "mk_admin_body": "需要管理员权限才能录入。请重新启动并在 UAC 中选择「是」。",
-    "reselect_title": "需要重新框选",
-    "reselect_body": "默认框选区域超出当前屏幕，请重新框选。",
-    "cap_prep_single": "正在激活游戏窗口并准备录入...",
-    "cap_prep_all": "正在激活游戏窗口并识别左侧分区图标...",
-    "cap_single_running": "单独区域录入中（仅当前分区）...",
-    "cap_single_status": "单区录入：当前区域",
-    "cap_cat_prog": "录入 [{cat}] ({cur}/{total})",
-    "cap_switch_cat": "切换分区：{cat}",
-    "cap_locate_icon": "定位图标：{cat}",
-    "game_no_resp_title": "游戏未响应模拟操作",
-    "game_no_resp_body": "请确认游戏为无边框窗口模式且未被弹窗遮挡。",
-    "cap_acc_retry": "检测到饰品未展开，正在自动校准重试 ({n}/3)...",
-    "cap_acc_enter_prog": "展开饰品并录入 [{cat}] ({cur}/{total})",
-    "cap_acc_return": "检测到偏离饰品区，正在自动返回定位 [{cat}]...",
-    "acc_fail_title": "饰品分区定位失败",
-    "acc_fail_body": "未能检测到饰品子分区图标，已保留前 7 大区数据并收尾匹配。",
-    "cap_saving": "正在保存截图...",
-    "cap_interrupted_msg": "录入已中断（数据残留至中断处）：已保存 {cats} 个分区 / {pages} 屏（{secs}s）",
-    "cap_interrupted_status": "已中断（正在收尾匹配）",
-    "cap_done_msg": "录入完成（{secs}s · {cats}区/{pages}屏），正在收尾并发匹配...",
-    "cap_done_skipped": "（未进入：{skipped}，可切换单独区域补录）",
-    "cap_done_status": "录入完成 ({cats}区/{pages}屏)",
-    "cap_error_msg": "录入出错：{err}",
-    "cap_error_title": "录入出错",
-    "mk_prep_single": "正在准备单独区域妆容录入...",
-    "mk_prep_all": "正在识别左侧「妆容」分区状态...",
-    "mk_single_running": "单独区域妆容录入中（仅当前分区）...",
-    "mk_single_status": "单区妆容录入：当前区域",
-    "mk_find_icon": "下滑左侧栏寻找「妆容」图标...",
-    "mk_expand_try": "点击展开「妆容」分区 ({n}/4)...",
-    "mk_fail_title": "未检测到妆容子栏",
-    "mk_fail_body": "未能展开游戏左侧「妆容」子菜单，请先在游戏内点开妆容后重试。",
-    "mk_interrupted_msg": "妆容录入已中断：已保存 {cats} 个子区 / {pages} 屏（{secs}s）",
-    "mk_done_msg": "妆容录入完成（{secs}s · {cats}区/{pages}屏），正在高精匹配...",
-    "mk_error_msg": "妆容录入出错：{err}",
-})
-
-_BALL_I18N["tw"].update({
-    "move_to_stop": "動滑鼠停",
-    "region_tip": "按住左鍵框選整個衣櫃面板，放開確認  |  右鍵或 ESC 取消",
-    "confirm_title": "✦  準備開始自動錄入",
-    "confirm_body": "錄入途中接管螢幕將導致中斷。\n資料會殘留至中斷處（移動滑鼠即可中斷）。",
-    "confirm_ok": "確定",
-    "confirm_cancel": "取消錄入",
-    "cat_makeup": "妝容",
-    "current_area": "目前區域",
-    "current_makeup_area": "目前妝容區域",
-    "cap_stopped": "錄入已中斷...",
-    "cap_mouse_stop": "偵測到手動移動滑鼠，已中斷錄入",
-    "cap_f8_stop": "已按 F8 中斷錄入",
-    "cap_inc_match_page": "更新匹配 [{cat}] 第 {page} 屏...",
-    "cap_inc_hit_owned": "[{cat}] 命中已有部件，切換下一區",
-    "cap_scroll_adjust": "[{cat}] 捲動略慢，溫和回調步數至 {steps}",
-    "cap_capturing_page": "錄入中 [{cat}] 第 {page} 屏",
-    "admin_title": "缺少管理員權限",
-    "admin_body": "需要管理員權限才能模擬點擊並置頂懸浮球；請重新啟動並在 UAC 中選擇「是」。",
-    "mk_admin_body": "需要管理員權限才能錄入。請重新啟動並在 UAC 中選擇「是」。",
-    "reselect_title": "需要重新框選",
-    "reselect_body": "預設框選區域超出目前螢幕，請重新框選。",
-    "cap_prep_single": "正在啟用遊戲視窗並準備錄入...",
-    "cap_prep_all": "正在啟用遊戲視窗並辨識左側分區圖示...",
-    "cap_single_running": "單獨區域錄入中（僅目前分區）...",
-    "cap_single_status": "單區錄入：目前區域",
-    "cap_cat_prog": "錄入 [{cat}] ({cur}/{total})",
-    "cap_switch_cat": "切換分區：{cat}",
-    "cap_locate_icon": "定位圖示：{cat}",
-    "game_no_resp_title": "遊戲未回應模擬操作",
-    "game_no_resp_body": "請確認遊戲為無邊框視窗模式且未被彈窗遮擋。",
-    "cap_acc_retry": "偵測到飾品未展開，正在自動校準重試 ({n}/3)...",
-    "cap_acc_enter_prog": "展開飾品並錄入 [{cat}] ({cur}/{total})",
-    "cap_acc_return": "偵測到偏離飾品區，正在自動返回定位 [{cat}]...",
-    "acc_fail_title": "飾品分區定位失敗",
-    "acc_fail_body": "未能偵測到飾品子分區圖示，已保留前 7 大區資料並收尾匹配。",
-    "cap_saving": "正在儲存截圖...",
-    "cap_interrupted_msg": "錄入已中斷（資料殘留至中斷處）：已儲存 {cats} 個分區 / {pages} 屏（{secs}s）",
-    "cap_interrupted_status": "已中斷（正在收尾匹配）",
-    "cap_done_msg": "錄入完成（{secs}s · {cats}區/{pages}屏），正在收尾並發匹配...",
-    "cap_done_skipped": "（未進入：{skipped}，可切換單獨區域補錄）",
-    "cap_done_status": "錄入完成 ({cats}區/{pages}屏)",
-    "cap_error_msg": "錄入出錯：{err}",
-    "cap_error_title": "錄入出錯",
-    "mk_prep_single": "正在準備單獨區域妝容錄入...",
-    "mk_prep_all": "正在辨識左側「妝容」分區狀態...",
-    "mk_single_running": "單獨區域妝容錄入中（僅目前分區）...",
-    "mk_single_status": "單區妝容錄入：目前區域",
-    "mk_find_icon": "下滑左側欄尋找「妝容」圖示...",
-    "mk_expand_try": "點擊展開「妝容」分區 ({n}/4)...",
-    "mk_fail_title": "未偵測到妝容子欄",
-    "mk_fail_body": "未能展開遊戲左側「妝容」子選單，請先在遊戲內點開妝容後重試。",
-    "mk_interrupted_msg": "妝容錄入已中斷：已儲存 {cats} 個子區 / {pages} 屏（{secs}s）",
-    "mk_done_msg": "妝容錄入完成（{secs}s · {cats}區/{pages}屏），正在高精匹配...",
-    "mk_error_msg": "妝容錄入出錯：{err}",
-})
-
-_BALL_I18N["en"].update({
-    "move_to_stop": "Move=Stop",
-    "region_tip": "Drag left mouse to select the wardrobe panel, release to confirm  |  Right-click or ESC to cancel",
-    "confirm_title": "✦  Ready to Start Auto-Capture",
-    "confirm_body": "Taking over the screen will interrupt capture.\nMove the mouse anytime to stop.",
-    "confirm_ok": "Start",
-    "confirm_cancel": "Cancel",
-    "cat_makeup": "Makeup",
-    "current_area": "Current Area",
-    "current_makeup_area": "Current Makeup Area",
-    "cap_stopped": "Capture stopped...",
-    "cap_mouse_stop": "Mouse movement detected, capture stopped",
-    "cap_f8_stop": "Stopped capture (F8)",
-    "cap_inc_match_page": "Matching [{cat}] page {page}...",
-    "cap_inc_hit_owned": "[{cat}] hit owned item, switching tab",
-    "cap_scroll_adjust": "[{cat}] scroll slow, adjusting steps to {steps}",
-    "cap_capturing_page": "Capturing [{cat}] page {page}",
-    "admin_title": "Administrator Permission Required",
-    "admin_body": "Administrator permission is required for simulated clicks and the always-on-top overlay. Please restart and select 'Yes' in UAC.",
-    "mk_admin_body": "Administrator permission is required to capture. Please restart and select 'Yes' in UAC.",
-    "reselect_title": "Reselect Capture Area",
-    "reselect_body": "The default capture area is outside the current screen. Please reselect.",
-    "cap_prep_single": "Focusing game window and preparing capture...",
-    "cap_prep_all": "Focusing game window and detecting sidebar icons...",
-    "cap_single_running": "Single area capture (current tab only)...",
-    "cap_single_status": "Single Area: Current Tab",
-    "cap_cat_prog": "Capturing [{cat}] ({cur}/{total})",
-    "cap_switch_cat": "Switching tab: {cat}",
-    "cap_locate_icon": "Locating icon: {cat}",
-    "game_no_resp_title": "Game Not Responding",
-    "game_no_resp_body": "Please ensure the game is in Borderless Window mode and not blocked by popups.",
-    "cap_acc_retry": "Accessories not expanded, recalibrating ({n}/3)...",
-    "cap_acc_enter_prog": "Opening Accessories [{cat}] ({cur}/{total})",
-    "cap_acc_return": "Left Accessories panel, returning to [{cat}]...",
-    "acc_fail_title": "Accessories Detection Failed",
-    "acc_fail_body": "Could not detect accessory sub-icons. Keeping the first 7 categories and finishing match.",
-    "cap_saving": "Saving screenshots...",
-    "cap_interrupted_msg": "Capture interrupted: saved {cats} tabs / {pages} screens ({secs}s)",
-    "cap_interrupted_status": "Interrupted (finishing match)",
-    "cap_done_msg": "Capture done ({secs}s · {cats} tabs/{pages} screens), finalizing match...",
-    "cap_done_skipped": " (Skipped: {skipped}; use Single Area to add)",
-    "cap_done_status": "Done ({cats} tabs/{pages} screens)",
-    "cap_error_msg": "Capture error: {err}",
-    "cap_error_title": "Capture Error",
-    "mk_prep_single": "Preparing single-area makeup capture...",
-    "mk_prep_all": "Detecting Makeup sidebar state...",
-    "mk_single_running": "Single area makeup capture (current tab only)...",
-    "mk_single_status": "Single Makeup Area: Current Tab",
-    "mk_find_icon": "Scrolling sidebar for Makeup icon...",
-    "mk_expand_try": "Expanding Makeup tab ({n}/4)...",
-    "mk_fail_title": "Makeup Sub-menu Not Found",
-    "mk_fail_body": "Could not expand the Makeup sub-menu. Please open Makeup in-game and retry.",
-    "mk_interrupted_msg": "Makeup capture interrupted: saved {cats} tabs / {pages} screens ({secs}s)",
-    "mk_done_msg": "Makeup capture done ({secs}s · {cats} tabs/{pages} screens), matching...",
-    "mk_error_msg": "Makeup capture error: {err}",
-})
-
-_BALL_I18N["ja"].update({
-    "move_to_stop": "移動で停止",
-    "region_tip": "左ドラッグでワードローブ全体を選択し離して確定  |  右クリックまたは ESC でキャンセル",
-    "confirm_title": "✦  自動取込を開始します",
-    "confirm_body": "取込中に画面を操作すると中断されます。\nマウスを動かすとすぐ中断できます。",
-    "confirm_ok": "開始",
-    "confirm_cancel": "キャンセル",
-    "cat_makeup": "メイク",
-    "current_area": "現在のエリア",
-    "current_makeup_area": "現在のメイクエリア",
-    "cap_stopped": "取込を中断しました...",
-    "cap_mouse_stop": "マウス操作を検知したため中断しました",
-    "cap_f8_stop": "F8 キーで取込を中断しました",
-    "cap_inc_match_page": "差分照合中 [{cat}] {page} 画面目...",
-    "cap_inc_hit_owned": "[{cat}] 所持済みを検知、次の区分へ切替",
-    "cap_scroll_adjust": "[{cat}] スクロール速度を調整（{steps} ステップ）",
-    "cap_capturing_page": "取込中 [{cat}] {page} 画面目",
-    "admin_title": "管理者権限が必要です",
-    "admin_body": "自動操作と最前面オーバーレイには管理者権限が必要です。再起動して UAC で「はい」を選択してください。",
-    "mk_admin_body": "取り込みには管理者権限が必要です。再起動して UAC で「はい」を選択してください。",
-    "reselect_title": "範囲を再選択してください",
-    "reselect_body": "既定の選択範囲が画面外です。もう一度範囲を選択してください。",
-    "cap_prep_single": "ゲーム画面をアクティブにして準備中...",
-    "cap_prep_all": "ゲーム画面をアクティブにして左アイコンを認識中...",
-    "cap_single_running": "単一エリア取込中（現在の区分のみ）...",
-    "cap_single_status": "単区取込：現在のエリア",
-    "cap_cat_prog": "取込中 [{cat}] ({cur}/{total})",
-    "cap_switch_cat": "区分切替：{cat}",
-    "cap_locate_icon": "アイコン検出：{cat}",
-    "game_no_resp_title": "ゲームが操作に応答しません",
-    "game_no_resp_body": "ゲームがボーダレスウィンドウモードで、ポップアップに隠れていないか確認してください。",
-    "cap_acc_retry": "アクセサリー未展開、自動再調整中 ({n}/3)...",
-    "cap_acc_enter_prog": "アクセサリー展開・取込 [{cat}] ({cur}/{total})",
-    "cap_acc_return": "アクセサリー外を検知、[{cat}] へ復帰中...",
-    "acc_fail_title": "アクセサリー区分の検出に失敗",
-    "acc_fail_body": "アクセサリーのサブアイコンを検出できませんでした。最初の7区分を保持して照合します。",
-    "cap_saving": "スクリーンショットを保存中...",
-    "cap_interrupted_msg": "取込中断：{cats} 区分 / {pages} 画面を保存（{secs}s）",
-    "cap_interrupted_status": "中断済み（照合を完了中）",
-    "cap_done_msg": "取込完了（{secs}s · {cats}区分/{pages}画面）、並列照合を完了中...",
-    "cap_done_skipped": "（未進入：{skipped}、単一エリアで追加取込可能）",
-    "cap_done_status": "取込完了 ({cats}区分/{pages}画面)",
-    "cap_error_msg": "取込エラー：{err}",
-    "cap_error_title": "取込エラー",
-    "mk_prep_single": "単一エリアのメイク取込を準備中...",
-    "mk_prep_all": "左側の「メイク」区分を認識中...",
-    "mk_single_running": "単一エリアのメイク取込中（現在の区分のみ）...",
-    "mk_single_status": "単区メイク取込：現在のエリア",
-    "mk_find_icon": "左バーをスクロールして「メイク」を検索中...",
-    "mk_expand_try": "「メイク」区分を展開中 ({n}/4)...",
-    "mk_fail_title": "メイクサブメニューが見つかりません",
-    "mk_fail_body": "左側の「メイク」を展開できませんでした。ゲーム内でメイクを開いて再試行してください。",
-    "mk_interrupted_msg": "メイク取込中断：{cats} サブ区分 / {pages} 画面を保存（{secs}s）",
-    "mk_done_msg": "メイク取込完了（{secs}s · {cats}区分/{pages}画面）、照合中...",
-    "mk_error_msg": "メイク取込エラー：{err}",
-})
-
-_CAT_DISPLAY_FALLBACK: dict[str, dict[str, str]] = {
-    "tw": {
-        "发型": "髮型", "连衣裙": "連身裙", "外套": "外套", "上衣": "上衣",
-        "下装": "下裝", "袜子": "襪子", "鞋子": "鞋子", "饰品": "飾品",
-        "饰品/发饰": "飾品/髮飾", "饰品/帽子": "飾品/帽子", "饰品/耳饰": "飾品/耳飾",
-        "饰品/颈饰": "飾品/頸飾", "饰品/腕饰": "飾品/腕飾", "饰品/项圈": "飾品/頸鍊",
-        "饰品/手套": "飾品/手套", "饰品/面饰": "飾品/面飾", "饰品/胸饰": "飾品/胸飾",
-        "饰品/挂饰": "飾品/掛飾", "饰品/背饰": "飾品/背飾", "饰品/戒指": "飾品/戒指",
-        "饰品/臂饰": "飾品/臂飾", "饰品/手持物": "飾品/手持物", "饰品/肤绘": "飾品/膚繪",
-        "饰品/幻形饰物": "飾品/幻形飾物",
-        "底妆": "底妝", "眉妆": "眉妝", "睫毛": "睫毛", "美瞳": "美瞳", "唇妆": "唇妝",
-    },
-    "en": {
-        "发型": "Hair", "连衣裙": "Dresses", "外套": "Outerwear", "上衣": "Tops",
-        "下装": "Bottoms", "袜子": "Socks", "鞋子": "Shoes", "饰品": "Accessories",
-        "饰品/发饰": "Hair Accessories", "饰品/帽子": "Headwear", "饰品/耳饰": "Earrings",
-        "饰品/颈饰": "Neckwear", "饰品/腕饰": "Bracelets", "饰品/项圈": "Chokers",
-        "饰品/手套": "Gloves", "饰品/面饰": "Face Decorations", "饰品/胸饰": "Chest Accessories",
-        "饰品/挂饰": "Pendants", "饰品/背饰": "Backpieces", "饰品/戒指": "Rings",
-        "饰品/臂饰": "Arm Decorations", "饰品/手持物": "Handhelds", "饰品/肤绘": "Body Paint",
-        "饰品/幻形饰物": "Shapeshifting Accessories",
-        "底妆": "Base Makeup", "眉妆": "Eyebrows", "睫毛": "Eyelashes", "美瞳": "Contact Lenses", "唇妆": "Lips",
-    },
-    "ja": {
-        "发型": "ヘアスタイル", "连衣裙": "ドレス", "外套": "コート", "上衣": "トップス",
-        "下装": "ボトムス", "袜子": "ソックス", "鞋子": "シューズ", "饰品": "アクセサリー",
-        "饰品/发饰": "髪飾り", "饰品/帽子": "帽子", "饰品/耳饰": "耳飾り",
-        "饰品/颈饰": "首飾り", "饰品/腕饰": "手飾り", "饰品/项圈": "チョーカー",
-        "饰品/手套": "手袋", "饰品/面饰": "顔飾り", "饰品/胸饰": "胸飾り",
-        "饰品/挂饰": "掛け装飾", "饰品/背饰": "背飾り", "饰品/戒指": "指輪",
-        "饰品/臂饰": "腕飾り", "饰品/手持物": "手持品", "饰品/肤绘": "シール",
-        "饰品/幻形饰物": "変幻装飾",
-        "底妆": "ベース", "眉妆": "アイブロウ", "睫毛": "アイラッシュ", "美瞳": "カラコン", "唇妆": "リップ",
-    },
-}
+def _ball_tr(lang: str, key: str, **params: object) -> str:
+    """Single source of truth lookup in src/ui/i18n/*.json under ball_cap.*."""
+    return t_ui(f"ball_cap.{key}", lang=normalize_lang_code(lang, "en"), **params)
 
 
 def translate_category_display(cat_name: str, lang: str | None = None) -> str:
     """仅用于 UI 显示层的分区名四语映射，绝不改变内部目录名/匹配键。"""
-    norm_lang = normalize_lang_code(lang or get_active_ui_lang(), "zh")
+    norm_lang = normalize_lang_code(lang or get_active_ui_lang(), "en")
     raw = str(cat_name or "").strip()
     if not raw or norm_lang == "zh":
         return raw
@@ -1230,25 +846,7 @@ def translate_category_display(cat_name: str, lang: str | None = None) -> str:
         sub_disp = translate_category_display(sub, norm_lang)
         return f"{_ball_tr(norm_lang, 'cat_makeup')}/{sub_disp}"
     lookup_key = raw.replace("饰品_", "饰品/", 1) if raw.startswith("饰品_") else raw
-    try:
-        loc_val = get_item_locale_manager().category_name(lookup_key, norm_lang)
-        if loc_val and loc_val != lookup_key:
-            return loc_val
-    except Exception:
-        pass
-    fb_map = _CAT_DISPLAY_FALLBACK.get(norm_lang) or {}
-    if lookup_key in fb_map:
-        return fb_map[lookup_key]
-    if "/" in lookup_key:
-        sub = lookup_key.split("/", 1)[1]
-        if sub in fb_map:
-            return fb_map[sub]
-    return raw
-
-
-def _ball_tr(lang: str, key: str) -> str:
-    pack = _BALL_I18N.get(lang) or _BALL_I18N["zh"]
-    return pack.get(key) or _BALL_I18N["zh"].get(key, key)
+    return get_item_locale_manager().category_name(lookup_key, norm_lang)
 
 
 class _ModeConfirmDialog(tk.Toplevel):
@@ -1632,7 +1230,7 @@ class FloatingBallWindow:
         language: str = "zh",
     ) -> None:
         self.master = master
-        self.language = language if language in _BALL_I18N else "zh"
+        self.language = language if language in SUPPORTED_LANGS else "en"
         self.on_start_record = on_start_record
         self.on_start_makeup_record = on_start_makeup_record or on_start_record
         self.on_show_main = on_show_main
@@ -2121,7 +1719,7 @@ class FloatingBallWindow:
             self._panel_btn_makeup.configure(text=_ball_tr(self.language, "m_inc" if is_inc else "m_full"))
 
     def set_language(self, lang: str) -> None:
-        self.language = lang if lang in _BALL_I18N else "zh"
+        self.language = lang if lang in SUPPORTED_LANGS else "en"
         self.status_var.set(_ball_tr(self.language, "ready"))
         self._panel_btn_main.configure(text=_ball_tr(self.language, "open_main"))
         self._panel_mode_lbl.configure(text=_ball_tr(self.language, "mode_scope"))

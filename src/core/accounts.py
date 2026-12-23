@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .io_utils import atomic_write_json, backup_corrupt_file, load_json_with_backup
-from .i18n import ui_text
+from .i18n import t_ui, ui_text
 from .paths import (
     ACCOUNTS_DIR,
     ACCOUNTS_JSON,
@@ -518,7 +518,7 @@ def rename_account(account_id: str, name: str) -> dict[str, Any]:
                 found = True
                 break
         if not found:
-            return {"ok": False, "error": "账号不存在"}
+            return {"ok": False, "error": t_ui("err.account_not_found")}
         _save_locked()
     return list_accounts_with_stats()
 

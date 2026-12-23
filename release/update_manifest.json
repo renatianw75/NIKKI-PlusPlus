@@ -1,37 +1,37 @@
 {
-  "app_version": "1.2.12",
+  "app_version": "1.2.13",
   "data_version": "3.0.4",
-  "notes": "v1.2.12 更新事项：\n1. 修复单区录入完成后误报中断、衣柜件数为 0 的问题：修正单区录入路径局部变量未初始化导致收尾触发异常并被误判为中断的缺陷。\n2. 分离录入阶段与收尾阶段：服装单区、全区域及妆容录入循环一结束立即关闭鼠标接管监听并锁定完成状态，保存截图、匹配与导出期间移动鼠标或按 F8 不再误判为中断（录入进行中移动鼠标或按 F8 仍保持原子中断、衣柜不改动）。\n",
+  "notes": "v1.2.13 更新事项：\n1. 全面收口四语架构（简体中文 / 繁體中文 / English / 日本語），杜绝串语言：前端、后端、悬浮球、录入弹窗统一读取 `src/ui/i18n/*.json`（1067 键 100% 对齐），移除 `_BALL_I18N` 重复词典与非中文回退简中的逻辑；修正空值键（如英文分页单位）无法覆盖默认中文的问题。\n2. 修复全套平替推荐、妆容平替与搭配码展示的语言串台：分区名、平替部件名、原部件名、套装名与状态标签全部按当前界面语言与部件语言动态本地化（优先保留用户自定义命名）。\n3. 清理用户数据中的语言后缀：保存自定义搭配与复制副本不再将「（自定义）」「（副本）」拼进标题存储，改由显示层按当前语言动态渲染；旧记录读取时自动剥离迁移，用户自拟标题原样保留。\n4. 新增 `new/tools/check_i18n.py` 防回归校验脚本，覆盖语言包键一致性、英文包零中文、HTML/JS/Python 源码串台扫描。\n",
   "notes_i18n": {
-    "zh": "v1.2.12 更新事项：\n1. 修复单区录入完成后误报中断、衣柜件数为 0 的问题：修正单区录入路径局部变量未初始化导致收尾触发异常并被误判为中断的缺陷。\n2. 分离录入阶段与收尾阶段：服装单区、全区域及妆容录入循环一结束立即关闭鼠标接管监听并锁定完成状态，保存截图、匹配与导出期间移动鼠标或按 F8 不再误判为中断（录入进行中移动鼠标或按 F8 仍保持原子中断、衣柜不改动）。\n",
-    "tw": "v1.2.12 更新事項：\n1. 修復單區錄入完成後誤報中斷、衣櫃件數為 0 的問題：修正單區錄入路徑區域變數未初始化導致收尾觸發異常並被誤判為中斷的缺陷。\n2. 分離錄入階段與收尾階段：服裝單區、全區域及妝容錄入迴圈一結束立即關閉滑鼠接管監聽並鎖定完成狀態，儲存截圖、匹配與匯出期間移動滑鼠或按 F8 不再誤判為中斷（錄入進行中移動滑鼠或按 F8 仍維持原子中斷、衣櫃不改動）。\n",
-    "en": "v1.2.12 Release Notes:\n1. Fixed single-region wardrobe capture falsely reporting an interruption with 0 items written: resolved an uninitialized local variable (`skipped_cats`) in the single-region path that threw an exception during finalization and triggered the interrupt fallback.\n2. Separated capture and finalization phases: mouse-takeover monitoring now stops and locks the completion state the moment scrolling finishes (single-region, full-region, and makeup), so moving the mouse or pressing F8 during saving/matching/export no longer falsely cancels a completed run (interrupts during active capture still remain atomic and leave your wardrobe unchanged).\n",
-    "ja": "v1.2.12 アップデート内容：\n1. 単一セクション取込完了後に誤って中断扱いとなりワードローブ件数が 0 件になる不具合を修正：単一セクション経路で未初期化のローカル変数により終了処理で例外が発生し、中断フォールバックに入っていた問題を解消しました。\n2. 取込フェーズと終了処理フェーズを分離：衣装の単一セクション・全領域およびメイクの取込ループ終了直後にマウス監視を停止して完了状態を確定するため、保存・照合・出力中のマウス移動や F8 キーで誤中断されなくなりました（取込中のマウス移動・F8 は引き続きアトミック中断となり、ワードローブは変更されません）。\n"
+    "zh": "v1.2.13 更新事项：\n1. 全面收口四语架构（简体中文 / 繁體中文 / English / 日本語），杜绝串语言：前端、后端、悬浮球、录入弹窗统一读取 `src/ui/i18n/*.json`（1067 键 100% 对齐），移除 `_BALL_I18N` 重复词典与非中文回退简中的逻辑；修正空值键（如英文分页单位）无法覆盖默认中文的问题。\n2. 修复全套平替推荐、妆容平替与搭配码展示的语言串台：分区名、平替部件名、原部件名、套装名与状态标签全部按当前界面语言与部件语言动态本地化（优先保留用户自定义命名）。\n3. 清理用户数据中的语言后缀：保存自定义搭配与复制副本不再将「（自定义）」「（副本）」拼进标题存储，改由显示层按当前语言动态渲染；旧记录读取时自动剥离迁移，用户自拟标题原样保留。\n4. 新增 `new/tools/check_i18n.py` 防回归校验脚本，覆盖语言包键一致性、英文包零中文、HTML/JS/Python 源码串台扫描。\n",
+    "tw": "v1.2.13 更新事項：\n1. 全面收口四語架構（简体中文 / 繁體中文 / English / 日本語），杜絕串語言：前端、後端、懸浮球、錄入彈窗統一讀取 `src/ui/i18n/*.json`（1067 鍵 100% 對齊），移除 `_BALL_I18N` 重複字典與非中文回退簡中的邏輯；修正空值鍵（如英文分頁單位）無法覆蓋預設中文的問題。\n2. 修復全套平替推薦、妝容平替與搭配碼展示的語言串台：分區名、平替部件名、原部件名、套裝名與狀態標籤全部依目前介面語言與部件語言動態本地化（優先保留使用者自訂命名）。\n3. 清理使用者資料中的語言後綴：儲存自訂搭配與複製副本不再將「（自訂）」「（副本）」拼進標題儲存，改由顯示層依目前語言動態渲染；舊紀錄讀取時自動剝離遷移，使用者自擬標題原樣保留。\n4. 新增 `new/tools/check_i18n.py` 防回歸校驗腳本，覆蓋語言包鍵一致性、英文包零中文、HTML/JS/Python 原始碼串台掃描。\n",
+    "en": "v1.2.13 Release Notes:\n1. Consolidated the 4-language i18n architecture (zh / tw / en / ja) to eliminate mixed-language leaks: frontend, backend, floating ball, and capture dialogs now share `src/ui/i18n/*.json` as a single source of truth (1,067 keys with 100% parity). Removed duplicate `_BALL_I18N`, eliminated non-zh fallback to Simplified Chinese, and fixed empty-string keys (e.g., English pagination unit) so they properly clear HTML defaults.\n2. Fixed mixed-language display in Full-Outfit substitutes, makeup substitutes, and outfit codes: category labels, substitute item names, target names, set names, and badges now dynamically follow the active UI language and item language (while always honoring user custom names).\n3. Stopped storing localized suffixes in user data: saving custom outfits or duplicating records no longer bakes \"(Custom)\" / \"(Copy)\" into titles; suffixes are rendered dynamically in the active UI language. Legacy saved titles are migrated automatically while preserving user-chosen names.\n4. Added `new/tools/check_i18n.py` anti-regression audit covering JSON key parity, zero CJK in `en.json`, and HTML/JS/Python leak checks.\n",
+    "ja": "v1.2.13 アップデート内容：\n1. 4言語アーキテクチャ（简体中文 / 繁體中文 / English / 日本語）を一本化し、言語の混在を解消：フロントエンド・バックエンド・フローティングボール・取込ダイアログが `src/ui/i18n/*.json`（1,067キー・完全一致）を単一ソースとして参照するよう統合。重複する `_BALL_I18N` と非中国語から簡体字へのフォールバックを削除し、空文字キー（英語ページ送り単位など）がHTMLの既定値を上書きできない不具合も修正しました。\n2. フルセット代替・メイク代替・コーデコード表示の言語混在を修正：カテゴリ名・代替パーツ名・元パーツ名・セット名・バッジを現在のUI言語およびパーツ言語に応じて動的にローカライズ（ユーザー設定のカスタム名は常に優先）。\n3. ユーザーデータ内の言語依存サフィックスを廃止：カスタムコーデ保存や複製時に「（カスタム）」「（コピー）」等をタイトルへ埋め込まず、表示時に現在の言語で付与するよう変更。既存データも読み込み時に自動移行され、ユーザー自身のタイトルは保持されます。\n4. 再発防止監査スクリプト `new/tools/check_i18n.py` を追加（キー整合性・英語パック内のCJKゼロ・HTML/JS/Python混在検出）。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "a89f056eb41d0b6b26712a102a19bc06ad3ad4e3e0e281106f4ace5d1fadc156",
+  "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "a89f056eb41d0b6b26712a102a19bc06ad3ad4e3e0e281106f4ace5d1fadc156"
+      "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.12/NIKKI++_v1.2.12_Windows.zip",
-      "sha256": "a89f056eb41d0b6b26712a102a19bc06ad3ad4e3e0e281106f4ace5d1fadc156"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/NIKKI++_v1.2.13_Windows.zip",
+      "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d"
     }
   ],
   "wincheng": {
-    "version": "1.2.12",
+    "version": "1.2.13",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "d6236d2c017a2ee19fa1fa20d9a2aa7a4860f323161e40fd2f63fb37e1a7d56a",
+    "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "d6236d2c017a2ee19fa1fa20d9a2aa7a4860f323161e40fd2f63fb37e1a7d56a"
+        "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.12/wincheng.zip",
-        "sha256": "d6236d2c017a2ee19fa1fa20d9a2aa7a4860f323161e40fd2f63fb37e1a7d56a"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/wincheng.zip",
+        "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9"
       }
     ]
   },
@@ -45,14 +45,14 @@
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.12/winshu.zip",
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/winshu.zip",
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       }
     ]
   },
-  "version": "1.2.12",
-  "latest_version": "1.2.12",
+  "version": "1.2.13",
+  "latest_version": "1.2.13",
   "latest_data_version": "3.0.4",
-  "full_sha256": "a89f056eb41d0b6b26712a102a19bc06ad3ad4e3e0e281106f4ace5d1fadc156",
-  "updated_at": "2026-12-23T12:24:31+00:00"
+  "full_sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d",
+  "updated_at": "2026-12-23T14:37:03+00:00"
 }

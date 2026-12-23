@@ -88,7 +88,9 @@ from core.i18n import (
     detect_system_language,
     get_active_ui_lang,
     get_item_locale_manager,
+    get_ui_bundle_strings,
     normalize_lang_code,
+    t_ui,
     set_active_ui_lang,
     ui_text as _core_ui_text,
 )
@@ -1925,12 +1927,16 @@ class Nikki5App:
 
         self.store = _WardrobeStore()
         self.makeup_store = _MakeupStore()
+        self.warehouse_store = _WarehouseStore()
         self.outfit_analyzer = OutfitCodeAnalyzer(
-            self.store, self.makeup_store, lang_getter=self.effective_item_lang
+            self.store,
+            self.makeup_store,
+            lang_getter=self.effective_item_lang,
+            ui_lang_getter=self._get_ui_lang,
+            custom_names_getter=lambda: self.warehouse_store.get_user_meta().get("custom_names") or {},
         )
         self.recommender = SubstituteRecommender(self.store)
         self.makeup_recommender = MakeupSubstituteRecommender(self.makeup_store)
-        self.warehouse_store = _WarehouseStore()
         self.appearance = self._load_appearance()
         self.app_settings = self._load_app_settings()
         set_active_ui_lang(self.app_settings.get("ui_language"))
@@ -2147,23 +2153,7 @@ class Nikki5App:
 
     def get_i18n_bundle(self, lang: str = "") -> dict[str, Any]:
         target = normalize_lang_code(lang or self.app_settings.get("ui_language"), "zh")
-        i18n_dir = UI_DIR / "i18n"
-        zh_path = i18n_dir / "zh.json"
-        bundle: dict[str, Any] = {}
-        if zh_path.is_file():
-            try:
-                bundle = json.loads(zh_path.read_text(encoding="utf-8"))
-            except Exception:
-                bundle = {}
-        if target != "zh":
-            tp = i18n_dir / f"{target}.json"
-            if tp.is_file():
-                try:
-                    over = json.loads(tp.read_text(encoding="utf-8"))
-                    if isinstance(over, dict):
-                        bundle.update(over)
-                except Exception:
-                    pass
+        bundle: dict[str, Any] = get_ui_bundle_strings(target)
         loc_m = get_item_locale_manager()
         return {
             "ok": True,
@@ -2489,7 +2479,7 @@ class Nikki5App:
                 close_fds=True,
             )
         except Exception as exc:
-            return {"ok": False, "error": f"自动重启失败：{exc}"}
+            return {"ok": False, "error": t_ui("err.restart_failed", err=exc)}
 
         def _close_later() -> None:
             time.sleep(0.35)
@@ -2513,13 +2503,13 @@ class Nikki5App:
                 self._push_stats()
             return res
         except Exception as exc:
-            return {"ok": False, "error": f"重新匹配失败：{exc}"}
+            return {"ok": False, "error": t_ui("err.rematch_failed", err=exc)}
         finally:
             self.busy = False
 
     def rematch_unmatched_makeups(self) -> dict[str, Any]:
         if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
-            return {"ok": False, "error": "当前正在进行录入或匹配任务，请稍后再试"}
+            return {"ok": False, "error": t_ui("err.busy_task")}
         self.makeup_busy = True
         try:
             res = rematch_unmatched_makeups()
@@ -2528,7 +2518,7 @@ class Nikki5App:
                 self._push_stats()
             return res
         except Exception as exc:
-            return {"ok": False, "error": f"妆容重新匹配失败：{exc}"}
+            return {"ok": False, "error": t_ui("err.mk_rematch_failed", err=exc)}
         finally:
             self.makeup_busy = False
 
@@ -3243,11 +3233,11 @@ class Nikki5App:
     def save_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if not isinstance(payload, dict):
-                return {"ok": False, "error": "参数格式无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             raw_code = str(payload.get("code") or "")
             code = extract_share_code(raw_code)
             if not code:
-                return {"ok": False, "error": "未识别到有效搭配码"}
+                return {"ok": False, "error": t_ui("err.invalid_code")}
             analysis = payload.get("analysis")
             if not isinstance(analysis, dict) or not analysis.get("ok"):
                 analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
@@ -3259,7 +3249,7 @@ class Nikki5App:
 
     def list_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
         try:
-            return self.warehouse_store.list_outfit_codes(search=search, analyzer=self.outfit_analyzer)
+            return self.warehouse_store.list_outfit_codes(search=search, analyzer=self.outfit_analyzer, item_lang=self.effective_item_lang())
         except Exception as exc:
             return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
 
@@ -3278,11 +3268,11 @@ class Nikki5App:
     def save_custom_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if not isinstance(payload, dict):
-                return {"ok": False, "error": "参数格式无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             source_code = str(payload.get("code") or payload.get("source_code") or "")
             code = extract_share_code(source_code) or source_code.strip()
             if not code:
-                return {"ok": False, "error": "缺少有效原搭配码"}
+                return {"ok": False, "error": t_ui("err.missing_source_code")}
             analysis = payload.get("analysis")
             if not isinstance(analysis, dict) or not analysis.get("ok"):
                 analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
@@ -3303,7 +3293,7 @@ class Nikki5App:
 
     def list_custom_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
         try:
-            return self.warehouse_store.list_custom_outfit_codes(search=search, analyzer=self.outfit_analyzer)
+            return self.warehouse_store.list_custom_outfit_codes(search=search, analyzer=self.outfit_analyzer, item_lang=self.effective_item_lang())
         except Exception as exc:
             return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
 
@@ -3674,7 +3664,7 @@ class Nikki5App:
     def save_warehouse_outfit_code_edits(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if not isinstance(payload, dict):
-                return {"ok": False, "error": "参数格式无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             return self.warehouse_store.save_outfit_code_edits(
                 kind=str(payload.get("kind") or "codes"),
                 rec_id=str(payload.get("rec_id") or payload.get("id") or ""),
@@ -3688,14 +3678,14 @@ class Nikki5App:
     def create_warehouse_part_state(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if not isinstance(payload, dict):
-                return {"ok": False, "error": "参数格式无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             cid = str(payload.get("cloth_id") or "").strip()
             if not cid:
-                return {"ok": False, "error": "缺少部件 ID"}
+                return {"ok": False, "error": t_ui("err.missing_part_id")}
             self.store.reload(force=False)
             full = self.store.all_by_id.get(cid)
             if not full:
-                return {"ok": False, "error": "未找到该部件"}
+                return {"ok": False, "error": t_ui("err.part_not_found")}
             meta = self.warehouse_store.get_user_meta()
             cn_cloth = (meta.get("custom_names") or {}).get("cloth") or {}
             base_name = str(payload.get("base_display_name") or "").strip() or str(cn_cloth.get(cid) or full.get("name") or cid)
@@ -3878,7 +3868,7 @@ class Nikki5App:
     def set_account_pref(self, key: str, value: bool) -> dict[str, Any]:
         k = str(key or "").strip()
         if k not in self._ALLOWED_PREF_KEYS:
-            return {"ok": False, "error": "不支持的偏好键"}
+            return {"ok": False, "error": t_ui("err.unsupported_pref")}
         cur = self.get_account_prefs()["prefs"]
         cur[k] = bool(value)
         ap = get_account_paths()
@@ -4093,16 +4083,16 @@ class Nikki5App:
             uid = str(payload.get("uid") or "").strip()
             action = str(payload.get("action") or "").strip()
             if not uid or action not in ("ignore", "assign"):
-                return {"ok": False, "error": "参数无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             ap = get_account_paths()
             if not ap.unmatched_json.is_file():
-                return {"ok": False, "error": "未找到未匹配记录"}
+                return {"ok": False, "error": t_ui("err.unmatched_not_found")}
             udata = json.loads(ap.unmatched_json.read_text(encoding="utf-8"))
             prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
             u_items = list(udata.get("items", [])) if isinstance(udata, dict) else []
             target = next((x for x in u_items if isinstance(x, dict) and str(x.get("id")) == uid), None)
             if not target:
-                return {"ok": False, "error": "该未匹配记录已不存在"}
+                return {"ok": False, "error": t_ui("err.unmatched_missing")}
 
             self.store.reload(force=True)
             account_items = self._load_wardrobe_dict(ap)
@@ -4111,7 +4101,7 @@ class Nikki5App:
                 cid = str(payload.get("cloth_id") or "").strip()
                 base_cloth = self.store.all_by_id.get(cid)
                 if not base_cloth:
-                    return {"ok": False, "error": "未在总库中找到指定服装"}
+                    return {"ok": False, "error": t_ui("err.cloth_not_in_catalog")}
                 prev_it = account_items.get(cid)
                 glow = bool(payload.get("glowed_up", False)) or (bool(prev_it.get("glowed_up")) if prev_it else False)
                 evo = max(
@@ -4143,16 +4133,16 @@ class Nikki5App:
             uid = str(payload.get("uid") or "").strip()
             action = str(payload.get("action") or "").strip()
             if not uid or action not in ("ignore", "assign"):
-                return {"ok": False, "error": "参数无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             ap = get_account_paths()
             if not ap.unmatched_makeups_json.is_file():
-                return {"ok": False, "error": "未找到妆容未匹配记录"}
+                return {"ok": False, "error": t_ui("err.mk_unmatched_not_found")}
             udata = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
             prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
             u_items = list(udata.get("items", [])) if isinstance(udata, dict) else []
             target = next((x for x in u_items if isinstance(x, dict) and str(x.get("id")) == uid), None)
             if not target:
-                return {"ok": False, "error": "该未匹配记录已不存在"}
+                return {"ok": False, "error": t_ui("err.unmatched_missing")}
 
             self.makeup_store.reload(force=True)
             account_items = self._load_makeups_dict(ap)
@@ -4161,7 +4151,7 @@ class Nikki5App:
                 mid = str(payload.get("makeup_id") or "").strip()
                 mk_info = self.makeup_store.all_by_id.get(mid)
                 if not mk_info:
-                    return {"ok": False, "error": "未在妆容总库中找到指定妆容"}
+                    return {"ok": False, "error": t_ui("err.mk_not_in_catalog")}
                 entry = dict(account_items.get(mid) or mk_info)
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
@@ -4485,7 +4475,7 @@ class Nikki5App:
             sid = str(suit_id or "").strip()
             suit = next((s for s in self.store.suits_list if str(s.get("id") or "") == sid), None)
             if not suit:
-                return {"ok": False, "error": "未找到该套装"}
+                return {"ok": False, "error": t_ui("err.suit_not_found")}
             loc = get_item_locale_manager()
             lang = self.effective_item_lang()
             parts = [str(p) for p in (suit.get("piece_ids") or suit.get("cloth_ids") or []) if p]
@@ -4534,7 +4524,7 @@ class Nikki5App:
             sid = str(payload.get("suit_id") or "").strip()
             pieces_in = payload.get("pieces") or []
             if not isinstance(pieces_in, list):
-                return {"ok": False, "error": "参数无效"}
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             self.store.reload(force=True)
             ap = get_account_paths()
             account_items = self._load_wardrobe_dict(ap)
@@ -4569,7 +4559,7 @@ class Nikki5App:
                 "ok": True,
                 "changed": changed,
                 "detail": detail,
-                "message": f"已批量更新套装录入状态（{changed} 件）",
+                "message": t_ui("err.suit_batch_updated", n=changed),
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -4583,7 +4573,7 @@ class Nikki5App:
             self.store.reload(force=True)
             base_cloth = self.store.all_by_id.get(cid)
             if not base_cloth:
-                return {"ok": False, "error": "未在总库中找到该服装"}
+                return {"ok": False, "error": t_ui("err.cloth_not_in_catalog")}
             ap = get_account_paths()
             account_items = self._load_wardrobe_dict(ap)
             if not owned:
@@ -4609,7 +4599,7 @@ class Nikki5App:
             self.makeup_store.reload(force=True)
             mk_info = self.makeup_store.all_by_id.get(mid)
             if not mk_info:
-                return {"ok": False, "error": "未在妆容总库中找到该妆容"}
+                return {"ok": False, "error": t_ui("err.mk_not_in_catalog")}
             ap = get_account_paths()
             account_items = self._load_makeups_dict(ap)
             if not owned:
@@ -4638,15 +4628,24 @@ class Nikki5App:
     ) -> dict[str, Any]:
         try:
             if not isinstance(target_item, dict):
-                return {"ok": False, "error": "目标部件数据无效", "items": []}
+                return {"ok": False, "error": t_ui("err.invalid_target_item"), "items": []}
             if target_item.get("is_makeup"):
                 k = int(top_k) if top_k is not None else int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3)
                 mk_weights = self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)
-                return self.makeup_recommender.recommend(target_item=target_item, top_k=k, weights=mk_weights)
+                cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
+                return self.makeup_recommender.recommend(
+                    target_item=target_item,
+                    top_k=k,
+                    weights=mk_weights,
+                    item_lang=self.effective_item_lang(),
+                    ui_lang=self._get_ui_lang(),
+                    custom_names=cn,
+                )
             k = int(top_k) if top_k is not None else int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 5)
             weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
             outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
             allow_cross = bool(self.app_settings.get("allow_cross_category", True))
+            cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
             return self.recommender.recommend(
                 target_item=target_item,
                 top_k=k,
@@ -4655,9 +4654,12 @@ class Nikki5App:
                 refresh_seed=int(refresh_seed or 0),
                 allow_cross=allow_cross,
                 partner_item=partner_item if isinstance(partner_item, dict) else None,
+                item_lang=self.effective_item_lang(),
+                ui_lang=self._get_ui_lang(),
+                custom_names=cn,
             )
         except Exception as exc:
-            return {"ok": False, "error": f"平替计算异常：{exc}", "items": []}
+            return {"ok": False, "error": t_ui("err.sub_calc_failed", err=exc), "items": []}
 
     def recommend_full_outfit(
         self,
@@ -4670,6 +4672,7 @@ class Nikki5App:
             weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
             outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
             allow_cross = bool(self.app_settings.get("allow_cross_category", True))
+            cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
             return self.recommender.recommend_full_outfit(
                 clothes_items=clothes_items or [],
                 weights=weights,
@@ -4679,9 +4682,12 @@ class Nikki5App:
                 makeup_items=makeup_items or [],
                 makeup_recommender=self.makeup_recommender,
                 mode=str(mode or "aggressive"),
+                item_lang=self.effective_item_lang(),
+                ui_lang=self._get_ui_lang(),
+                custom_names=cn,
             )
         except Exception as exc:
-            return {"ok": False, "error": f"全套方案计算异常：{exc}", "plan_items": []}
+            return {"ok": False, "error": t_ui("err.full_plan_failed", err=exc), "plan_items": []}
 
     def get_accounts(self) -> dict[str, Any]:
         return _acc_list_with_stats()
@@ -4691,7 +4697,7 @@ class Nikki5App:
 
     def switch_account(self, account_id: str) -> dict[str, Any]:
         if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
-            return {"ok": False, "error": "当前有录入、匹配或更新任务在运行，完成后再切换账号"}
+            return {"ok": False, "error": t_ui("err.busy_switch_account")}
         res = _acc_switch(account_id)
         if not res.get("ok"):
             return res
@@ -4712,7 +4718,7 @@ class Nikki5App:
 
     def delete_account(self, account_id: str) -> dict[str, Any]:
         if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
-            return {"ok": False, "error": "当前有录入、匹配或更新任务在运行，完成后再删除账号"}
+            return {"ok": False, "error": t_ui("err.busy_delete_account")}
         res = _acc_delete(account_id)
         if not res.get("ok"):
             return res
@@ -4740,13 +4746,13 @@ class Nikki5App:
 
     def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
         if self.makeup_capture.is_running() or self.makeup_busy:
-            return {"ok": False, "message": "当前有妆容录入或匹配任务正在进行，请完成后再清理。"}
+            return {"ok": False, "message": t_ui("err.clean_mk_busy")}
         cap_dir = get_account_paths().captures_makeup_dir
         if not cap_dir.exists():
-            return {"ok": False, "message": "暂无任何妆容录入数据。"}
+            return {"ok": False, "message": t_ui("err.clean_mk_none")}
         dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
-            return {"ok": False, "message": "当前仅有一份最新妆容录入，无需清理。"}
+            return {"ok": False, "message": t_ui("err.clean_mk_only_one")}
         latest = dirs[-1]
         removed = 0
         for d in dirs[:-1]:
@@ -4838,13 +4844,13 @@ class Nikki5App:
 
     def preview_cleanup_old_captures(self) -> dict[str, Any]:
         if self.capture.is_running() or self.busy:
-            return {"can_clean": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
+            return {"can_clean": False, "message": t_ui("err.clean_busy")}
         cap_dir = get_account_paths().captures_dir
         if not cap_dir.exists():
-            return {"can_clean": False, "message": "暂无任何录入数据。"}
+            return {"can_clean": False, "message": t_ui("err.clean_none")}
         dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
-            return {"can_clean": False, "message": "当前仅有一份最新录入数据，无需清理。"}
+            return {"can_clean": False, "message": t_ui("err.clean_only_one")}
         return {
             "can_clean": True,
             "latest": dirs[-1].name,
@@ -4853,13 +4859,13 @@ class Nikki5App:
 
     def execute_cleanup_old_captures(self) -> dict[str, Any]:
         if self.capture.is_running() or self.busy:
-            return {"ok": False, "message": "当前有录入或匹配任务正在进行，请完成后再清理。"}
+            return {"ok": False, "message": t_ui("err.clean_busy")}
         cap_dir = get_account_paths().captures_dir
         if not cap_dir.exists():
-            return {"ok": False, "message": "暂无任何录入数据。"}
+            return {"ok": False, "message": t_ui("err.clean_none")}
         dirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
         if len(dirs) <= 1:
-            return {"ok": False, "message": "当前仅有一份最新录入数据，无需清理。"}
+            return {"ok": False, "message": t_ui("err.clean_only_one")}
         latest = dirs[-1]
         old_dirs = dirs[:-1]
         removed = 0

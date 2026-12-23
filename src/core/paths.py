@@ -16,6 +16,7 @@ else:
     )
 
 DATA_DIR = ROOT_DIR / "data"
+UI_DIR = ROOT_DIR / "ui"
 ASSETS_DIR = ROOT_DIR / "assets"
 APP_ICON_ICO = ASSETS_DIR / "app_icon.ico"
 APP_ICON_PNG = ASSETS_DIR / "app_icon.png"

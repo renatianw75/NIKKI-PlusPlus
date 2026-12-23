@@ -1,3 +1,7 @@
+v1.2.12 Release Notes:
+1. Fixed single-region wardrobe capture falsely reporting an interruption with 0 items written: resolved an uninitialized local variable (`skipped_cats`) in the single-region path that threw an exception during finalization and triggered the interrupt fallback.
+2. Separated capture and finalization phases: mouse-takeover monitoring now stops and locks the completion state the moment scrolling finishes (single-region, full-region, and makeup), so moving the mouse or pressing F8 during saving/matching/export no longer falsely cancels a completed run (interrupts during active capture still remain atomic and leave your wardrobe unchanged).
+
 v1.2.11 Release Notes:
 1. Completed 4-language localization (zh / tw / en / ja) for the entire floating-ball capture flow: region selection banner, start confirmation dialog, floating-ball recording state labels, category display names, and clothes/makeup capture & live-match notifications now all follow the active UI language.
 2. Fixed the floating-ball mini progress window staying stuck or reappearing after interrupting capture: added generation guards to drop stale callbacks, moved hide calls into `finally` blocks so exceptions still close the window, and added click-to-dismiss plus a 5-second fallback auto-hide.

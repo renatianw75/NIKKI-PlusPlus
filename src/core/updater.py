@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.12"
+APP_VERSION = "1.2.13"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -230,9 +230,9 @@ def _open_url_resilient(
                         if total > 0:
                             pct = min(99, int(got * 100 / total))
                             total_mb = total / (1024 * 1024)
-                            progress_cb("downloading", pct, f"下载中 {pct}% ({got_mb:.1f}/{total_mb:.1f} MB)")
+                            progress_cb("downloading", pct, t_ui("upd.dl_pct", pct=pct, got=f"{got_mb:.1f}", total=f"{total_mb:.1f}"))
                         else:
-                            progress_cb("downloading", 0, f"下载中 {got_mb:.1f} MB")
+                            progress_cb("downloading", 0, t_ui("upd.dl_mb", got=f"{got_mb:.1f}"))
                 return bytes(buf)
         except Exception as exc:
             last_exc = exc
@@ -378,7 +378,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
         "configured": bool(GITHUB_MANIFEST_URL.strip() or R2_MANIFEST_URL.strip()),
         "has_update": False,
         "status": "up_to_date",
-        "label": "已是最新",
+        "label": t_ui("upd.label_latest"),
         "app_version": APP_VERSION,
         "data_version": local_data_ver,
         "latest_version": APP_VERSION,
@@ -467,7 +467,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
             {
                 "has_update": has_update,
                 "status": "update_available" if has_update else "up_to_date",
-                "label": "需要更新（点击）" if has_update else "已是最新",
+                "label": t_ui("upd.label_available") if has_update else t_ui("upd.label_latest"),
                 "latest_version": latest_app,
                 "latest_data_version": latest_data,
                 "package_url": pkg_url,
@@ -478,7 +478,7 @@ def check_for_updates(enabled: bool = True, timeout: float = 8.0, lang: str = "z
                 "sha256": sha,
                 "notes": notes,
                 "manifest_source": _LAST_MANIFEST_SOURCE,
-                "message": "发现新版本，点击即可更新" if has_update else "当前已是最新版本",
+                "message": t_ui("upd.msg_available") if has_update else t_ui("upd.msg_latest"),
             }
         )
         return base
@@ -554,7 +554,7 @@ def apply_update(
             seen_urls.add(fb_url)
 
     if not candidates:
-        return {"ok": False, "error": "暂未配置远程更新仓库地址"}
+        return {"ok": False, "error": t_ui("upd.err_no_repo")}
     # 若检测阶段已判定 GitHub 不可达并转由 R2 检出，则下载阶段直接优先 R2 线路，节省超时等待
     if _LAST_MANIFEST_SOURCE == "r2":
         r2_cands = [c for c in candidates if "dl.120655.xyz" in c[0].lower()]
@@ -568,24 +568,24 @@ def apply_update(
             try:
                 if progress_cb:
                     if idx == 0:
-                        progress_cb("connecting", 0, "连接更新源...")
+                        progress_cb("connecting", 0, t_ui("upd.connecting"))
                     else:
-                        progress_cb("connecting", 0, "主线路不可用，切换备用线路...")
+                        progress_cb("connecting", 0, t_ui("upd.switching_mirror"))
                 req = urllib.request.Request(cand_url, headers={"User-Agent": f"NIKKI++/{APP_VERSION}"})
                 data = _open_url_resilient(req, timeout=timeout, progress_cb=progress_cb)
                 if progress_cb:
-                    progress_cb("verifying", 100, "校验更新包...")
+                    progress_cb("verifying", 100, t_ui("upd.verifying"))
                 if cand_sha:
                     actual = hashlib.sha256(data).hexdigest().lower()
                     if actual != cand_sha:
-                        raise ValueError("更新包校验失败（SHA256 不匹配）")
+                        raise ValueError(t_ui("upd.err_sha"))
                 blob = data
                 break
             except Exception as exc:
                 last_err = exc
                 continue
         if blob is None:
-            return {"ok": False, "error": "更新失败，所有更新线路暂时不可用"}
+            return {"ok": False, "error": t_ui("upd.err_all_mirrors")}
 
         updated_files = 0
         skipped_protected = 0
@@ -661,7 +661,7 @@ def apply_update(
                         now = time.monotonic()
                         if now - last_emit >= 0.15 or idx == total_members:
                             last_emit = now
-                            progress_cb("staging", int(idx * 40 / total_members), f"正在校验并暂存更新文件 {idx}/{total_members}")
+                            progress_cb("staging", int(idx * 40 / total_members), t_ui("upd.staging", cur=idx, total=total_members))
 
             # 所有文件已解压并通过 CRC 校验后才开始替换；跳过未变更文件，避免无意义触碰运行中资源。
             for idx, (_, rel) in enumerate(safe_members, start=1):
@@ -676,7 +676,7 @@ def apply_update(
                         pass
                     if progress_cb:
                         pct = 40 + int(idx * 60 / max(1, len(safe_members)))
-                        progress_cb("extracting", pct, f"正在安全替换更新文件 {pct}%")
+                        progress_cb("extracting", pct, t_ui("upd.extracting", pct=pct))
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 backup = None
@@ -719,7 +719,7 @@ def apply_update(
                 updated_files += 1
                 if progress_cb:
                     pct = 40 + int(idx * 60 / max(1, len(safe_members)))
-                    progress_cb("extracting", pct, f"正在安全替换更新文件 {pct}%")
+                    progress_cb("extracting", pct, t_ui("upd.extracting", pct=pct))
         except Exception:
             # 发生磁盘错误或文件占用时，按相反顺序恢复已替换文件。
             for target, backup, old_path_created in reversed(applied):
@@ -765,10 +765,10 @@ def apply_update(
             except Exception:
                 pass
         if progress_cb:
-            progress_cb("done", 100, "更新完成")
+            progress_cb("done", 100, t_ui("upd.done"))
         msg = f"更新已完成（已更新 {updated_files} 个文件，已保留全部个人数据与设置）"
         if replaced_locked > 0:
-            msg += "；主程序已更新，请重启 NIKKI++ 生效"
+            msg += t_ui("upd.done_restart")
         return {
             "ok": True,
             "updated_files": updated_files,
@@ -777,7 +777,7 @@ def apply_update(
             "message": msg,
         }
     except Exception:
-        return {"ok": False, "error": "更新失败，文件暂时无法安全应用；请重试或使用完整安装包。"}
+        return {"ok": False, "error": t_ui("upd.err_apply")}
 
 
 def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
@@ -873,7 +873,7 @@ def export_personal_data(
 
     acc, files = _collect_account_files(account_id=account_id)
     if not acc:
-        from .i18n import ui_text
+        from .i18n import t_ui, ui_text
         return {
             "ok": False,
             "error": ui_text(
@@ -1067,7 +1067,7 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
 
     created_res = _acc.create_account(name=raw_name, region=raw_region)
     if not created_res.get("ok") or not created_res.get("created_id"):
-        return {"ok": False, "error": created_res.get("error") or "创建新账号失败"}
+        return {"ok": False, "error": created_res.get("error") or t_ui("err.create_account_failed")}
 
     new_id = str(created_res["created_id"])
     ap = _acc.get_account_paths(new_id)

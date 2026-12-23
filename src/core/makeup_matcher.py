@@ -173,7 +173,7 @@ def build_or_load_makeup_cache(
     by_id = {str(x["id"]): x for x in catalog}
     webp_map = {s for s in list_image_stems("makeups") if s in by_id}
     if not webp_map:
-        raise RuntimeError(f"妆容图标为空：{IMAGES_MAKEUPS_DIR}，请先同步妆容总库。")
+        raise RuntimeError(t_ui("match.mk_err_images_empty", path=IMAGES_MAKEUPS_DIR))
 
     if MAKEUP_CACHE_PATH.exists() and not rebuild:
         try:
@@ -290,10 +290,10 @@ def detect_makeup_session_columns(cap_dir: Path) -> list[tuple[int, int]] | None
 def find_latest_makeup_capture_dir() -> Path:
     cap_root = get_account_paths().captures_makeup_dir
     if not cap_root.exists():
-        raise RuntimeError(f"未找到妆容录入目录：{cap_root}，请先点击悬浮星「妆容录入」。")
+        raise RuntimeError(t_ui("match.mk_err_no_cap_dir", path=cap_root))
     dirs = [d for d in cap_root.iterdir() if d.is_dir()]
     if not dirs:
-        raise RuntimeError("当前账号暂无妆容录入会话，请先进行妆容录入。")
+        raise RuntimeError(t_ui("match.mk_err_no_session"))
     return sorted(dirs)[-1]
 
 
@@ -498,9 +498,9 @@ def run_makeup_match(
 ) -> dict[str, Any]:
     t0 = time.time()
     if not MAKEUP_CATALOG_JSON.exists():
-        raise RuntimeError("缺少妆容总库 data/makeup_catalog.json，请先运行妆容总库同步。")
+        raise RuntimeError(t_ui("match.mk_err_missing_catalog"))
     if progress_cb:
-        progress_cb(5.0, "正在加载 48×48 高精妆容总库缓存...")
+        progress_cb(5.0, t_ui("match.mk_loading_cache"))
 
     catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
     by_id = {str(x["id"]): x for x in catalog}
@@ -522,7 +522,7 @@ def run_makeup_match(
         if imgs:
             tasks.append((sub, imgs))
     if not tasks:
-        raise RuntimeError("该妆容录入会话内未找到有效截图。")
+        raise RuntimeError(t_ui("match.mk_err_no_shots"))
 
     total_pages = max(sum(len(im) for _, im in tasks), 1)
     done_pages = 0
@@ -590,7 +590,7 @@ def run_makeup_match(
                 done_pages += 1
                 if progress_cb:
                     pct = 15.0 + 80.0 * (done_pages / total_pages)
-                    progress_cb(pct, f"高精匹配妆容 [{det_cat or cat_label}] · {done_pages}/{total_pages} 屏")
+                    progress_cb(pct, t_ui("match.mk_matching_cat", cat=det_cat or cat_label, cur=done_pages, total=total_pages))
 
         return {"scanned": scanned, "matches": matches, "unmatched": unmatched}
 
@@ -599,7 +599,7 @@ def run_makeup_match(
 
     summary = _export_makeup_results(cap_dir.name, fres, by_id, time.time() - t0, protect_empty=False)
     if progress_cb and summary:
-        progress_cb(100.0, f"妆容匹配完成：共 {summary['matched_makeups_count']} 件（未匹配 {summary['unmatched_count']} 张）")
+        progress_cb(100.0, t_ui("match.mk_done", cnt=summary["matched_makeups_count"], um=summary["unmatched_count"]))
     return summary or {}
 
 
@@ -990,19 +990,19 @@ def rematch_unmatched_makeups(
     t0 = time.time()
     ap = get_account_paths()
     if not ap.unmatched_makeups_json.is_file():
-        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的妆容截图"}
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": t_ui("match.mk_no_unmatched")}
 
     try:
         udata = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
     except Exception as exc:
-        return {"ok": False, "error": f"读取未匹配妆容记录失败：{exc}"}
+        return {"ok": False, "error": t_ui("match.mk_err_read_unmatched", err=exc)}
 
     prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
     unmatched_items: list[dict[str, Any]] = (
         list(udata.get("items", [])) if isinstance(udata, dict) else (list(udata) if isinstance(udata, list) else [])
     )
     if not unmatched_items:
-        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的妆容截图"}
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": t_ui("match.mk_no_unmatched")}
 
     catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
     by_id = {str(x["id"]): x for x in catalog}

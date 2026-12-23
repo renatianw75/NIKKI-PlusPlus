@@ -14,7 +14,7 @@ from typing import Any
 
 from .accounts import get_account_paths, get_active_account_region, region_to_cluster
 from .gallery import TIER_RULES, format_rarity, format_tags, is_tier_unlocked
-from .i18n import get_item_locale_manager, normalize_lang_code, ui_text
+from .i18n import get_active_ui_lang, get_item_locale_manager, normalize_lang_code, t_ui, ui_text
 from .image_pack import has_image
 from .paths import (
     ICON_INDEX_JSON,
@@ -205,13 +205,13 @@ def extract_share_code(raw_text: str) -> str | None:
 def decode_share_code_id(code: str) -> str:
     """将搭配码通过自定义 Base62 字母表解码为 OSS 对象 ID。"""
     if not SHARE_CODE_FULL_RE.fullmatch(code):
-        raise ValueError(f"搭配码格式无效：{code}")
+        raise ValueError(t_ui("oc.err_invalid_format", code=code))
 
     obj_id = 0
     for ch in code[1:-1]:
         digit = SHARE_CODE_ALPHABET.find(ch)
         if digit < 0:
-            raise ValueError(f"搭配码包含非法字符：{ch}")
+            raise ValueError(t_ui("oc.err_illegal_char", ch=ch))
         obj_id = obj_id * 62 + digit
     return str(obj_id)
 
@@ -229,24 +229,24 @@ def parse_native_outfit_payload(text: str) -> Any:
             return "{" if token == "[:" else token
         if token in ("]", "}"):
             if not stack:
-                raise ValueError("原生数据括号不匹配（多余闭合符）")
+                raise ValueError(t_ui("oc.err_bracket_extra"))
             opening = stack.pop()
             if token == "]" and opening in ("[", "[:"):
                 return "}" if opening == "[:" else "]"
             if token == "}" and opening == "{":
                 return "}"
-            raise ValueError(f"原生数据括号不匹配：{opening} 与 {token}")
+            raise ValueError(t_ui("oc.err_bracket_mismatch", opening=opening, token=token))
         if stack and stack[-1] == "[:":
             return f'"{token[:-1].strip()}":'
         return token
 
     converted = _NATIVE_TOKEN_RE.sub(_replace, text)
     if stack:
-        raise ValueError("原生数据括号未闭合")
+        raise ValueError(t_ui("oc.err_bracket_unclosed"))
     try:
         return json.loads(converted)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"搭配数据 JSON 解析失败：{exc}") from exc
+        raise ValueError(t_ui("oc.err_json_parse", err=exc)) from exc
 
 
 def _open_url_smart(req: urllib.request.Request, timeout: float = 8.0) -> bytes:
@@ -266,7 +266,7 @@ def _open_url_smart(req: urllib.request.Request, timeout: float = 8.0) -> bytes:
             last_exc = exc
     if last_exc is not None:
         raise last_exc
-    raise RuntimeError("网络请求失败")
+    raise RuntimeError(t_ui("oc.err_network"))
 
 
 def _find_cached_outfit_file(cache_dir: Path | None, code: str) -> tuple[Path | None, str]:
@@ -337,10 +337,8 @@ def fetch_outfit_payload(
         ex.shutdown(wait=False, cancel_futures=True)
 
     if winner is None:
-        detail = " / ".join(errors) if errors else "无可用线路"
-        raise RuntimeError(
-            f"未找到搭配码 {code} 对应的云端数据（已并发检查全服均未命中或已失效：{detail}）。"
-        )
+        detail = " / ".join(errors) if errors else "HTTP 404"
+        raise RuntimeError(t_ui("oc.err_not_found_cloud", code=code, detail=detail))
 
     code_server, raw_text, parsed = winner
 
@@ -583,7 +581,7 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                     special_by_item[item_id] = True
                     added = _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, "特效调色")
                     if not added:
-                        _add_note(item_id, "含特效自定义调色（需满进解锁）")
+                        _add_note(item_id, t_ui("oc.dye_special_effect"))
                 else:
                     _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, f"扩展区{ftag}")
                     tex_id = core.get("TextureID") or core.get("texture_id")
@@ -612,7 +610,7 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                 continue
             if diy.get("special_effect") or diy.get("specialEffect"):
                 special_by_item[item_id] = True
-                _add_note(item_id, "含特效自定义调色（需满进解锁）")
+                _add_note(item_id, t_ui("oc.dye_special_effect"))
             raw_od = diy.get("outfit_dye") or diy.get("outfitDye")
             if isinstance(raw_od, list):
                 parsed_od: list[tuple[int, int, int, str]] = []
@@ -825,11 +823,15 @@ class OutfitCodeAnalyzer:
         makeup_store: Any,
         cache_dir: Path | None = OUTFIT_CODE_CACHE_DIR,
         lang_getter: Any = None,
+        ui_lang_getter: Any = None,
+        custom_names_getter: Any = None,
     ) -> None:
         self.wardrobe_store = wardrobe_store
         self.makeup_store = makeup_store
         self.cache_dir = cache_dir
         self._lang_getter = lang_getter
+        self._ui_lang_getter = ui_lang_getter
+        self._custom_names_getter = custom_names_getter
         self._icon_index: dict[str, dict[str, Any]] = {}
         self._palettes_by_id: dict[int, dict[str, Any]] = {}
         self._static_loaded = False
@@ -838,10 +840,28 @@ class OutfitCodeAnalyzer:
     def _cur_lang(self) -> str:
         if callable(self._lang_getter):
             try:
-                return normalize_lang_code(self._lang_getter(), "zh")
+                return normalize_lang_code(self._lang_getter(), "en")
             except Exception:
                 pass
-        return "zh"
+        return get_active_ui_lang()
+
+    def _cur_ui_lang(self) -> str:
+        if callable(self._ui_lang_getter):
+            try:
+                return normalize_lang_code(self._ui_lang_getter(), "en")
+            except Exception:
+                pass
+        return get_active_ui_lang()
+
+    def _cur_custom_names(self) -> dict[str, dict[str, str]]:
+        if callable(self._custom_names_getter):
+            try:
+                cn = self._custom_names_getter()
+                if isinstance(cn, dict):
+                    return cn
+            except Exception:
+                pass
+        return {}
 
     def reload_static(self) -> None:
         with self._lock:
@@ -901,7 +921,7 @@ class OutfitCodeAnalyzer:
         """解析搭配码并返回 Box1（搭配码自身详情）与 Box2（个人衣柜/妆容匹配）结构化结果。"""
         code = extract_share_code(raw_text)
         if not code:
-            raise ValueError("未识别到有效搭配码")
+            raise ValueError(t_ui("err.invalid_code"))
 
         obj_id, _raw, parsed, from_cache, code_server = fetch_outfit_payload(
             code, cache_dir=self.cache_dir, force_refresh=force_refresh
@@ -1041,13 +1061,13 @@ class OutfitCodeAnalyzer:
         }
 
     def _suggest_title(self, code: str, clothes_items: list[dict[str, Any]]) -> str:
-        # 优先取连衣裙、上衣或发型的名称/套装名作为默认可读标题
+        # 优先取连衣裙、上衣或发型的名称/套装名作为干净默认标题（不拼接语言后缀）
         for pref_ct in (90, 30, 10):
             for it in clothes_items:
                 if it.get("cloth_type") == pref_ct and it.get("found"):
                     suit = it.get("suit_name")
-                    return f"{suit} · 搭配" if suit else f"{it['name']} · 搭配"
-        return f"搭配 {code}"
+                    return str(suit) if suit else str(it["name"])
+        return code
 
     def _build_makeup_item(
         self,
@@ -1059,10 +1079,13 @@ class OutfitCodeAnalyzer:
         owned = sid in self.makeup_store.my_by_id
         loc = get_item_locale_manager()
         lang = self._cur_lang()
+        ui_lang = self._cur_ui_lang()
+        cn_mk = (self._cur_custom_names().get("makeup") or {})
         if mk_entry:
-            name = loc.makeup_name(sid, lang, mk_entry.get("name", sid))
+            custom_n = cn_mk.get(sid)
+            name = str(custom_n).strip() if (custom_n and str(custom_n).strip()) else loc.makeup_name(sid, lang, mk_entry.get("name", sid))
             cat_name = mk_entry.get("category_name") or CLOTH_TYPE_LABELS.get(cloth_type or 0, "妆容")
-            rarity_str = loc.rarity_label(mk_entry.get("rarity"), lang) or ""
+            rarity_str = loc.rarity_label(mk_entry.get("rarity"), ui_lang) or ""
             style_zh = str(mk_entry.get("style_zh") or "")
             set_id_m = mk_entry.get("set_id") or ""
             set_name = loc.makeup_name(set_id_m, lang, mk_entry.get("set_name") or "") if set_id_m else (mk_entry.get("set_name") or "")
@@ -1072,7 +1095,7 @@ class OutfitCodeAnalyzer:
                 thumb_url = ""
             found = True
         else:
-            name = f"未知妆容 #{sid}"
+            name = f"#{sid}"
             cat_name = CLOTH_TYPE_LABELS.get(cloth_type or 0, "妆容")
             rarity_str = ""
             style_zh = ""
@@ -1080,7 +1103,7 @@ class OutfitCodeAnalyzer:
             thumb_url = ""
             found = False
 
-        cat_short_loc = loc.category_name(cat_name, lang) if lang != "zh" else cat_name
+        cat_short_loc = loc.category_name(cat_name, ui_lang)
 
         status = "ok" if owned else "red"
         status_label = ui_text("已拥有", "已擁有", "Owned", "所持済み") if owned else ui_text("未拥有", "未擁有", "Unowned", "未所持")
@@ -1117,7 +1140,7 @@ class OutfitCodeAnalyzer:
             "tags_zh": [],
             "suit_name": set_name,
             "variant_type": "base",
-            "variant_label": "常规妆" if not (mk_entry and mk_entry.get("is_evolved")) else "满进妆",
+            "variant_label": t_ui("variant.regular_makeup", ui_lang) if not (mk_entry and mk_entry.get("is_evolved")) else t_ui("variant.evolved_makeup", ui_lang),
             "variant_stamp": "",
             "thumb_url": thumb_url,
             "onbody_url": f"/images/makeup_details/{sid}.webp" if found else "",
@@ -1412,7 +1435,12 @@ class OutfitCodeAnalyzer:
             match_status = "ok"
             match_label = ui_text("已拥有", "已擁有", "Owned", "所持済み")
 
-        cshort = cat_name.split("/")[-1] if "/" in cat_name else cat_name
+        cshort = get_item_locale_manager().category_name(cat_name, self._cur_ui_lang())
+        cn_cloth = (self._cur_custom_names().get("cloth") or {})
+        custom_c = cn_cloth.get(base_id)
+        if custom_c and str(custom_c).strip():
+            display_name = str(custom_c).strip()
+            base_name = display_name
         if has_image("clothes", f"{sid}.webp"):
             thumb_url = f"/images/clothes/{sid}.webp"
         elif has_image("clothes", f"{base_id}.webp"):
@@ -1699,6 +1727,36 @@ class _WarehouseStore:
             return []
         return list(dict.fromkeys(str(x).strip() for x in raw_removed if str(x).strip()))
 
+    @staticmethod
+    def _strip_legacy_title_suffixes(raw_title: str, existing_copy_index: int = 0) -> tuple[str, int]:
+        """Strip language-specific suffixes stored by older versions into clean title + copy_index."""
+        t = str(raw_title or "").strip()
+        copy_idx = max(0, int(existing_copy_index or 0))
+        if not t:
+            return "", copy_idx
+        while True:
+            prev = t
+            m_copy = re.search(r"[（(]\s*(?:副本|コピー|Copy)\s*(\d*)\s*[）)]$", t, flags=re.IGNORECASE)
+            if m_copy:
+                if copy_idx == 0:
+                    copy_idx = int(m_copy.group(1)) if m_copy.group(1) else 1
+                t = t[: m_copy.start()].strip()
+                continue
+            m_cust = re.search(r"[（(]\s*(?:自定义|自訂|カスタム|Custom)\s*[）)]$", t, flags=re.IGNORECASE)
+            if m_cust:
+                t = t[: m_cust.start()].strip()
+                continue
+            m_dot = re.search(r"\s*·\s*(?:搭配|Outfit|コーデ)$", t)
+            if m_dot:
+                t = t[: m_dot.start()].strip()
+                continue
+            if t == prev:
+                break
+        m_pref = re.match(r"^(?:搭配|Outfit|コーデ)\s+([A-Za-z0-9#]{6,16})$", t)
+        if m_pref:
+            t = m_pref.group(1)
+        return t, copy_idx
+
     @classmethod
     def _normalize_code_record(cls, rec: dict[str, Any], is_custom: bool = False) -> dict[str, Any]:
         r = dict(rec)
@@ -1707,6 +1765,9 @@ class _WarehouseStore:
         r["edits"] = cls._normalize_outfit_edits(r.get("edits"))
         r["added_slots"] = cls._normalize_added_slots(r.get("added_slots"))
         r["removed_keys"] = cls._normalize_removed_keys(r.get("removed_keys"))
+        clean_title, copy_idx = cls._strip_legacy_title_suffixes(str(r.get("title") or ""), int(r.get("copy_index") or 0))
+        r["title"] = clean_title
+        r["copy_index"] = copy_idx
         if is_custom and not isinstance(r.get("replacements"), dict):
             r["replacements"] = {}
         return r
@@ -1719,16 +1780,16 @@ class _WarehouseStore:
         return str(rec.get("id") or "") == k or str(rec.get("code") or "") == k
 
     @staticmethod
-    def _next_copy_title(base_title: str, existing_titles: set[str]) -> str:
-        t = str(base_title or "").strip() or "搭配"
-        stem = re.sub(r"（副本\d*）$", "", t).strip() or t
-        cand = f"{stem}（副本）"
-        if cand not in existing_titles:
-            return cand
-        idx = 2
-        while f"{stem}（副本{idx}）" in existing_titles:
+    def _next_copy_index(stem_title: str, lst: list[dict[str, Any]]) -> int:
+        used = {
+            int(r.get("copy_index") or 0)
+            for r in lst
+            if str(r.get("title") or "").strip() == stem_title.strip()
+        }
+        idx = 1
+        while idx in used:
             idx += 1
-        return f"{stem}（副本{idx}）"
+        return idx
 
     @property
     def path(self) -> Path:
@@ -1831,7 +1892,7 @@ class _WarehouseStore:
     ) -> dict[str, Any]:
         norm = extract_share_code(code)
         if not norm:
-            raise ValueError("无效搭配码，无法保存至仓库。")
+            raise ValueError(t_ui("oc.err_save_invalid"))
 
         now = dt.datetime.now().isoformat(timespec="seconds")
         summary = analysis.get("summary") or {}
@@ -1862,7 +1923,7 @@ class _WarehouseStore:
                     "code": norm,
                     "code_server": str(analysis.get("code_server") or old.get("code_server") or "cn"),
                     "code_cluster": str(analysis.get("code_cluster") or old.get("code_cluster") or "cn"),
-                    "title": title.strip() if title.strip() else (old.get("title") or analysis.get("suggested_title") or f"搭配 {norm}"),
+                    "title": title.strip() if title.strip() else (old.get("title") or analysis.get("suggested_title") or norm),
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
                     "updated_at": now,
@@ -1883,7 +1944,7 @@ class _WarehouseStore:
                     "code": norm,
                     "code_server": str(analysis.get("code_server") or "cn"),
                     "code_cluster": str(analysis.get("code_cluster") or "cn"),
-                    "title": title.strip() or analysis.get("suggested_title") or f"搭配 {norm}",
+                    "title": title.strip() or analysis.get("suggested_title") or norm,
                     "note": note.strip(),
                     "created_at": now,
                     "updated_at": now,
@@ -1909,19 +1970,19 @@ class _WarehouseStore:
             data = self._load(force=False)
             for rec in data["outfit_codes"]:
                 if str(rec.get("id") or "") == raw_key:
-                    rec["title"] = title.strip() or f"搭配 {rec.get('code', norm)}"
+                    rec["title"] = title.strip() or str(rec.get("code") or norm)
                     rec["note"] = note.strip()
                     rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "item": dict(rec)}
             for rec in data["outfit_codes"]:
                 if self._match_code_record(rec, norm):
-                    rec["title"] = title.strip() or f"搭配 {rec.get('code', norm)}"
+                    rec["title"] = title.strip() or str(rec.get("code") or norm)
                     rec["note"] = note.strip()
                     rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "item": dict(rec)}
-        return {"ok": False, "error": "未找到该搭配码记录"}
+        return {"ok": False, "error": t_ui("oc.err_rec_not_found")}
 
     def delete_outfit_code(self, code: str) -> dict[str, Any]:
         raw_key = str(code or "").strip()
@@ -1940,7 +2001,7 @@ class _WarehouseStore:
                 self._prune_container_ref("code", target_id)
                 self._save()
                 return {"ok": True, "removed": removed, "count": len(data["outfit_codes"])}
-        return {"ok": False, "error": "未找到该搭配码记录", "count": len(data["outfit_codes"])}
+        return {"ok": False, "error": t_ui("oc.err_rec_not_found"), "count": len(data["outfit_codes"])}
 
     def duplicate_outfit_code(self, kind: str, rec_id: str) -> dict[str, Any]:
         is_custom = str(kind or "").strip().lower() == "custom"
@@ -1954,17 +2015,18 @@ class _WarehouseStore:
                 norm = extract_share_code(key) or key
                 src = next((r for r in lst if self._match_code_record(r, norm)), None)
             if src is None:
-                return {"ok": False, "error": "未找到要复制的搭配码记录"}
+                return {"ok": False, "error": t_ui("oc.err_dup_not_found")}
             now = dt.datetime.now().isoformat(timespec="seconds")
             ts = dt.datetime.now().strftime("%Y%m%d%H%M%S_%f")
             base_code = str(src.get("code") or "").rstrip("#")
             prefix = "custom" if is_custom else "ext"
             new_id = f"{prefix}_{base_code}_{ts}"
-            existing_titles = {str(r.get("title") or "") for r in lst}
-            new_title = self._next_copy_title(str(src.get("title") or src.get("code") or "搭配"), existing_titles)
+            stem_title = str(src.get("title") or src.get("code") or "").strip()
+            new_copy_idx = self._next_copy_index(stem_title, lst)
             dup = json.loads(json.dumps(src))
             dup["id"] = new_id
-            dup["title"] = new_title
+            dup["title"] = stem_title
+            dup["copy_index"] = new_copy_idx
             dup["created_at"] = now
             dup["updated_at"] = now
             lst.append(dup)
@@ -1993,7 +2055,7 @@ class _WarehouseStore:
                 norm = extract_share_code(key) or key
                 target = next((r for r in lst if self._match_code_record(r, norm)), None)
             if target is None:
-                return {"ok": False, "error": "未找到对应的搭配码记录"}
+                return {"ok": False, "error": t_ui("oc.err_rec_not_found")}
             target["edits"] = norm_edits
             target["added_slots"] = norm_slots
             target["removed_keys"] = norm_removed
@@ -2001,21 +2063,75 @@ class _WarehouseStore:
             self._save()
             return {"ok": True, "item": json.loads(json.dumps(target))}
 
+    def _localize_record_items(self, rec: dict[str, Any], item_lang: str, custom_names: dict[str, dict[str, str]]) -> dict[str, Any]:
+        loc = get_item_locale_manager()
+        cn_cloth = custom_names.get("cloth") or {}
+        cn_mk = custom_names.get("makeup") or {}
+        out = dict(rec)
+        if isinstance(out.get("preview_items"), list):
+            new_prev = []
+            for p in out["preview_items"]:
+                if not isinstance(p, dict):
+                    continue
+                np_it = dict(p)
+                pid = str(np_it.get("id") or "")
+                is_mk = bool(np_it.get("is_makeup"))
+                if pid:
+                    cname = (cn_mk if is_mk else cn_cloth).get(pid)
+                    if cname and str(cname).strip():
+                        np_it["name"] = str(cname).strip()
+                    else:
+                        np_it["name"] = (
+                            loc.makeup_name(pid, item_lang, str(np_it.get("name") or pid))
+                            if is_mk
+                            else loc.item_name(pid, item_lang, str(np_it.get("name") or pid))
+                        )
+                new_prev.append(np_it)
+            out["preview_items"] = new_prev
+        if isinstance(out.get("replacements"), dict):
+            new_reps = {}
+            for rk, rv in out["replacements"].items():
+                if not isinstance(rv, dict):
+                    continue
+                nr = dict(rv)
+                is_mk = str(rk).startswith("m_")
+                tid = str(nr.get("target_id") or "")
+                sbid = str(nr.get("sub_base_id") or nr.get("sub_id") or "")
+                if tid:
+                    tc = (cn_mk if is_mk else cn_cloth).get(tid)
+                    nr["target_name"] = str(tc).strip() if (tc and str(tc).strip()) else (
+                        loc.makeup_name(tid, item_lang, str(nr.get("target_name") or tid))
+                        if is_mk else loc.item_name(tid, item_lang, str(nr.get("target_name") or tid))
+                    )
+                if sbid:
+                    sc = (cn_mk if is_mk else cn_cloth).get(sbid)
+                    nr["sub_name"] = str(sc).strip() if (sc and str(sc).strip()) else (
+                        loc.makeup_name(sbid, item_lang, str(nr.get("sub_name") or sbid))
+                        if is_mk else loc.item_name(sbid, item_lang, str(nr.get("sub_name") or sbid))
+                    )
+                new_reps[rk] = nr
+            out["replacements"] = new_reps
+        return out
+
     def list_outfit_codes(
         self,
         search: str = "",
         analyzer: OutfitCodeAnalyzer | None = None,
+        item_lang: str | None = None,
     ) -> dict[str, Any]:
         kw = (search or "").strip().lower()
         with self._lock:
             data = self._load(force=False)
             all_recs = [dict(r) for r in data["outfit_codes"]]
+            cn = data.get("custom_names") or {}
 
+        eff_item = normalize_lang_code(item_lang, get_active_ui_lang()) if item_lang else get_active_ui_lang()
         all_recs.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
         total_all = len(all_recs)
 
         filtered = []
         for rec in all_recs:
+            rec = self._localize_record_items(rec, eff_item, cn)
             if kw:
                 hay = " ".join(
                     [
@@ -2052,7 +2168,7 @@ class _WarehouseStore:
     ) -> dict[str, Any]:
         norm = extract_share_code(source_code) or source_code.strip()
         if not norm:
-            raise ValueError("缺少原搭配码，无法自定义保存。")
+            raise ValueError(t_ui("oc.err_custom_missing_code"))
         clean_rep: dict[str, dict[str, Any]] = {}
         if isinstance(replacements, dict):
             for k, v in replacements.items():
@@ -2073,7 +2189,7 @@ class _WarehouseStore:
                     "match_pct": int(v.get("match_pct") or 0),
                 }
         if not clean_rep:
-            raise ValueError("尚未采纳任何平替部件。")
+            raise ValueError(t_ui("oc.err_custom_no_subs"))
 
         now = dt.datetime.now().isoformat(timespec="seconds")
         summary = analysis.get("summary") or {}
@@ -2112,8 +2228,9 @@ class _WarehouseStore:
             if custom_id:
                 existing_idx = next((i for i, r in enumerate(lst) if r.get("id") == custom_id), None)
 
-            base_title = analysis.get("suggested_title") or f"搭配 {norm}"
-            default_title = f"{base_title}（自定义）" if not base_title.endswith("（自定义）") else base_title
+            base_title, _ = self._strip_legacy_title_suffixes(str(analysis.get("suggested_title") or norm))
+            default_title = base_title or norm
+            clean_input_title, _ = self._strip_legacy_title_suffixes(title) if title.strip() else ("", 0)
 
             if existing_idx is not None:
                 old = lst[existing_idx]
@@ -2122,7 +2239,8 @@ class _WarehouseStore:
                     "code": norm,
                     "code_server": str(analysis.get("code_server") or old.get("code_server") or "cn"),
                     "code_cluster": str(analysis.get("code_cluster") or old.get("code_cluster") or "cn"),
-                    "title": title.strip() if title.strip() else (old.get("title") or default_title),
+                    "title": clean_input_title if clean_input_title else (old.get("title") or default_title),
+                    "copy_index": int(old.get("copy_index") or 0),
                     "note": note.strip() if note else old.get("note", ""),
                     "created_at": old.get("created_at") or now,
                     "updated_at": now,
@@ -2146,7 +2264,8 @@ class _WarehouseStore:
                     "code": norm,
                     "code_server": str(analysis.get("code_server") or "cn"),
                     "code_cluster": str(analysis.get("code_cluster") or "cn"),
-                    "title": title.strip() or default_title,
+                    "title": clean_input_title or default_title,
+                    "copy_index": 0,
                     "note": note.strip(),
                     "created_at": now,
                     "updated_at": now,
@@ -2172,12 +2291,13 @@ class _WarehouseStore:
             data = self._load(force=False)
             for rec in data.get("custom_outfit_codes", []):
                 if rec.get("id") == custom_id:
-                    rec["title"] = title.strip() or rec.get("title") or f"自定义搭配 {rec.get('code', '')}"
+                    clean_t, _ = self._strip_legacy_title_suffixes(title) if title.strip() else ("", 0)
+                    rec["title"] = clean_t or rec.get("title") or str(rec.get("code") or "")
                     rec["note"] = note.strip()
                     rec["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "item": dict(rec)}
-        return {"ok": False, "error": "未找到该自定义搭配记录"}
+        return {"ok": False, "error": t_ui("oc.err_custom_not_found")}
 
     def delete_custom_outfit_code(self, custom_id: str) -> dict[str, Any]:
         with self._lock:
@@ -2190,23 +2310,27 @@ class _WarehouseStore:
                 self._prune_container_ref("custom_code", custom_id)
                 self._save()
                 return {"ok": True, "removed": removed, "count": len(data["custom_outfit_codes"])}
-        return {"ok": False, "error": "未找到该自定义搭配记录", "count": len(data.get("custom_outfit_codes", []))}
+        return {"ok": False, "error": t_ui("oc.err_custom_not_found"), "count": len(data.get("custom_outfit_codes", []))}
 
     def list_custom_outfit_codes(
         self,
         search: str = "",
         analyzer: OutfitCodeAnalyzer | None = None,
+        item_lang: str | None = None,
     ) -> dict[str, Any]:
         kw = (search or "").strip().lower()
         with self._lock:
             data = self._load(force=False)
             all_recs = [dict(r) for r in data.get("custom_outfit_codes", [])]
+            cn = data.get("custom_names") or {}
 
+        eff_item = normalize_lang_code(item_lang, get_active_ui_lang()) if item_lang else get_active_ui_lang()
         all_recs.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
         total_all = len(all_recs)
 
         filtered = []
         for rec in all_recs:
+            rec = self._localize_record_items(rec, eff_item, cn)
             if kw:
                 rep_names = " ".join(
                     str(v.get("sub_name", "")) + " " + str(v.get("target_name", ""))
@@ -2266,7 +2390,7 @@ class _WarehouseStore:
         k = "makeup" if str(kind).strip().lower() == "makeup" else "cloth"
         iid = str(item_id or "").strip()
         if not iid:
-            return {"ok": False, "error": "部件 ID 无效"}
+            return {"ok": False, "error": t_ui("oc.err_invalid_item_id")}
         cleaned = str(name or "").strip()[:64]
         with self._lock:
             data = self._load(force=False)
@@ -2282,7 +2406,7 @@ class _WarehouseStore:
         k = "makeup" if str(kind).strip().lower() == "makeup" else "cloth"
         iid = str(item_id or "").strip()
         if not iid:
-            return {"ok": False, "error": "部件 ID 无效"}
+            return {"ok": False, "error": t_ui("oc.err_invalid_item_id")}
         with self._lock:
             data = self._load(force=False)
             lst = data.setdefault("favorites", {"cloth": [], "makeup": []}).setdefault(k, [])
@@ -2323,7 +2447,7 @@ class _WarehouseStore:
     ) -> dict[str, Any]:
         cid = str(cloth_id or "").strip()
         if not cid:
-            return {"ok": False, "error": "部件 ID 无效"}
+            return {"ok": False, "error": t_ui("oc.err_invalid_item_id")}
         raw_base = str(base_display_name or "").strip() or cid
         stem = re.sub(r"（\d+）$", "", raw_base).strip() or raw_base
         hp = self._normalize_highlighted_palettes(highlighted_palettes)
@@ -2355,7 +2479,7 @@ class _WarehouseStore:
         sid = str(state_id or "").strip()
         cleaned = str(name or "").strip()[:64]
         if not sid or not cleaned:
-            return {"ok": False, "error": "名称不能为空"}
+            return {"ok": False, "error": t_ui("oc.err_empty_name")}
         with self._lock:
             data = self._load(force=False)
             for ps in data.get("part_states", []):
@@ -2364,7 +2488,7 @@ class _WarehouseStore:
                     ps["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "item": json.loads(json.dumps(ps))}
-        return {"ok": False, "error": "未找到该部件状态副本"}
+        return {"ok": False, "error": t_ui("oc.err_pstate_not_found")}
 
     def delete_part_state(self, state_id: str) -> dict[str, Any]:
         sid = str(state_id or "").strip()
@@ -2377,7 +2501,7 @@ class _WarehouseStore:
                 self._prune_container_ref("part_state", sid)
                 self._save()
                 return {"ok": True, "removed": before - len(data["part_states"]), "count": len(data["part_states"])}
-        return {"ok": False, "error": "未找到该部件状态副本"}
+        return {"ok": False, "error": t_ui("oc.err_pstate_not_found")}
 
     def list_containers(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -2402,12 +2526,12 @@ class _WarehouseStore:
                     con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "container": dict(con)}
-        return {"ok": False, "error": "未找到该集装箱"}
+        return {"ok": False, "error": t_ui("oc.err_box_not_found")}
 
     def create_container(self, name: str) -> dict[str, Any]:
         cleaned = str(name or "").strip()[:48]
         if not cleaned:
-            return {"ok": False, "error": "集装箱名称不能为空"}
+            return {"ok": False, "error": t_ui("oc.err_box_empty_name")}
         now = dt.datetime.now().isoformat(timespec="seconds")
         cid = f"box_{dt.datetime.now().strftime('%Y%m%d%H%M%S_%f')}"
         with self._lock:
@@ -2428,7 +2552,7 @@ class _WarehouseStore:
         cid = str(container_id or "").strip()
         cleaned = str(name or "").strip()[:48]
         if not cleaned:
-            return {"ok": False, "error": "集装箱名称不能为空"}
+            return {"ok": False, "error": t_ui("oc.err_box_empty_name")}
         with self._lock:
             data = self._load(force=False)
             for con in data.get("containers", []):
@@ -2437,7 +2561,7 @@ class _WarehouseStore:
                     con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                     self._save()
                     return {"ok": True, "container": dict(con)}
-        return {"ok": False, "error": "未找到该集装箱"}
+        return {"ok": False, "error": t_ui("oc.err_box_not_found")}
 
     def delete_container(self, container_id: str) -> dict[str, Any]:
         cid = str(container_id or "").strip()
@@ -2449,14 +2573,14 @@ class _WarehouseStore:
             if len(data["containers"]) < before:
                 self._save()
                 return {"ok": True}
-        return {"ok": False, "error": "未找到该集装箱"}
+        return {"ok": False, "error": t_ui("oc.err_box_not_found")}
 
     def add_to_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
         cid = str(container_id or "").strip()
         k = str(kind or "").strip().lower()
         iid = str(item_id or "").strip()
         if k not in ("code", "custom_code", "cloth", "makeup", "part_state") or not iid:
-            return {"ok": False, "error": "无效的分组对象"}
+            return {"ok": False, "error": t_ui("oc.err_invalid_group_item")}
         with self._lock:
             data = self._load(force=False)
             for con in data.get("containers", []):
@@ -2468,7 +2592,7 @@ class _WarehouseStore:
                         con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                         self._save()
                     return {"ok": True, "added": not exists, "container": dict(con)}
-        return {"ok": False, "error": "未找到该集装箱"}
+        return {"ok": False, "error": t_ui("oc.err_box_not_found")}
 
     def remove_from_container(self, container_id: str, kind: str, item_id: str) -> dict[str, Any]:
         cid = str(container_id or "").strip()
@@ -2485,4 +2609,4 @@ class _WarehouseStore:
                         con["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
                         self._save()
                     return {"ok": True, "removed": before - len(con["items"]), "container": dict(con)}
-        return {"ok": False, "error": "未找到该集装箱"}
+        return {"ok": False, "error": t_ui("oc.err_box_not_found")}

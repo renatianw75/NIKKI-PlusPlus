@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .paths import LOCALES_DIR
+from .paths import LOCALES_DIR, UI_DIR
 
 SUPPORTED_LANGS: tuple[str, ...] = ("zh", "tw", "en", "ja")
 
@@ -17,6 +17,21 @@ LANG_LABELS: dict[str, str] = {
     "en": "English",
     "ja": "日本語",
 }
+
+_EXTRA_CATEGORIES: dict[str, dict[str, str]] = {
+    "全部": {"zh": "全部", "tw": "全部", "en": "All", "ja": "すべて"},
+    "饰品(全部)": {"zh": "饰品(全部)", "tw": "飾品(全部)", "en": "Accessories (All)", "ja": "アクセサリー(すべて)"},
+    "饰品": {"zh": "饰品", "tw": "飾品", "en": "Accessories", "ja": "アクセサリー"},
+    "妆容": {"zh": "妆容", "tw": "妝容", "en": "Makeup", "ja": "メイク"},
+    "服装": {"zh": "服装", "tw": "服裝", "en": "Clothing", "ja": "衣装"},
+    "全妆": {"zh": "全妆", "tw": "全妝", "en": "Full Makeup", "ja": "フルメイク"},
+    "肤色": {"zh": "肤色", "tw": "膚色", "en": "Skin Tone", "ja": "肌の色"},
+    "未知部位": {"zh": "未知部位", "tw": "未知部位", "en": "Unknown Slot", "ja": "不明な部位"},
+    "当前区域": {"zh": "当前区域", "tw": "目前區域", "en": "Current Section", "ja": "現在のセクション"},
+    "当前妆容区域": {"zh": "当前妆容区域", "tw": "目前妝容區域", "en": "Current Makeup Section", "ja": "現在のメイクセクション"},
+}
+
+_MAKEUP_SUB_KEYS: tuple[str, ...] = ("底妆", "眉妆", "睫毛", "美瞳", "唇妆")
 
 
 def normalize_lang_code(lang: str | None, default: str = "zh") -> str:
@@ -76,6 +91,73 @@ def get_active_ui_lang() -> str:
     if _ACTIVE_UI_LANG is None:
         _ACTIVE_UI_LANG = detect_system_language()
     return _ACTIVE_UI_LANG
+
+
+def _lang_fallback_order(lang: str) -> tuple[str, ...]:
+    """Strict non-zh fallback rule: en -> (en,), ja -> (ja, en), tw -> (tw, en), zh -> (zh, en)."""
+    norm = normalize_lang_code(lang, "en")
+    if norm == "en":
+        return ("en",)
+    if norm == "ja":
+        return ("ja", "en")
+    if norm == "tw":
+        return ("tw", "en")
+    return ("zh", "en")
+
+
+_UI_STRINGS_LOCK = threading.Lock()
+_UI_STRINGS_CACHE: dict[str, dict[str, str]] = {}
+
+
+def reload_ui_strings() -> None:
+    with _UI_STRINGS_LOCK:
+        _UI_STRINGS_CACHE.clear()
+
+
+def _load_ui_strings(lang: str) -> dict[str, str]:
+    norm = normalize_lang_code(lang, "en")
+    with _UI_STRINGS_LOCK:
+        cached = _UI_STRINGS_CACHE.get(norm)
+        if cached is not None:
+            return cached
+        path = UI_DIR / "i18n" / f"{norm}.json"
+        data: dict[str, str] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = {str(k): str(v) for k, v in raw.items()}
+            except Exception:
+                data = {}
+        _UI_STRINGS_CACHE[norm] = data
+        return data
+
+
+def get_ui_bundle_strings(lang: str | None = None) -> dict[str, str]:
+    """Return merged UI string dictionary following strict fallback rules (never falling back to zh for non-zh)."""
+    norm = normalize_lang_code(lang, "en") if lang else get_active_ui_lang()
+    order = _lang_fallback_order(norm)
+    merged: dict[str, str] = {}
+    for cand in reversed(order):
+        merged.update(_load_ui_strings(cand))
+    return merged
+
+
+def t_ui(key: str, lang: str | None = None, **params: Any) -> str:
+    """Single source of truth lookup against src/ui/i18n/{zh,tw,en,ja}.json."""
+    norm = normalize_lang_code(lang, "en") if lang else get_active_ui_lang()
+    val: str | None = None
+    for cand in _lang_fallback_order(norm):
+        pack = _load_ui_strings(cand)
+        if key in pack:
+            val = pack[key]
+            break
+    if val is None:
+        return key
+    if params:
+        for k, v in params.items():
+            val = val.replace(f"{{{k}}}", str(v if v is not None else ""))
+    return val
 
 
 def ui_text(zh: str, tw: str, en: str, ja: str, lang: str | None = None) -> str:
@@ -142,15 +224,9 @@ class ItemLocaleManager:
 
     def _lookup(self, section: str, key: str, lang: str, fallback: str = "") -> str:
         self._ensure_loaded()
-        norm = normalize_lang_code(lang, "zh")
+        norm = normalize_lang_code(lang, "en")
         skey = str(key)
-        if norm == "zh":
-            order = ("zh", "en")
-        elif norm == "tw":
-            order = ("tw", "zh", "en")
-        else:
-            order = (norm, "en", "zh")
-        for cand_lang in order:
+        for cand_lang in _lang_fallback_order(norm):
             pack = self._packs.get(cand_lang)
             if pack:
                 val = (pack.get(section) or {}).get(skey)
@@ -177,7 +253,9 @@ class ItemLocaleManager:
         if not zh_cat:
             return ""
         self._ensure_loaded()
-        norm = normalize_lang_code(lang, "zh")
+        norm = normalize_lang_code(lang, "en")
+        if zh_cat in _EXTRA_CATEGORIES:
+            return _EXTRA_CATEGORIES[zh_cat].get(norm) or _EXTRA_CATEGORIES[zh_cat]["en"]
         if norm == "zh":
             return zh_cat
         val = self._lookup("categories", zh_cat, norm, "")
@@ -188,25 +266,32 @@ class ItemLocaleManager:
             sub_val = self._lookup("categories", sub, norm, "")
             if sub_val:
                 return sub_val
+            if sub in _EXTRA_CATEGORIES:
+                return _EXTRA_CATEGORIES[sub].get(norm) or _EXTRA_CATEGORIES[sub]["en"]
+        else:
+            acc_val = self._lookup("categories", f"饰品/{zh_cat}", norm, "")
+            if acc_val:
+                return acc_val
         return zh_cat
 
     def style_name(self, zh_style: str, lang: str) -> str:
         if not zh_style:
             return ""
-        norm = normalize_lang_code(lang, "zh")
+        norm = normalize_lang_code(lang, "en")
         if norm == "zh":
             return zh_style
         return self._lookup("styles", zh_style, norm, zh_style)
 
     def rarity_label(self, val: Any, lang: str) -> str:
         self._ensure_loaded()
-        norm = normalize_lang_code(lang, "zh")
+        norm = normalize_lang_code(lang, "en")
         if val == 8:
-            pack = self._packs.get(norm) or self._packs.get("zh") or {}
-            q8 = pack.get("quality8")
-            if q8:
-                return str(q8)
-            return "星冕"
+            for cand in _lang_fallback_order(norm):
+                pack = self._packs.get(cand) or {}
+                q8 = pack.get("quality8")
+                if q8:
+                    return str(q8)
+            return "Miracle"
         if isinstance(val, int) and 1 <= val <= 5:
             if norm in ("zh", "tw"):
                 return f"{val}星"
@@ -215,25 +300,63 @@ class ItemLocaleManager:
 
     def get_ui_meta(self, lang: str) -> dict[str, Any]:
         self._ensure_loaded()
-        norm = normalize_lang_code(lang, "zh")
+        norm = normalize_lang_code(lang, "en")
+        order = _lang_fallback_order(norm)
         pack = self._packs.get(norm) or {}
         en_pack = self._packs.get("en") or {}
         zh_pack = self._packs.get("zh") or {}
+
+        # Merge categories with strict fallback, plus short names and 妆容/* aliases
+        categories: dict[str, str] = {}
+        for cand in reversed(order):
+            cp = self._packs.get(cand) or {}
+            for k, v in (cp.get("categories") or {}).items():
+                if v:
+                    categories[str(k)] = str(v)
+        for k, v in list(categories.items()):
+            if "/" in k:
+                sub = k.split("/", 1)[-1]
+                categories.setdefault(sub, v)
+        for sub in _MAKEUP_SUB_KEYS:
+            val = categories.get(sub)
+            if val:
+                categories[f"妆容/{sub}"] = val
+        for k, mapping in _EXTRA_CATEGORIES.items():
+            categories[k] = mapping.get(norm) or mapping["en"]
+
+        styles: dict[str, str] = {}
+        for cand in reversed(order):
+            cp = self._packs.get(cand) or {}
+            for k, v in (cp.get("styles") or {}).items():
+                if v:
+                    styles[str(k)] = str(v)
+
         zh_tags = zh_pack.get("tags") or {}
         loc_tags = pack.get("tags") or {}
         en_tags = en_pack.get("tags") or {}
         tags_by_zh: dict[str, str] = {}
         for tid, zname in zh_tags.items():
             if zname:
-                if norm in ("zh", "tw"):
-                    tags_by_zh[str(zname)] = str(loc_tags.get(tid) or zname)
+                if norm == "zh":
+                    tags_by_zh[str(zname)] = str(loc_tags.get(tid) or en_tags.get(tid) or zname)
+                elif norm == "en":
+                    tags_by_zh[str(zname)] = str(en_tags.get(tid) or zname)
                 else:
                     tags_by_zh[str(zname)] = str(loc_tags.get(tid) or en_tags.get(tid) or zname)
-        q8 = pack.get("quality8") or (zh_pack.get("quality8") if norm in ("zh", "tw") else (en_pack.get("quality8") or "Miracle"))
+
+        q8 = ""
+        for cand in order:
+            v = (self._packs.get(cand) or {}).get("quality8")
+            if v:
+                q8 = str(v)
+                break
+        if not q8:
+            q8 = "Miracle"
+
         return {
-            "categories": dict(pack.get("categories") or {}),
-            "styles": dict(pack.get("styles") or {}),
-            "quality8": str(q8 or ("星冕" if norm in ("zh", "tw") else "Miracle")),
+            "categories": categories,
+            "styles": styles,
+            "quality8": q8,
             "tags_by_zh": tags_by_zh,
         }
 

@@ -310,7 +310,7 @@ def build_or_load_cache(
     """加载或增量同步总库 32×32 多特征缓存（总库新增图标时自动增量编码，不到 1 秒完成）。"""
     webp_map = {s for s in list_image_stems("clothes") if s in icon_index}
     if not webp_map:
-        raise RuntimeError(f"总库图片为空：{IMAGES_CLOTHES_DIR}")
+        raise RuntimeError(t_ui("match.err_images_empty", path=IMAGES_CLOTHES_DIR))
 
     if CACHE_PATH.exists() and not rebuild:
         try:
@@ -331,13 +331,13 @@ def build_or_load_cache(
                 if not added_iids and len(keep_idx) == len(ids):
                     log_cb(f"已加载总库多特征缓存 v{ver}（{len(ids)} 条）")
                     if progress_cb:
-                        progress_cb(12.0, f"已加载总库缓存（{len(ids)} 张图标）")
+                        progress_cb(12.0, t_ui("match.cache_loaded", n=len(ids)))
                     return ids, f_dark, f_gold, f_edge, rgba_mat
 
                 # 增量同步：仅编码新增图标，秒级刷新缓存
                 log_cb(f"检测到总库更新，正在增量同步特征缓存（新增 {len(added_iids)} 张图标）...")
                 if progress_cb:
-                    progress_cb(8.0, f"检测到总库更新，增量同步 {len(added_iids)} 张新图标...")
+                    progress_cb(8.0, t_ui("match.cache_syncing", n=len(added_iids)))
                 if len(keep_idx) != len(ids):
                     k_arr = np.array(keep_idx, dtype=np.int64)
                     ids = [ids[i] for i in keep_idx]
@@ -385,7 +385,7 @@ def build_or_load_cache(
                 )
                 log_cb(f"特征缓存增量同步完成：共 {len(ids)} 条")
                 if progress_cb:
-                    progress_cb(12.0, f"缓存已增量同步（{len(ids)} 张图标）")
+                    progress_cb(12.0, t_ui("match.cache_synced", n=len(ids)))
                 return ids, f_dark, f_gold, f_edge, rgba_mat
         except Exception:
             pass
@@ -399,7 +399,7 @@ def build_or_load_cache(
     webp_files = sorted(webp_map)
     log_cb(f"正在为 {len(webp_files)} 张总库图标构建 32×32 多特征缓存 v{CACHE_VERSION}（首次约 15~25 秒）...")
     if progress_cb:
-        progress_cb(2.0, f"首次构建总库图像缓存 (0/{len(webp_files)})...")
+        progress_cb(2.0, t_ui("match.cache_building", cur=0, total=len(webp_files)))
     for idx, iid in enumerate(webp_files, start=1):
         try:
             im = open_pil_image("clothes", f"{iid}.webp")
@@ -422,7 +422,7 @@ def build_or_load_cache(
             log_cb(f"  建库进度 {idx}/{len(webp_files)} ({len(ids)} 有效)...")
             if progress_cb:
                 pct = 2.0 + 18.0 * (idx / len(webp_files))
-                progress_cb(pct, f"构建总库图像缓存 ({idx}/{len(webp_files)})...")
+                progress_cb(pct, t_ui("match.cache_building", cur=idx, total=len(webp_files)))
 
     f_dark = np.vstack(f_dark_list).astype(np.float32)
     f_gold = np.vstack(f_gold_list).astype(np.float32)
@@ -1176,10 +1176,10 @@ def _load_existing_wardrobe(path: Path) -> tuple[dict[str, dict[str, Any]], set[
 def find_latest_capture_dir() -> Path:
     cap_root = get_account_paths().captures_dir
     if not cap_root.exists():
-        raise RuntimeError(f"未找到录入目录：{cap_root}，请先使用悬浮球录入衣柜截图。")
+        raise RuntimeError(t_ui("match.err_no_cap_dir", path=cap_root))
     dirs = [d for d in cap_root.iterdir() if d.is_dir()]
     if not dirs:
-        raise RuntimeError("当前账号暂无任何录入会话，请先使用悬浮球录入衣柜截图。")
+        raise RuntimeError(t_ui("match.err_no_session"))
     return sorted(dirs)[-1]
 
 
@@ -1430,11 +1430,11 @@ def run_match(
 ) -> dict[str, Any]:
     t0 = time.time()
     if not CLOTHES_JSON.exists() or not ICON_INDEX_JSON.exists():
-        raise RuntimeError("缺少总库数据文件（data/clothes.json 或 icon_index.json）。")
+        raise RuntimeError(t_ui("match.err_missing_catalog"))
 
     log_cb("正在读取总库元数据...")
     if progress_cb:
-        progress_cb(2.0, "正在读取总库元数据...")
+        progress_cb(2.0, t_ui("match.loading_meta"))
     clothes_list = json.loads(CLOTHES_JSON.read_text(encoding="utf-8"))
     clothes_by_id = {c["id"]: c for c in clothes_list}
     icon_index = json.loads(ICON_INDEX_JSON.read_text(encoding="utf-8"))
@@ -1481,7 +1481,7 @@ def run_match(
         f"开始多线程并发匹配（{workers} 线程 · {len(folder_tasks)} 个分区 / {total_pages_all} 屏 · V6 全宽底条对齐 + 同家族精排）"
     )
     if progress_cb:
-        progress_cb(15.0, f"启动 {workers} 线程并发匹配（共 {len(folder_tasks)} 个分区 / {total_pages_all} 屏）...")
+        progress_cb(15.0, t_ui("match.starting_threads", w=workers, cats=len(folder_tasks), pages=total_pages_all))
 
     prog_lock = threading.Lock()
     pages_done = 0
@@ -2799,19 +2799,19 @@ def rematch_unmatched(
     t0 = time.time()
     ap = get_account_paths()
     if not ap.unmatched_json.is_file():
-        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的服装截图"}
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": t_ui("match.no_unmatched")}
 
     try:
         udata = json.loads(ap.unmatched_json.read_text(encoding="utf-8"))
     except Exception as exc:
-        return {"ok": False, "error": f"读取未匹配记录失败：{exc}"}
+        return {"ok": False, "error": t_ui("match.err_read_unmatched", err=exc)}
 
     prev_session = str(udata.get("capture_session") or "") if isinstance(udata, dict) else ""
     unmatched_items: list[dict[str, Any]] = (
         list(udata.get("items", [])) if isinstance(udata, dict) else (list(udata) if isinstance(udata, list) else [])
     )
     if not unmatched_items:
-        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": "当前没有未匹配的服装截图"}
+        return {"ok": True, "total": 0, "matched": 0, "remaining": 0, "message": t_ui("match.no_unmatched")}
 
     clothes_list = json.loads(CLOTHES_JSON.read_text(encoding="utf-8"))
     clothes_by_id = {str(c["id"]): c for c in clothes_list}

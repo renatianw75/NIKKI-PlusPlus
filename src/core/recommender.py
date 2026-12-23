@@ -13,7 +13,33 @@ import numpy as np
 from PIL import Image
 
 from .gallery import format_rarity, format_tags
-from .i18n import get_active_ui_lang, get_item_locale_manager, ui_text
+from .i18n import get_active_ui_lang, get_item_locale_manager, normalize_lang_code, t_ui, ui_text
+
+
+def _loc_cloth_name(
+    base_id: str,
+    fallback: str,
+    item_lang: str,
+    custom_names: dict[str, dict[str, str]] | None = None,
+) -> str:
+    cn = (custom_names or {}).get("cloth") or {}
+    custom = cn.get(str(base_id))
+    if custom and str(custom).strip():
+        return str(custom).strip()
+    return get_item_locale_manager().item_name(str(base_id), item_lang, fallback or str(base_id))
+
+
+def _loc_makeup_name(
+    mid: str,
+    fallback: str,
+    item_lang: str,
+    custom_names: dict[str, dict[str, str]] | None = None,
+) -> str:
+    cn = (custom_names or {}).get("makeup") or {}
+    custom = cn.get(str(mid))
+    if custom and str(custom).strip():
+        return str(custom).strip()
+    return get_item_locale_manager().makeup_name(str(mid), item_lang, fallback or str(mid))
 from .image_pack import has_image, list_image_stems, open_pil_image
 from .paths import (
     CLOTHES_JSON,
@@ -2547,7 +2573,13 @@ class SubstituteRecommender:
         dual_cache: _DualFactorCache | None,
         use_dye_target: bool,
         custom_hints: list[str],
+        item_lang: str | None = None,
+        ui_lang: str | None = None,
+        custom_names: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, Any]:
+        eff_ui = normalize_lang_code(ui_lang, get_active_ui_lang()) if ui_lang else get_active_ui_lang()
+        eff_item = normalize_lang_code(item_lang, eff_ui) if item_lang else eff_ui
+        loc = get_item_locale_manager()
         vinfo = entry["vinfo"]
         cfull = entry["cand_full"]
         vid = vinfo["vid"]
@@ -2595,6 +2627,12 @@ class SubstituteRecommender:
                 reasons.append(ui_text(f"同{r_str}精细度", f"同{r_str}精細度", "Same rarity tier", "同レアリティ帯"))
 
         has_cache = dual_cache is not None
+        raw_cat = str(cfull.get("category_name") or target_cat_name)
+        suit_obj = cfull.get("suit")
+        suit_id = str(suit_obj.get("id") or "") if isinstance(suit_obj, dict) else ""
+        loc_suit = loc.suit_name(suit_id, eff_item, entry.get("cand_suit_name", "")) if suit_id else entry.get("cand_suit_name", "")
+        loc_name = _loc_cloth_name(cid, str(vinfo.get("name") or cfull.get("name") or cid), eff_item, custom_names)
+        loc_base_name = _loc_cloth_name(cid, str(cfull.get("name") or cid), eff_item, custom_names)
         out: dict[str, Any] = {
             "rank": idx_rank,
             "kind": kind,
@@ -2603,17 +2641,18 @@ class SubstituteRecommender:
             "penalty": round(penalty, 4),
             "id_str": vid,
             "base_id": cid,
-            "name": vinfo["name"],
-            "base_name": str(cfull.get("name") or ""),
+            "name": loc_name,
+            "base_name": loc_base_name,
             "variant_type": vinfo["variant_type"],
             "variant_label": vinfo["variant_label"],
             "variant_stamp": vinfo["variant_stamp"],
-            "category_name": str(cfull.get("category_name") or target_cat_name),
+            "category_name": raw_cat,
+            "category_label": loc.category_name(raw_cat, eff_ui),
             "category_id": str(cfull.get("category_id") or ""),
-            "rarity_str": get_item_locale_manager().rarity_label(cfull.get("version") or cfull.get("rarity"), get_active_ui_lang()) if (cfull.get("version") or cfull.get("rarity")) else "",
+            "rarity_str": loc.rarity_label(cfull.get("version") or cfull.get("rarity"), eff_ui) if (cfull.get("version") or cfull.get("rarity")) else "",
             "style_zh": entry.get("cand_style", ""),
             "tags_zh": entry.get("cand_tags", []),
-            "suit_name": entry.get("cand_suit_name", ""),
+            "suit_name": loc_suit,
             "thumb_url": thumb_url,
             "onbody_url": f"/images/details/{cid}.webp",
             "final_score": round(raw_s, 6),
@@ -2633,7 +2672,16 @@ class SubstituteRecommender:
             },
         }
         if entry.get("pair_items"):
-            out["pair_items"] = entry["pair_items"]
+            loc_pairs = []
+            for pi in entry["pair_items"]:
+                p_bid = str(pi.get("base_id") or pi.get("id_str") or "")
+                p_cat = str(pi.get("category_name") or "")
+                loc_pairs.append({
+                    **pi,
+                    "name": _loc_cloth_name(p_bid, str(pi.get("name") or p_bid), eff_item, custom_names),
+                    "category_label": loc.category_name(p_cat, eff_ui),
+                })
+            out["pair_items"] = loc_pairs
         if entry.get("combo_reason"):
             out["combo_reason"] = entry["combo_reason"]
         return out
@@ -2712,9 +2760,15 @@ class SubstituteRecommender:
         refresh_seed: int = 0,
         allow_cross: bool = True,
         partner_item: dict[str, Any] | None = None,
+        item_lang: str | None = None,
+        ui_lang: str | None = None,
+        custom_names: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """为红框/黄框服装部件从个人衣柜推荐 Top-K 双视角平替（支持外层多因子权重、分槽、刷新轮换、饰品自定义、三档跨部位）。"""
         self._ensure_ready()
+        eff_ui = normalize_lang_code(ui_lang, get_active_ui_lang()) if ui_lang else get_active_ui_lang()
+        eff_item = normalize_lang_code(item_lang, eff_ui) if item_lang else eff_ui
+        loc = get_item_locale_manager()
         top_k = max(1, min(36, int(10 if top_k is None else top_k)))
         refresh_seed = max(0, int(refresh_seed or 0))
         allow_cross = bool(allow_cross)
@@ -2748,7 +2802,7 @@ class SubstituteRecommender:
         if not target_full:
             return {
                 "ok": False,
-                "error": "总图鉴库中未收录该部件，暂无法计算平替。",
+                "error": t_ui("rec.cloth_not_in_catalog", lang=eff_ui),
                 "items": [],
                 "slots": [],
             }
@@ -3451,13 +3505,15 @@ class SubstituteRecommender:
                     break
 
         if not pool_all and not combo_entries:
+            t_cat_disp = loc.category_name(target_cat_name, eff_ui)
             return {
                 "ok": True,
                 "target": {
                     "id_str": target_vid,
                     "base_id": target_base_id,
-                    "name": target_item.get("name") or target_full.get("name") or "",
+                    "name": _loc_cloth_name(target_base_id, str(target_item.get("name") or target_full.get("name") or ""), eff_item, custom_names),
                     "category_name": target_cat_name,
+                    "category_label": t_cat_disp,
                     "style_zh": target_style,
                     "tags_zh": target_tags,
                     "match_status": match_status,
@@ -3473,7 +3529,7 @@ class SubstituteRecommender:
                 "refresh_seed": refresh_seed,
                 "refresh_cycled": False,
                 "degraded": dual_cache is None,
-                "message": f"衣柜中暂无其他「{target_cat_name}」部件可作平替。",
+                "message": t_ui("rec.empty_same_cat", lang=eff_ui, cat=t_cat_disp),
             }
 
         slot_defs, overall_top, refresh_cycled = self._build_slots(
@@ -3481,21 +3537,21 @@ class SubstituteRecommender:
         )
 
         results = [
-            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints, eff_item, eff_ui, custom_names)
             for i, e in enumerate(overall_top, start=1)
         ]
         slots_out = [
             {
                 "key": skey,
                 "items": [
-                    self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+                    self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints, eff_item, eff_ui, custom_names)
                     for i, e in enumerate(s_list, start=1)
                 ],
             }
             for skey, s_list in slot_defs
         ]
         combo_out = [
-            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints)
+            self._serialize_item(i, e, target_cat_name, dual_cache, use_dye_target, custom_hints, eff_item, eff_ui, custom_names)
             for i, e in enumerate(combo_entries, start=1)
         ]
 
@@ -3504,11 +3560,12 @@ class SubstituteRecommender:
             "target": {
                 "id_str": target_vid,
                 "base_id": target_base_id,
-                "name": target_item.get("name") or target_full.get("name") or "",
-                "base_name": target_item.get("base_name") or target_full.get("name") or "",
+                "name": _loc_cloth_name(target_base_id, str(target_item.get("name") or target_full.get("name") or ""), eff_item, custom_names),
+                "base_name": _loc_cloth_name(target_base_id, str(target_full.get("name") or ""), eff_item, custom_names),
                 "variant_label": target_item.get("variant_label") or "原色",
                 "category_name": target_cat_name,
-                "rarity_str": get_item_locale_manager().rarity_label(target_full.get("version") or target_full.get("rarity"), get_active_ui_lang()) if (target_full.get("version") or target_full.get("rarity")) else "",
+                "category_label": loc.category_name(target_cat_name, eff_ui),
+                "rarity_str": loc.rarity_label(target_full.get("version") or target_full.get("rarity"), eff_ui) if (target_full.get("version") or target_full.get("rarity")) else "",
                 "style_zh": target_style,
                 "tags_zh": target_tags,
                 "suit_name": target_item.get("suit_name") or "",
@@ -3542,6 +3599,9 @@ class SubstituteRecommender:
         makeup_items: list[dict[str, Any]] | None = None,
         makeup_recommender: Any = None,
         mode: str = "aggressive",
+        item_lang: str | None = None,
+        ui_lang: str | None = None,
+        custom_names: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """全套综合平替引擎（大件 + 配饰 + 妆容）：
         支持 aggressive（激进：缺件与已有件尽量全套平替）与 conservative（保守：缺件必换，
@@ -3550,6 +3610,9 @@ class SubstituteRecommender:
         import time as _time
         t0 = _time.monotonic()
         self._ensure_ready()
+        eff_ui = normalize_lang_code(ui_lang, get_active_ui_lang()) if ui_lang else get_active_ui_lang()
+        eff_item = normalize_lang_code(item_lang, eff_ui) if item_lang else eff_ui
+        loc = get_item_locale_manager()
         dual_cache = self._ensure_dual_factors()
         mode_norm = "conservative" if str(mode or "").strip().lower() == "conservative" else "aggressive"
 
@@ -3752,7 +3815,7 @@ class SubstituteRecommender:
                 out.append({
                     "id_str": c_vid,
                     "base_id": c_bid,
-                    "name": str(c_full.get("name") or c_bid),
+                    "name": _loc_cloth_name(c_bid, str(c_full.get("name") or c_bid), eff_item, custom_names),
                     "thumb_url": self._thumb_for(c_vid, c_bid),
                     "onbody_url": f"/images/details/{c_bid}.webp" if has_image("details", f"{c_bid}.webp") else "",
                     "variant_label": str(vinfo.get("label") or ""),
@@ -4143,9 +4206,11 @@ class SubstituteRecommender:
             else:
                 owned_optimized += 1
             chosen["target_id_str"] = str(tgt.get("id_str") or "")
-            chosen["target_base_id"] = str(tgt.get("base_id") or "")
-            chosen["target_name"] = str(tgt.get("name") or "")
-            chosen["target_category_short"] = str(tgt.get("category_short") or "")
+            t_bid = str(tgt.get("base_id") or tgt.get("id_str") or "")
+            chosen["target_base_id"] = t_bid
+            chosen["target_name"] = _loc_cloth_name(t_bid, str(tgt.get("name") or ""), eff_item, custom_names)
+            t_cat_raw = str(tgt.get("category_name") or tgt.get("category_short") or "")
+            chosen["target_category_short"] = loc.category_name(t_cat_raw, eff_ui)
             if chosen.get("section") == "main":
                 main_out.append(chosen)
             else:
@@ -4167,7 +4232,9 @@ class SubstituteRecommender:
                     if keep_this_mk:
                         continue
                 try:
-                    mres = makeup_recommender.recommend(mk, top_k=5)
+                    mres = makeup_recommender.recommend(
+                        mk, top_k=5, item_lang=eff_item, ui_lang=eff_ui, custom_names=custom_names
+                    )
                 except Exception:
                     continue
                 mcands = list((mres or {}).get("items") or [])
@@ -4178,6 +4245,8 @@ class SubstituteRecommender:
                     missing_replaced += 1
                 else:
                     owned_optimized += 1
+                mk_bid = str(mk.get("base_id") or mk.get("id_str") or "")
+                mk_cat_raw = str(mk.get("category_name") or mk.get("category_short") or "")
                 mk_out.append({
                     "id_str": str(pick_mk.get("id_str") or pick_mk.get("base_id") or ""),
                     "base_id": str(pick_mk.get("base_id") or pick_mk.get("id_str") or ""),
@@ -4195,9 +4264,9 @@ class SubstituteRecommender:
                     "pair_items": [],
                     "change_type": "missing" if is_mk_miss else "optimize",
                     "target_id_str": str(mk.get("id_str") or ""),
-                    "target_base_id": str(mk.get("base_id") or mk.get("id_str") or ""),
-                    "target_name": str(mk.get("name") or ""),
-                    "target_category_short": str(mk.get("category_short") or ""),
+                    "target_base_id": mk_bid,
+                    "target_name": _loc_makeup_name(mk_bid, str(mk.get("name") or ""), eff_item, custom_names),
+                    "target_category_short": loc.category_name(mk_cat_raw, eff_ui),
                 })
 
         plan_items = main_out + acc_out + mk_out
@@ -4569,22 +4638,29 @@ class MakeupSubstituteRecommender:
         target_item: dict[str, Any],
         top_k: int = 3,
         weights: dict[str, Any] | None = None,
+        item_lang: str | None = None,
+        ui_lang: str | None = None,
+        custom_names: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         self._ensure_ready()
+        eff_ui = normalize_lang_code(ui_lang, get_active_ui_lang()) if ui_lang else get_active_ui_lang()
+        eff_item = normalize_lang_code(item_lang, eff_ui) if item_lang else eff_ui
+        loc = get_item_locale_manager()
         top_k = max(1, min(7, int(3 if top_k is None else top_k)))
 
         target_id = str(target_item.get("id_str") or target_item.get("id") or "")
         target_full = self.makeup_store.all_by_id.get(target_id)
         if not target_full:
-            return {"ok": False, "error": "妆容图鉴库中未收录该妆容，暂无法计算平替。", "items": []}
+            return {"ok": False, "error": t_ui("rec.mk_not_in_catalog", lang=eff_ui), "items": []}
 
         cat_idx = int(target_full.get("category_index", 0) or 0)
         cat_name = str(target_full.get("category_name") or target_item.get("category_short") or "妆容")
+        cat_disp = loc.category_name(f"妆容/{cat_name}", eff_ui)
         target_style = str(target_full.get("style_zh") or "")
         target_rarity = _rarity_num(target_full.get("rarity"))
         target_feat = self._get_feat(target_id)
         if target_feat is None:
-            return {"ok": False, "error": "该妆容暂无上脸效果图特征，暂无法计算平替。", "items": []}
+            return {"ok": False, "error": t_ui("rec.mk_no_feature", lang=eff_ui), "items": []}
 
         # 权重：支持玩家自定义 4 因子；默认按 5 个妆容部位自适应微调
         use_custom = False
@@ -4648,6 +4724,8 @@ class MakeupSubstituteRecommender:
             )
 
         if not scored:
+            t_set_id = str(target_full.get("set_id") or "")
+            t_suit = loc.suit_name(t_set_id, eff_item, str(target_full.get("set_name") or "")) if t_set_id else str(target_full.get("set_name") or "")
             return {
                 "ok": True,
                 "is_makeup": True,
@@ -4655,20 +4733,21 @@ class MakeupSubstituteRecommender:
                     "id_str": target_id,
                     "base_id": target_id,
                     "is_makeup": True,
-                    "name": str(target_full.get("name") or target_id),
+                    "name": _loc_makeup_name(target_id, str(target_full.get("name") or target_id), eff_item, custom_names),
                     "category_name": f"妆容/{cat_name}",
-                    "rarity_str": get_item_locale_manager().rarity_label(target_full.get("rarity"), get_active_ui_lang()) if target_full.get("rarity") else "",
+                    "category_label": cat_disp,
+                    "rarity_str": loc.rarity_label(target_full.get("rarity"), eff_ui) if target_full.get("rarity") else "",
                     "style_zh": target_style,
-                    "suit_name": str(target_full.get("set_name") or ""),
+                    "suit_name": t_suit,
                     "match_status": "red",
-                    "match_label": "未拥有",
+                    "match_label": t_ui("common.unowned", lang=eff_ui),
                     "thumb_url": f"/images/makeups/{target_id}.webp",
                     "onbody_url": f"/images/makeup_details/{target_id}.webp",
                 },
                 "items": [],
                 "total_candidates": 0,
                 "top_k": top_k,
-                "message": f"妆容室中暂无已拥有的「{cat_name}」可作平替。",
+                "message": t_ui("rec.mk_empty_same_cat", lang=eff_ui, cat=cat_disp),
             }
 
         scored.sort(key=lambda x: -x["raw_total"])
@@ -4694,22 +4773,26 @@ class MakeupSubstituteRecommender:
                 reasons.append(ui_text("浓淡与光影质感相近", "濃淡與光影質感相近", "Similar intensity & finish", "濃淡・質感が近い"))
 
             thumb_url = f"/images/makeups/{cid}.webp" if has_image("makeups", f"{cid}.webp") else ""
+            c_set_id = str(cfull.get("set_id") or "")
+            c_suit = loc.suit_name(c_set_id, eff_item, str(cfull.get("set_name") or "")) if c_set_id else str(cfull.get("set_name") or "")
+            c_loc_name = _loc_makeup_name(cid, str(cfull.get("name") or cid), eff_item, custom_names)
             results.append(
                 {
                     "rank": rank_i,
                     "id_str": cid,
                     "base_id": cid,
                     "is_makeup": True,
-                    "name": str(cfull.get("name") or cid),
-                    "base_name": str(cfull.get("name") or cid),
+                    "name": c_loc_name,
+                    "base_name": c_loc_name,
                     "variant_type": "base",
-                    "variant_label": "已拥有",
+                    "variant_label": t_ui("variant.owned", lang=eff_ui),
                     "variant_stamp": "",
                     "category_name": f"妆容/{cat_name}",
-                    "rarity_str": get_item_locale_manager().rarity_label(cfull.get("rarity"), get_active_ui_lang()) if cfull.get("rarity") else "",
+                    "category_label": cat_disp,
+                    "rarity_str": loc.rarity_label(cfull.get("rarity"), eff_ui) if cfull.get("rarity") else "",
                     "style_zh": str(cfull.get("style_zh") or ""),
                     "tags_zh": [],
-                    "suit_name": str(cfull.get("set_name") or ""),
+                    "suit_name": c_suit,
                     "thumb_url": thumb_url,
                     "onbody_url": f"/images/makeup_details/{cid}.webp",
                     "match_pct": match_pct,
@@ -4723,6 +4806,8 @@ class MakeupSubstituteRecommender:
                 }
             )
 
+        t_set_id = str(target_full.get("set_id") or "")
+        t_suit = loc.suit_name(t_set_id, eff_item, str(target_full.get("set_name") or "")) if t_set_id else str(target_full.get("set_name") or "")
         return {
             "ok": True,
             "is_makeup": True,
@@ -4730,13 +4815,14 @@ class MakeupSubstituteRecommender:
                 "id_str": target_id,
                 "base_id": target_id,
                 "is_makeup": True,
-                "name": str(target_full.get("name") or target_id),
+                "name": _loc_makeup_name(target_id, str(target_full.get("name") or target_id), eff_item, custom_names),
                 "category_name": f"妆容/{cat_name}",
-                "rarity_str": get_item_locale_manager().rarity_label(target_full.get("rarity"), get_active_ui_lang()) if target_full.get("rarity") else "",
+                "category_label": cat_disp,
+                "rarity_str": loc.rarity_label(target_full.get("rarity"), eff_ui) if target_full.get("rarity") else "",
                 "style_zh": target_style,
-                "suit_name": str(target_full.get("set_name") or ""),
+                "suit_name": t_suit,
                 "match_status": "red",
-                "match_label": "未拥有",
+                "match_label": t_ui("common.unowned", lang=eff_ui),
                 "thumb_url": f"/images/makeups/{target_id}.webp",
                 "onbody_url": f"/images/makeup_details/{target_id}.webp",
             },
