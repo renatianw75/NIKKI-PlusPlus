@@ -1,37 +1,37 @@
 {
-  "app_version": "1.2.10",
+  "app_version": "1.2.11",
   "data_version": "3.0.4",
-  "notes": "v1.2.10 更新事项：\n1. 修复搭配码平替推荐 s_dye 为空导致的崩溃（TypeError），并对全程序同类 numeric .get(..., 默认值) 写法完成兜底加固。\n2. 取消「数据管理」板块，简化录入体验：录入与并发匹配改为原子整体（中断不落盘、衣柜保持原样，不留残柜）；「导入衣柜」移至首页上方并支持拖拽 .zip 备份文件；每个账户卡片新增「导出」按钮（仅导出该账号，文件名带账号名）及「最新录入」时间显示；「手动录入」入口保留在衣柜管理页面右上角。\n",
+  "notes": "v1.2.11 更新事项：\n1. 补全悬浮球录入流程四语支持（简体中文 / 繁體中文 / English / 日本語）：框选提示条、开始确认窗、悬浮球录入状态文字、分区名显示及服装/妆容录入与并发匹配通知全部跟随当前界面语言。\n2. 修复中断或结束后悬浮球贴边进度窗残留不关的问题：新增任务代次防护丢弃迟到回调，隐藏指令移入收尾 finally 确保异常必发，并增加点击进度窗关闭与 5 秒自动隐藏兜底。\n",
   "notes_i18n": {
-    "zh": "v1.2.10 更新事项：\n1. 修复搭配码平替推荐 s_dye 为空导致的崩溃（TypeError），并对全程序同类 numeric .get(..., 默认值) 写法完成兜底加固。\n2. 取消「数据管理」板块，简化录入体验：录入与并发匹配改为原子整体（中断不落盘、衣柜保持原样，不留残柜）；「导入衣柜」移至首页上方并支持拖拽 .zip 备份文件；每个账户卡片新增「导出」按钮（仅导出该账号，文件名带账号名）及「最新录入」时间显示；「手动录入」入口保留在衣柜管理页面右上角。\n",
-    "tw": "v1.2.10 更新事項：\n1. 修復搭配碼平替推薦 s_dye 為空導致的崩潰（TypeError），並對全程式同類數值 .get(..., 預設值) 寫法完成兜底加固。\n2. 取消「資料管理」板塊，簡化錄入體驗：錄入與並發匹配改為原子整體（中斷不寫入、衣櫃保持原樣，不留殘櫃）；「匯入衣櫃」移至首頁上方並支援拖曳 .zip 備份檔案；每個帳戶卡片新增「匯出」按鈕（僅匯出該帳號，檔名帶帳號名）及「最新錄入」時間顯示；「手動錄入」入口保留在衣櫃管理頁面右上角。\n",
-    "en": "v1.2.10 Release Notes:\n1. Fixed a TypeError crash in outfit substitute recommendations when `s_dye` is None, and hardened similar numeric `.get(..., default)` lookups across the app.\n2. Removed the Data Management page for a simpler workflow: capture & concurrent matching are now atomic (interrupted runs discard in-flight results and leave your wardrobe untouched). \"Import Wardrobe\" moved to the top of Home with .zip drag-and-drop support; each account card now includes a per-account \"Export\" button (filename includes the account name) and a \"Last Recorded\" timestamp. Manual Entry remains available in the Wardrobe toolbar.\n",
-    "ja": "v1.2.10 アップデート内容：\n1. コーデコード代替おすすめで `s_dye` が None の場合に発生する TypeError クラッシュを修正し、同種の数値 `.get(..., 既定値)` 処理全体を安全化しました。\n2. 「データ管理」ページを廃止して操作を簡素化：スキャンと並列照合をアトミック化（中断時は書き込まず既存ワードローブをそのまま保持）。「ワードローブをインポート」をホーム上部に移動し .zip のドラッグ＆ドロップに対応。各アカウントカードに「エクスポート」ボタン（該当アカウントのみ出力・ファイル名にアカウント名付与）と「最終スキャン」時刻を追加しました。手動登録はワードローブ右上のボタンから引き続き利用できます。\n"
+    "zh": "v1.2.11 更新事项：\n1. 补全悬浮球录入流程四语支持（简体中文 / 繁體中文 / English / 日本語）：框选提示条、开始确认窗、悬浮球录入状态文字、分区名显示及服装/妆容录入与并发匹配通知全部跟随当前界面语言。\n2. 修复中断或结束后悬浮球贴边进度窗残留不关的问题：新增任务代次防护丢弃迟到回调，隐藏指令移入收尾 finally 确保异常必发，并增加点击进度窗关闭与 5 秒自动隐藏兜底。\n",
+    "tw": "v1.2.11 更新事項：\n1. 補全懸浮球錄入流程四語支援（简体中文 / 繁體中文 / English / 日本語）：框選提示條、開始確認窗、懸浮球錄入狀態文字、分區名顯示及服裝/妝容錄入與並發匹配通知全部跟隨目前介面語言。\n2. 修復中斷或結束後懸浮球貼邊進度窗殘留不關的問題：新增任務代次防護丟棄遲到回調，隱藏指令移入收尾 finally 確保異常必發，並增加點擊進度窗關閉與 5 秒自動隱藏兜底。\n",
+    "en": "v1.2.11 Release Notes:\n1. Completed 4-language localization (zh / tw / en / ja) for the entire floating-ball capture flow: region selection banner, start confirmation dialog, floating-ball recording state labels, category display names, and clothes/makeup capture & live-match notifications now all follow the active UI language.\n2. Fixed the floating-ball mini progress window staying stuck or reappearing after interrupting capture: added generation guards to drop stale callbacks, moved hide calls into `finally` blocks so exceptions still close the window, and added click-to-dismiss plus a 5-second fallback auto-hide.\n",
+    "ja": "v1.2.11 アップデート内容：\n1. フローティングボール取込フローの4言語対応（简体中文 / 繁體中文 / English / 日本語）を完了：範囲選択ガイド、開始確認ダイアログ、取込中ステータス表記、カテゴリ表示名、衣装・メイク取込および並列照合通知が現在の表示言語に完全追従します。\n2. 取込中断後にフローティングボール横の進捗ウィンドウが閉じず残る不具合を修正：世代ガードで遅延コールバックを破棄し、非表示処理を finally ブロックへ移動して例外時も確実に閉じるようにしたほか、クリックで閉じる操作と5秒後の自動非表示フォールバックを追加しました。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb",
+  "sha256": "cc541d1406be1650a072b37ddcdaf9454cc5c88e9ae9db67273594faaa7a538a",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb"
+      "sha256": "cc541d1406be1650a072b37ddcdaf9454cc5c88e9ae9db67273594faaa7a538a"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/NIKKI++_v1.2.10_Windows.zip",
-      "sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.11/NIKKI++_v1.2.11_Windows.zip",
+      "sha256": "cc541d1406be1650a072b37ddcdaf9454cc5c88e9ae9db67273594faaa7a538a"
     }
   ],
   "wincheng": {
-    "version": "1.2.10",
+    "version": "1.2.11",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764",
+    "sha256": "fc3d2a1acdd0c6f091bf04a01d13481599bf948216d40edd38e9180b84c2332a",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764"
+        "sha256": "fc3d2a1acdd0c6f091bf04a01d13481599bf948216d40edd38e9180b84c2332a"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/wincheng.zip",
-        "sha256": "e2c49708fc095c750f2ada693632462ccedc184cb14577d26cf2d9d2cf4bb764"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.11/wincheng.zip",
+        "sha256": "fc3d2a1acdd0c6f091bf04a01d13481599bf948216d40edd38e9180b84c2332a"
       }
     ]
   },
@@ -45,14 +45,14 @@
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.10/winshu.zip",
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.11/winshu.zip",
         "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
       }
     ]
   },
-  "version": "1.2.10",
-  "latest_version": "1.2.10",
+  "version": "1.2.11",
+  "latest_version": "1.2.11",
   "latest_data_version": "3.0.4",
-  "full_sha256": "6c329678bd370df092bbf03f7a7cc97cf12ab9ddd4a4bade025618bec20759bb",
-  "updated_at": "2026-12-23T08:34:36+00:00"
+  "full_sha256": "cc541d1406be1650a072b37ddcdaf9454cc5c88e9ae9db67273594faaa7a538a",
+  "updated_at": "2026-12-23T10:58:05+00:00"
 }

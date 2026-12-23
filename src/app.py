@@ -168,6 +168,7 @@ from core.recorder import (
     RegionSelectorOverlay,
     apply_noactivate_topmost,
     show_toast,
+    translate_category_display,
 )
 from core.recommender import (
     DEFAULT_MAKEUP_WEIGHTS,
@@ -1912,6 +1913,8 @@ class Nikki5App:
         self._stream_submitted = 0
         self._last_prog_pct = 0.0
         self._last_prog_title = "准备录入..."
+        self._mini_prog_gen = 0
+        self._mini_prog_active = False
 
         self._stream_makeup_matcher: StreamingMakeupMatcher | None = None
         self._mk_stream_done = 0
@@ -1962,6 +1965,7 @@ class Nikki5App:
             finish_cb=self._on_capture_finished,
             session_start_cb=self._on_session_start,
             category_done_cb=self._on_category_done,
+            get_lang=self._get_ui_lang,
         )
 
         self.makeup_capture = CaptureController(
@@ -1972,6 +1976,7 @@ class Nikki5App:
             finish_cb=self._on_makeup_capture_finished,
             session_start_cb=self._on_makeup_session_start,
             category_done_cb=self._on_makeup_category_done,
+            get_lang=self._get_ui_lang,
         )
 
     # ==================== 程序设置持久化 ====================
@@ -3021,9 +3026,12 @@ class Nikki5App:
         except Exception:
             return {"ok": False, "error": self._ui_text("生成圆角图标失败", "產生圓角圖示失敗", "Failed to create rounded icon", "アイコン生成に失敗しました")}
 
-    def _ui_text(self, zh: str, tw: str, en: str, ja: str) -> str:
+    def _get_ui_lang(self) -> str:
         raw_lang = (getattr(self, "app_settings", None) or {}).get("ui_language") or get_active_ui_lang()
-        return _core_ui_text(zh, tw, en, ja, lang=raw_lang)
+        return normalize_lang_code(raw_lang, "zh")
+
+    def _ui_text(self, zh: str, tw: str, en: str, ja: str) -> str:
+        return _core_ui_text(zh, tw, en, ja, lang=self._get_ui_lang())
 
     def reset_custom_icon(self) -> dict[str, Any]:
         self.appearance["custom_icon"] = ""
@@ -4879,8 +4887,18 @@ class Nikki5App:
         if self._stream_matcher is None:
             return ""
         if self._stream_submitted == 0:
-            return "三线并发 · 正在后台预热总库..."
-        return f"三线并发 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 审查 {self._stream_reviewed_done}"
+            return self._ui_text(
+                "三线并发 · 正在后台预热总库...",
+                "三線並發 · 正在背景預熱總庫...",
+                "Pipeline · Warming up catalog...",
+                "並列処理 · 図鑑キャッシュ準備中...",
+            )
+        return self._ui_text(
+            f"三线并发 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 审查 {self._stream_reviewed_done}",
+            f"三線並發 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 審查 {self._stream_reviewed_done}",
+            f"Pipeline · Matched {self._stream_matched_done}/{self._stream_submitted} · Reviewed {self._stream_reviewed_done}",
+            f"並列処理 · 照合 {self._stream_matched_done}/{self._stream_submitted} · 確認 {self._stream_reviewed_done}",
+        )
 
     def update_progress(self, pct: float, text: str) -> None:
         pct_clamped = max(0.0, min(100.0, float(pct)))
@@ -4888,33 +4906,50 @@ class Nikki5App:
         self._last_prog_title = text
         self._push_progress(pct_clamped, text)
 
-        if self.overlay.ball and (self.capture.is_running() or self._stream_matcher is not None):
+        if self.overlay.ball and self._mini_prog_active and (self.capture.is_running() or self._stream_matcher is not None):
+            gen = self._mini_prog_gen
             short_title = text if len(text) <= 24 else (text[:23] + "…")
             sub = self._format_stream_sub()
-            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(pct_clamped, short_title, sub))
+            self.overlay.post(
+                lambda _g=gen, _p=pct_clamped, _t=short_title, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_session_start(self, session_dir, incremental: bool = False) -> None:
+        self._mini_prog_gen += 1
+        gen = self._mini_prog_gen
+        self._mini_prog_active = True
         self._stream_matched_done = 0
         self._stream_reviewed_done = 0
         self._stream_submitted = 0
         sm = StreamingMatcher(
             session_dir=session_dir,
-            on_folder_matched=self._on_stream_folder_matched,
-            on_folder_reviewed=self._on_stream_folder_reviewed,
+            on_folder_matched=lambda md, sub, cn, _g=gen: self._on_stream_folder_matched(md, sub, cn, gen=_g),
+            on_folder_reviewed=lambda rd, sub, cn, st, _g=gen: self._on_stream_folder_reviewed(rd, sub, cn, st, gen=_g),
             max_workers=4,
             incremental=incremental,
         )
         sm.start()
         self._stream_matcher = sm
         self.busy = True
-        mode_tag = "更新录入 · 后台预热中..." if incremental else "边录边匹配 · 后台预热总库..."
-        self._push_progress(1.0, "准备识别左侧分区图标...", True)
+        mode_tag = (
+            self._ui_text("更新录入 · 后台预热中...", "更新錄入 · 背景預熱中...", "Incremental · Warming up...", "差分更新 · 準備中...")
+            if incremental
+            else self._ui_text("边录边匹配 · 后台预热总库...", "邊錄邊匹配 · 背景預熱總庫...", "Live match · Warming up...", "同時照合 · 準備中...")
+        )
+        init_title = self._ui_text(
+            "准备识别左侧分区图标...",
+            "準備辨識左側分區圖示...",
+            "Preparing to detect sidebar icons...",
+            "左側アイコンの認識を準備中...",
+        )
+        self._last_prog_pct = 1.0
+        self._last_prog_title = init_title
+        self._push_progress(1.0, init_title, True)
         if self.overlay.ball:
-            self.overlay.post(
-                lambda: self.overlay.ball.update_mini_progress(
-                    1.0, "准备识别左侧分区图标...", mode_tag
-                )
-            )
+            def _begin(_g=gen, _t=init_title, _m=mode_tag) -> None:
+                self.overlay.ball.begin_mini_progress(_g)
+                self.overlay.ball.update_mini_progress(1.0, _t, _m, gen=_g)
+            self.overlay.post(_begin)
 
     def _on_incremental_wardrobe_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
         sm = self._stream_matcher
@@ -4927,31 +4962,60 @@ class Nikki5App:
         if sm is not None:
             self._stream_submitted += 1
             sm.submit_folder(cat_dir, known_category=canonical_cat or None)
-            sub_txt = self._format_stream_sub()
-            if self.overlay.ball:
+            if self.overlay.ball and self._mini_prog_active:
+                gen = self._mini_prog_gen
+                sub_txt = self._format_stream_sub()
                 short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
-                self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+                self.overlay.post(
+                    lambda _g=gen, _p=self._last_prog_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+                )
 
-    def _on_stream_folder_matched(self, matched_done: int, submitted: int, cat_name: str) -> None:
+    def _on_stream_folder_matched(self, matched_done: int, submitted: int, cat_name: str, gen: int | None = None) -> None:
+        if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
+            return
         self._stream_matched_done = matched_done
         self._stream_submitted = max(self._stream_submitted, submitted)
-        sub_txt = f"三线并发 · 匹配 {matched_done}/{submitted} · 审查 {self._stream_reviewed_done}（{cat_name}）"
-        if self.overlay.ball:
+        cat_disp = translate_category_display(cat_name, self._get_ui_lang())
+        sub_txt = self._ui_text(
+            f"三线并发 · 匹配 {matched_done}/{submitted} · 审查 {self._stream_reviewed_done}（{cat_disp}）",
+            f"三線並發 · 匹配 {matched_done}/{submitted} · 審查 {self._stream_reviewed_done}（{cat_disp}）",
+            f"Pipeline · Match {matched_done}/{submitted} · Review {self._stream_reviewed_done} ({cat_disp})",
+            f"並列処理 · 照合 {matched_done}/{submitted} · 確認 {self._stream_reviewed_done}（{cat_disp}）",
+        )
+        if self.overlay.ball and self._mini_prog_active:
+            eff_gen = self._mini_prog_gen if gen is None else gen
             short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
-            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+            self.overlay.post(
+                lambda _g=eff_gen, _p=self._last_prog_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_stream_folder_reviewed(
-        self, reviewed_done: int, submitted: int, cat_name: str, stats: dict[str, int]
+        self, reviewed_done: int, submitted: int, cat_name: str, stats: dict[str, int], gen: int | None = None
     ) -> None:
+        if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
+            return
         self._stream_reviewed_done = reviewed_done
         self._stream_submitted = max(self._stream_submitted, submitted)
         rep = int(stats.get("rescued") or 0) + int(stats.get("repaired_variant") or 0)
         ign = int(stats.get("ignored_base") or 0)
-        tail = f"修复{rep}/忽略{ign}" if (rep or ign) else "已复核"
-        sub_txt = f"三线并发 · 匹配 {self._stream_matched_done}/{submitted} · 审查 {reviewed_done}（{cat_name} {tail}）"
-        if self.overlay.ball:
+        tail = (
+            self._ui_text(f"修复{rep}/忽略{ign}", f"修復{rep}/忽略{ign}", f"fix {rep}/skip {ign}", f"修復{rep}/除外{ign}")
+            if (rep or ign)
+            else self._ui_text("已复核", "已複核", "verified", "確認済")
+        )
+        cat_disp = translate_category_display(cat_name, self._get_ui_lang())
+        sub_txt = self._ui_text(
+            f"三线并发 · 匹配 {self._stream_matched_done}/{submitted} · 审查 {reviewed_done}（{cat_disp} {tail}）",
+            f"三線並發 · 匹配 {self._stream_matched_done}/{submitted} · 審查 {reviewed_done}（{cat_disp} {tail}）",
+            f"Pipeline · Match {self._stream_matched_done}/{submitted} · Review {reviewed_done} ({cat_disp} {tail})",
+            f"並列処理 · 照合 {self._stream_matched_done}/{submitted} · 確認 {reviewed_done}（{cat_disp} {tail}）",
+        )
+        if self.overlay.ball and self._mini_prog_active:
+            eff_gen = self._mini_prog_gen if gen is None else gen
             short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
-            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_prog_pct, short_t, sub_txt))
+            self.overlay.post(
+                lambda _g=eff_gen, _p=self._last_prog_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_capture_status(self, msg: str) -> None:
         if self.overlay.ball:
@@ -4968,31 +5032,38 @@ class Nikki5App:
 
     def _on_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
         sm = self._stream_matcher
+        gen = self._mini_prog_gen
+        if interrupted:
+            self._mini_prog_active = False
 
         def _finalize_job() -> None:
             set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             res = None
             err_txt = None
-            if sm is not None:
-                if interrupted:
-                    sm.cancel()
-                else:
-                    rem = max(0, self._stream_submitted - self._stream_matched_done)
-                    fin_title = (
-                        self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
-                        if rem > 0
-                        else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
-                    )
-                    self.update_progress(96.0, fin_title)
-                    try:
-                        res = sm.finalize()
-                    except Exception as e:
-                        err_txt = str(e)
-
-            self._stream_matcher = None
-            self.busy = False
-            if self.overlay.ball:
-                self.overlay.post(self.overlay.ball.hide_mini_progress)
+            try:
+                if sm is not None:
+                    if interrupted:
+                        sm.cancel()
+                    else:
+                        rem = max(0, self._stream_submitted - self._stream_matched_done)
+                        fin_title = (
+                            self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
+                            if rem > 0
+                            else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
+                        )
+                        self.update_progress(96.0, fin_title)
+                        try:
+                            res = sm.finalize()
+                        except Exception as e:
+                            err_txt = str(e)
+            finally:
+                self._stream_matcher = None
+                self.busy = False
+                if self._mini_prog_gen == gen:
+                    self._mini_prog_active = False
+                if self.overlay.ball:
+                    self.overlay.post(lambda _g=gen: self.overlay.ball.hide_mini_progress(gen=_g))
+                    self.overlay.post(lambda _g=gen: self.overlay.ball.schedule_hide_mini_progress(5000, gen=_g))
 
             if res is not None:
                 low_match = False
@@ -5086,10 +5157,26 @@ class Nikki5App:
         if not has_active_account():
             self.show_main()
             self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
-            self._on_notify("请先创建账号", "请先在「首页」创建一个账号并选择所属区服后再开始录入。")
+            self._on_notify(
+                self._ui_text("请先创建账号", "請先建立帳號", "Account Required", "アカウントが必要です"),
+                self._ui_text(
+                    "请先在「首页」创建一个账号并选择所属区服后再开始录入。",
+                    "請先在「首頁」建立一個帳號並選擇所屬區服後再開始錄入。",
+                    "Please create an account and select a server on Home before starting capture.",
+                    "ホームでアカウントを作成し、サーバーを選択してから取込を開始してください。",
+                ),
+            )
             return
         if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
-            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
+            self._on_notify(
+                self._ui_text("提示", "提示", "Notice", "お知らせ"),
+                self._ui_text(
+                    "当前已有录入或匹配任务在运行，请稍候。",
+                    "目前已有錄入或匹配任務在執行，請稍候。",
+                    "A capture or match task is already running. Please wait.",
+                    "現在スキャンまたは照合タスクが実行中です。しばらくお待ちください。",
+                ),
+            )
             return
         was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
         if self.overlay.ball:
@@ -5123,14 +5210,14 @@ class Nikki5App:
                 )
 
             def _cancel() -> None:
-                self.update_progress(0.0, "已取消录入。")
+                self.update_progress(0.0, self._ui_text("已取消录入。", "已取消錄入。", "Capture cancelled.", "取込をキャンセルしました。"))
 
             if self.overlay.root is not None:
-                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel)
+                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel, lang=self._get_ui_lang())
 
         def _on_sel_cancel() -> None:
             _restore_ball()
-            self.update_progress(0.0, "已取消框选。")
+            self.update_progress(0.0, self._ui_text("已取消框选。", "已取消框選。", "Selection cancelled.", "範囲選択をキャンセルしました。"))
 
         def _launch_selector() -> None:
             if self.overlay.root is not None:
@@ -5138,6 +5225,7 @@ class Nikki5App:
                     master=self.overlay.root,
                     on_selected=_after_box,
                     on_cancel=_on_sel_cancel,
+                    lang=self._get_ui_lang(),
                 )
 
         self.overlay.post(_launch_selector)
@@ -5197,29 +5285,44 @@ class Nikki5App:
         self._last_mk_pct = pct_c
         self._last_mk_title = text
         self._push_makeup_progress(pct_c, text)
-        if self.overlay.ball and (self.makeup_capture.is_running() or self._stream_makeup_matcher is not None):
+        if self.overlay.ball and self._mini_prog_active and (self.makeup_capture.is_running() or self._stream_makeup_matcher is not None):
+            gen = self._mini_prog_gen
             short_t = text if len(text) <= 24 else (text[:23] + "…")
             sub = self._format_mk_stream_sub()
-            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(pct_c, short_t, sub))
+            self.overlay.post(
+                lambda _g=gen, _p=pct_c, _t=short_t, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_makeup_session_start(self, session_dir, incremental: bool = False) -> None:
+        self._mini_prog_gen += 1
+        gen = self._mini_prog_gen
+        self._mini_prog_active = True
         self._mk_stream_done = 0
         self._mk_stream_sub = 0
         sm = StreamingMakeupMatcher(
             session_dir=session_dir,
-            on_folder_matched=self._on_makeup_folder_matched,
+            on_folder_matched=lambda d, s, cn, _g=gen: self._on_makeup_folder_matched(d, s, cn, gen=_g),
             max_workers=3,
             incremental=incremental,
         )
         sm.start()
         self._stream_makeup_matcher = sm
         self.makeup_busy = True
-        mode_tag = "妆容更新录入 · 预热 48×48 库..." if incremental else "妆容边录边匹配 · 预热 48×48 库..."
-        self._push_makeup_progress(2.0, "正在定位左侧「妆容」分区...", True)
+        mode_tag = (
+            self._ui_text("妆容更新录入 · 预热 48×48 库...", "妝容更新錄入 · 預熱 48×48 庫...", "Makeup update · Warming up...", "メイク差分更新 · 準備中...")
+            if incremental
+            else self._ui_text("妆容边录边匹配 · 预热 48×48 库...", "妝容邊錄邊匹配 · 預熱 48×48 庫...", "Makeup live match · Warming up...", "メイク同時照合 · 準備中...")
+        )
+        mk_init_push = self._ui_text("正在定位左侧「妆容」分区...", "正在定位左側「妝容」分區...", "Locating Makeup sidebar tab...", "左側の「メイク」区分を検出中...")
+        mk_init_short = self._ui_text("定位左侧妆容分区...", "定位左側妝容分區...", "Locating Makeup tab...", "メイク区分を検出中...")
+        self._last_mk_pct = 2.0
+        self._last_mk_title = mk_init_short
+        self._push_makeup_progress(2.0, mk_init_push, True)
         if self.overlay.ball:
-            self.overlay.post(
-                lambda: self.overlay.ball.update_mini_progress(2.0, "定位左侧妆容分区...", mode_tag)
-            )
+            def _begin_mk(_g=gen, _t=mk_init_short, _m=mode_tag) -> None:
+                self.overlay.ball.begin_mini_progress(_g)
+                self.overlay.ball.update_mini_progress(2.0, _t, _m, gen=_g)
+            self.overlay.post(_begin_mk)
 
     def _on_incremental_makeup_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
         sm = self._stream_makeup_matcher
@@ -5232,39 +5335,61 @@ class Nikki5App:
         if sm is not None:
             self._mk_stream_sub += 1
             sm.submit_folder(cat_dir, known_cat=None)
-            sub_txt = self._format_mk_stream_sub()
-            if self.overlay.ball:
+            if self.overlay.ball and self._mini_prog_active:
+                gen = self._mini_prog_gen
+                sub_txt = self._format_mk_stream_sub()
                 short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
-                self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_mk_pct, short_t, sub_txt))
+                self.overlay.post(
+                    lambda _g=gen, _p=self._last_mk_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+                )
 
-    def _on_makeup_folder_matched(self, done: int, sub: int, cname: str) -> None:
+    def _on_makeup_folder_matched(self, done: int, sub: int, cname: str, gen: int | None = None) -> None:
+        if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
+            return
         self._mk_stream_done = done
         self._mk_stream_sub = max(self._mk_stream_sub, sub)
-        sub_txt = f"妆容边录边匹配 · 已匹配 {done}/{sub} 区（{cname}）"
-        if self.overlay.ball:
+        cat_disp = translate_category_display(cname, self._get_ui_lang())
+        sub_txt = self._ui_text(
+            f"妆容边录边匹配 · 已匹配 {done}/{sub} 区（{cat_disp}）",
+            f"妝容邊錄邊匹配 · 已匹配 {done}/{sub} 區（{cat_disp}）",
+            f"Makeup live match · {done}/{sub} done ({cat_disp})",
+            f"メイク同時照合 · {done}/{sub} 完了（{cat_disp}）",
+        )
+        if self.overlay.ball and self._mini_prog_active:
+            eff_gen = self._mini_prog_gen if gen is None else gen
             short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
-            self.overlay.post(lambda: self.overlay.ball.update_mini_progress(self._last_mk_pct, short_t, sub_txt))
+            self.overlay.post(
+                lambda _g=eff_gen, _p=self._last_mk_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_makeup_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
         sm = self._stream_makeup_matcher
+        gen = self._mini_prog_gen
+        if interrupted:
+            self._mini_prog_active = False
 
         def _fin() -> None:
             set_active_ui_lang((self.app_settings or {}).get("ui_language"))
             res = None
             err_txt = None
-            if sm is not None:
-                if interrupted:
-                    sm.cancel()
-                else:
-                    self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
-                    try:
-                        res = sm.finalize()
-                    except Exception as e:
-                        err_txt = str(e)
-            self._stream_makeup_matcher = None
-            self.makeup_busy = False
-            if self.overlay.ball:
-                self.overlay.post(self.overlay.ball.hide_mini_progress)
+            try:
+                if sm is not None:
+                    if interrupted:
+                        sm.cancel()
+                    else:
+                        self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
+                        try:
+                            res = sm.finalize()
+                        except Exception as e:
+                            err_txt = str(e)
+            finally:
+                self._stream_makeup_matcher = None
+                self.makeup_busy = False
+                if self._mini_prog_gen == gen:
+                    self._mini_prog_active = False
+                if self.overlay.ball:
+                    self.overlay.post(lambda _g=gen: self.overlay.ball.hide_mini_progress(gen=_g))
+                    self.overlay.post(lambda _g=gen: self.overlay.ball.schedule_hide_mini_progress(5000, gen=_g))
             if res is not None:
                 if res.get("incremental"):
                     na = res.get("newly_added_count", 0)
@@ -5340,10 +5465,26 @@ class Nikki5App:
         if not has_active_account():
             self.show_main()
             self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
-            self._on_notify("请先创建账号", "请先在「首页」创建一个账号并选择所属区服后再开始录入。")
+            self._on_notify(
+                self._ui_text("请先创建账号", "請先建立帳號", "Account Required", "アカウントが必要です"),
+                self._ui_text(
+                    "请先在「首页」创建一个账号并选择所属区服后再开始录入。",
+                    "請先在「首頁」建立一個帳號並選擇所屬區服後再開始錄入。",
+                    "Please create an account and select a server on Home before starting capture.",
+                    "ホームでアカウントを作成し、サーバーを選択してから取込を開始してください。",
+                ),
+            )
             return
         if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
-            self._on_notify("提示", "当前已有录入或匹配任务在运行，请稍候。")
+            self._on_notify(
+                self._ui_text("提示", "提示", "Notice", "お知らせ"),
+                self._ui_text(
+                    "当前已有录入或匹配任务在运行，请稍候。",
+                    "目前已有錄入或匹配任務在執行，請稍候。",
+                    "A capture or match task is already running. Please wait.",
+                    "現在スキャンまたは照合タスクが実行中です。しばらくお待ちください。",
+                ),
+            )
             return
         was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
         if self.overlay.ball:
@@ -5376,18 +5517,18 @@ class Nikki5App:
                 )
 
             def _cancel() -> None:
-                self.update_makeup_progress(0.0, "已取消妆容录入。")
+                self.update_makeup_progress(0.0, self._ui_text("已取消妆容录入。", "已取消妝容錄入。", "Makeup capture cancelled.", "メイク取込をキャンセルしました。"))
 
             if self.overlay.root is not None:
-                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel)
+                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel, lang=self._get_ui_lang())
 
         def _on_cancel() -> None:
             _restore()
-            self.update_makeup_progress(0.0, "已取消框选。")
+            self.update_makeup_progress(0.0, self._ui_text("已取消框选。", "已取消框選。", "Selection cancelled.", "範囲選択をキャンセルしました。"))
 
         def _launch() -> None:
             if self.overlay.root is not None:
-                RegionSelectorOverlay(master=self.overlay.root, on_selected=_after_box, on_cancel=_on_cancel)
+                RegionSelectorOverlay(master=self.overlay.root, on_selected=_after_box, on_cancel=_on_cancel, lang=self._get_ui_lang())
 
         self.overlay.post(_launch)
 

@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageGrab
 
 from .accounts import get_account_paths
+from .i18n import get_active_ui_lang, get_item_locale_manager, normalize_lang_code
 from .paths import CAPTURES_DIR, CAPTURES_MAKEUP_DIR, CAT_ICONS_NPZ, CONFIG_PATH
 
 user32 = ctypes.windll.user32
@@ -948,6 +949,302 @@ _BALL_I18N: dict[str, dict[str, str]] = {
     },
 }
 
+# Extend _BALL_I18N with capture flow, overlay, confirm dialog & status messages (4 languages)
+_BALL_I18N["zh"].update({
+    "move_to_stop": "动鼠标停",
+    "region_tip": "按住左键框选整个衣柜面板，松开确认  |  右键或 ESC 取消",
+    "confirm_title": "✦  准备开始自动录入",
+    "confirm_body": "录入途中接管屏幕将导致中断。\n数据会残留至中断处（移动鼠标即可中断）。",
+    "confirm_ok": "确定",
+    "confirm_cancel": "取消录入",
+    "cat_makeup": "妆容",
+    "current_area": "当前区域",
+    "current_makeup_area": "当前妆容区域",
+    "cap_stopped": "录入已中断...",
+    "cap_mouse_stop": "检测到手动移动鼠标，已中断录入",
+    "cap_f8_stop": "已按 F8 中断录入",
+    "cap_inc_match_page": "更新匹配 [{cat}] 第 {page} 屏...",
+    "cap_inc_hit_owned": "[{cat}] 命中已有部件，切换下一区",
+    "cap_scroll_adjust": "[{cat}] 滚动略慢，温和回调步数至 {steps}",
+    "cap_capturing_page": "录入中 [{cat}] 第 {page} 屏",
+    "admin_title": "缺少管理员权限",
+    "admin_body": "需要管理员权限才能模拟点击并置顶悬浮球；请重新启动并在 UAC 中选择「是」。",
+    "mk_admin_body": "需要管理员权限才能录入。请重新启动并在 UAC 中选择「是」。",
+    "reselect_title": "需要重新框选",
+    "reselect_body": "默认框选区域超出当前屏幕，请重新框选。",
+    "cap_prep_single": "正在激活游戏窗口并准备录入...",
+    "cap_prep_all": "正在激活游戏窗口并识别左侧分区图标...",
+    "cap_single_running": "单独区域录入中（仅当前分区）...",
+    "cap_single_status": "单区录入：当前区域",
+    "cap_cat_prog": "录入 [{cat}] ({cur}/{total})",
+    "cap_switch_cat": "切换分区：{cat}",
+    "cap_locate_icon": "定位图标：{cat}",
+    "game_no_resp_title": "游戏未响应模拟操作",
+    "game_no_resp_body": "请确认游戏为无边框窗口模式且未被弹窗遮挡。",
+    "cap_acc_retry": "检测到饰品未展开，正在自动校准重试 ({n}/3)...",
+    "cap_acc_enter_prog": "展开饰品并录入 [{cat}] ({cur}/{total})",
+    "cap_acc_return": "检测到偏离饰品区，正在自动返回定位 [{cat}]...",
+    "acc_fail_title": "饰品分区定位失败",
+    "acc_fail_body": "未能检测到饰品子分区图标，已保留前 7 大区数据并收尾匹配。",
+    "cap_saving": "正在保存截图...",
+    "cap_interrupted_msg": "录入已中断（数据残留至中断处）：已保存 {cats} 个分区 / {pages} 屏（{secs}s）",
+    "cap_interrupted_status": "已中断（正在收尾匹配）",
+    "cap_done_msg": "录入完成（{secs}s · {cats}区/{pages}屏），正在收尾并发匹配...",
+    "cap_done_skipped": "（未进入：{skipped}，可切换单独区域补录）",
+    "cap_done_status": "录入完成 ({cats}区/{pages}屏)",
+    "cap_error_msg": "录入出错：{err}",
+    "cap_error_title": "录入出错",
+    "mk_prep_single": "正在准备单独区域妆容录入...",
+    "mk_prep_all": "正在识别左侧「妆容」分区状态...",
+    "mk_single_running": "单独区域妆容录入中（仅当前分区）...",
+    "mk_single_status": "单区妆容录入：当前区域",
+    "mk_find_icon": "下滑左侧栏寻找「妆容」图标...",
+    "mk_expand_try": "点击展开「妆容」分区 ({n}/4)...",
+    "mk_fail_title": "未检测到妆容子栏",
+    "mk_fail_body": "未能展开游戏左侧「妆容」子菜单，请先在游戏内点开妆容后重试。",
+    "mk_interrupted_msg": "妆容录入已中断：已保存 {cats} 个子区 / {pages} 屏（{secs}s）",
+    "mk_done_msg": "妆容录入完成（{secs}s · {cats}区/{pages}屏），正在高精匹配...",
+    "mk_error_msg": "妆容录入出错：{err}",
+})
+
+_BALL_I18N["tw"].update({
+    "move_to_stop": "動滑鼠停",
+    "region_tip": "按住左鍵框選整個衣櫃面板，放開確認  |  右鍵或 ESC 取消",
+    "confirm_title": "✦  準備開始自動錄入",
+    "confirm_body": "錄入途中接管螢幕將導致中斷。\n資料會殘留至中斷處（移動滑鼠即可中斷）。",
+    "confirm_ok": "確定",
+    "confirm_cancel": "取消錄入",
+    "cat_makeup": "妝容",
+    "current_area": "目前區域",
+    "current_makeup_area": "目前妝容區域",
+    "cap_stopped": "錄入已中斷...",
+    "cap_mouse_stop": "偵測到手動移動滑鼠，已中斷錄入",
+    "cap_f8_stop": "已按 F8 中斷錄入",
+    "cap_inc_match_page": "更新匹配 [{cat}] 第 {page} 屏...",
+    "cap_inc_hit_owned": "[{cat}] 命中已有部件，切換下一區",
+    "cap_scroll_adjust": "[{cat}] 捲動略慢，溫和回調步數至 {steps}",
+    "cap_capturing_page": "錄入中 [{cat}] 第 {page} 屏",
+    "admin_title": "缺少管理員權限",
+    "admin_body": "需要管理員權限才能模擬點擊並置頂懸浮球；請重新啟動並在 UAC 中選擇「是」。",
+    "mk_admin_body": "需要管理員權限才能錄入。請重新啟動並在 UAC 中選擇「是」。",
+    "reselect_title": "需要重新框選",
+    "reselect_body": "預設框選區域超出目前螢幕，請重新框選。",
+    "cap_prep_single": "正在啟用遊戲視窗並準備錄入...",
+    "cap_prep_all": "正在啟用遊戲視窗並辨識左側分區圖示...",
+    "cap_single_running": "單獨區域錄入中（僅目前分區）...",
+    "cap_single_status": "單區錄入：目前區域",
+    "cap_cat_prog": "錄入 [{cat}] ({cur}/{total})",
+    "cap_switch_cat": "切換分區：{cat}",
+    "cap_locate_icon": "定位圖示：{cat}",
+    "game_no_resp_title": "遊戲未回應模擬操作",
+    "game_no_resp_body": "請確認遊戲為無邊框視窗模式且未被彈窗遮擋。",
+    "cap_acc_retry": "偵測到飾品未展開，正在自動校準重試 ({n}/3)...",
+    "cap_acc_enter_prog": "展開飾品並錄入 [{cat}] ({cur}/{total})",
+    "cap_acc_return": "偵測到偏離飾品區，正在自動返回定位 [{cat}]...",
+    "acc_fail_title": "飾品分區定位失敗",
+    "acc_fail_body": "未能偵測到飾品子分區圖示，已保留前 7 大區資料並收尾匹配。",
+    "cap_saving": "正在儲存截圖...",
+    "cap_interrupted_msg": "錄入已中斷（資料殘留至中斷處）：已儲存 {cats} 個分區 / {pages} 屏（{secs}s）",
+    "cap_interrupted_status": "已中斷（正在收尾匹配）",
+    "cap_done_msg": "錄入完成（{secs}s · {cats}區/{pages}屏），正在收尾並發匹配...",
+    "cap_done_skipped": "（未進入：{skipped}，可切換單獨區域補錄）",
+    "cap_done_status": "錄入完成 ({cats}區/{pages}屏)",
+    "cap_error_msg": "錄入出錯：{err}",
+    "cap_error_title": "錄入出錯",
+    "mk_prep_single": "正在準備單獨區域妝容錄入...",
+    "mk_prep_all": "正在辨識左側「妝容」分區狀態...",
+    "mk_single_running": "單獨區域妝容錄入中（僅目前分區）...",
+    "mk_single_status": "單區妝容錄入：目前區域",
+    "mk_find_icon": "下滑左側欄尋找「妝容」圖示...",
+    "mk_expand_try": "點擊展開「妝容」分區 ({n}/4)...",
+    "mk_fail_title": "未偵測到妝容子欄",
+    "mk_fail_body": "未能展開遊戲左側「妝容」子選單，請先在遊戲內點開妝容後重試。",
+    "mk_interrupted_msg": "妝容錄入已中斷：已儲存 {cats} 個子區 / {pages} 屏（{secs}s）",
+    "mk_done_msg": "妝容錄入完成（{secs}s · {cats}區/{pages}屏），正在高精匹配...",
+    "mk_error_msg": "妝容錄入出錯：{err}",
+})
+
+_BALL_I18N["en"].update({
+    "move_to_stop": "Move=Stop",
+    "region_tip": "Drag left mouse to select the wardrobe panel, release to confirm  |  Right-click or ESC to cancel",
+    "confirm_title": "✦  Ready to Start Auto-Capture",
+    "confirm_body": "Taking over the screen will interrupt capture.\nMove the mouse anytime to stop.",
+    "confirm_ok": "Start",
+    "confirm_cancel": "Cancel",
+    "cat_makeup": "Makeup",
+    "current_area": "Current Area",
+    "current_makeup_area": "Current Makeup Area",
+    "cap_stopped": "Capture stopped...",
+    "cap_mouse_stop": "Mouse movement detected, capture stopped",
+    "cap_f8_stop": "Stopped capture (F8)",
+    "cap_inc_match_page": "Matching [{cat}] page {page}...",
+    "cap_inc_hit_owned": "[{cat}] hit owned item, switching tab",
+    "cap_scroll_adjust": "[{cat}] scroll slow, adjusting steps to {steps}",
+    "cap_capturing_page": "Capturing [{cat}] page {page}",
+    "admin_title": "Administrator Permission Required",
+    "admin_body": "Administrator permission is required for simulated clicks and the always-on-top overlay. Please restart and select 'Yes' in UAC.",
+    "mk_admin_body": "Administrator permission is required to capture. Please restart and select 'Yes' in UAC.",
+    "reselect_title": "Reselect Capture Area",
+    "reselect_body": "The default capture area is outside the current screen. Please reselect.",
+    "cap_prep_single": "Focusing game window and preparing capture...",
+    "cap_prep_all": "Focusing game window and detecting sidebar icons...",
+    "cap_single_running": "Single area capture (current tab only)...",
+    "cap_single_status": "Single Area: Current Tab",
+    "cap_cat_prog": "Capturing [{cat}] ({cur}/{total})",
+    "cap_switch_cat": "Switching tab: {cat}",
+    "cap_locate_icon": "Locating icon: {cat}",
+    "game_no_resp_title": "Game Not Responding",
+    "game_no_resp_body": "Please ensure the game is in Borderless Window mode and not blocked by popups.",
+    "cap_acc_retry": "Accessories not expanded, recalibrating ({n}/3)...",
+    "cap_acc_enter_prog": "Opening Accessories [{cat}] ({cur}/{total})",
+    "cap_acc_return": "Left Accessories panel, returning to [{cat}]...",
+    "acc_fail_title": "Accessories Detection Failed",
+    "acc_fail_body": "Could not detect accessory sub-icons. Keeping the first 7 categories and finishing match.",
+    "cap_saving": "Saving screenshots...",
+    "cap_interrupted_msg": "Capture interrupted: saved {cats} tabs / {pages} screens ({secs}s)",
+    "cap_interrupted_status": "Interrupted (finishing match)",
+    "cap_done_msg": "Capture done ({secs}s · {cats} tabs/{pages} screens), finalizing match...",
+    "cap_done_skipped": " (Skipped: {skipped}; use Single Area to add)",
+    "cap_done_status": "Done ({cats} tabs/{pages} screens)",
+    "cap_error_msg": "Capture error: {err}",
+    "cap_error_title": "Capture Error",
+    "mk_prep_single": "Preparing single-area makeup capture...",
+    "mk_prep_all": "Detecting Makeup sidebar state...",
+    "mk_single_running": "Single area makeup capture (current tab only)...",
+    "mk_single_status": "Single Makeup Area: Current Tab",
+    "mk_find_icon": "Scrolling sidebar for Makeup icon...",
+    "mk_expand_try": "Expanding Makeup tab ({n}/4)...",
+    "mk_fail_title": "Makeup Sub-menu Not Found",
+    "mk_fail_body": "Could not expand the Makeup sub-menu. Please open Makeup in-game and retry.",
+    "mk_interrupted_msg": "Makeup capture interrupted: saved {cats} tabs / {pages} screens ({secs}s)",
+    "mk_done_msg": "Makeup capture done ({secs}s · {cats} tabs/{pages} screens), matching...",
+    "mk_error_msg": "Makeup capture error: {err}",
+})
+
+_BALL_I18N["ja"].update({
+    "move_to_stop": "移動で停止",
+    "region_tip": "左ドラッグでワードローブ全体を選択し離して確定  |  右クリックまたは ESC でキャンセル",
+    "confirm_title": "✦  自動取込を開始します",
+    "confirm_body": "取込中に画面を操作すると中断されます。\nマウスを動かすとすぐ中断できます。",
+    "confirm_ok": "開始",
+    "confirm_cancel": "キャンセル",
+    "cat_makeup": "メイク",
+    "current_area": "現在のエリア",
+    "current_makeup_area": "現在のメイクエリア",
+    "cap_stopped": "取込を中断しました...",
+    "cap_mouse_stop": "マウス操作を検知したため中断しました",
+    "cap_f8_stop": "F8 キーで取込を中断しました",
+    "cap_inc_match_page": "差分照合中 [{cat}] {page} 画面目...",
+    "cap_inc_hit_owned": "[{cat}] 所持済みを検知、次の区分へ切替",
+    "cap_scroll_adjust": "[{cat}] スクロール速度を調整（{steps} ステップ）",
+    "cap_capturing_page": "取込中 [{cat}] {page} 画面目",
+    "admin_title": "管理者権限が必要です",
+    "admin_body": "自動操作と最前面オーバーレイには管理者権限が必要です。再起動して UAC で「はい」を選択してください。",
+    "mk_admin_body": "取り込みには管理者権限が必要です。再起動して UAC で「はい」を選択してください。",
+    "reselect_title": "範囲を再選択してください",
+    "reselect_body": "既定の選択範囲が画面外です。もう一度範囲を選択してください。",
+    "cap_prep_single": "ゲーム画面をアクティブにして準備中...",
+    "cap_prep_all": "ゲーム画面をアクティブにして左アイコンを認識中...",
+    "cap_single_running": "単一エリア取込中（現在の区分のみ）...",
+    "cap_single_status": "単区取込：現在のエリア",
+    "cap_cat_prog": "取込中 [{cat}] ({cur}/{total})",
+    "cap_switch_cat": "区分切替：{cat}",
+    "cap_locate_icon": "アイコン検出：{cat}",
+    "game_no_resp_title": "ゲームが操作に応答しません",
+    "game_no_resp_body": "ゲームがボーダレスウィンドウモードで、ポップアップに隠れていないか確認してください。",
+    "cap_acc_retry": "アクセサリー未展開、自動再調整中 ({n}/3)...",
+    "cap_acc_enter_prog": "アクセサリー展開・取込 [{cat}] ({cur}/{total})",
+    "cap_acc_return": "アクセサリー外を検知、[{cat}] へ復帰中...",
+    "acc_fail_title": "アクセサリー区分の検出に失敗",
+    "acc_fail_body": "アクセサリーのサブアイコンを検出できませんでした。最初の7区分を保持して照合します。",
+    "cap_saving": "スクリーンショットを保存中...",
+    "cap_interrupted_msg": "取込中断：{cats} 区分 / {pages} 画面を保存（{secs}s）",
+    "cap_interrupted_status": "中断済み（照合を完了中）",
+    "cap_done_msg": "取込完了（{secs}s · {cats}区分/{pages}画面）、並列照合を完了中...",
+    "cap_done_skipped": "（未進入：{skipped}、単一エリアで追加取込可能）",
+    "cap_done_status": "取込完了 ({cats}区分/{pages}画面)",
+    "cap_error_msg": "取込エラー：{err}",
+    "cap_error_title": "取込エラー",
+    "mk_prep_single": "単一エリアのメイク取込を準備中...",
+    "mk_prep_all": "左側の「メイク」区分を認識中...",
+    "mk_single_running": "単一エリアのメイク取込中（現在の区分のみ）...",
+    "mk_single_status": "単区メイク取込：現在のエリア",
+    "mk_find_icon": "左バーをスクロールして「メイク」を検索中...",
+    "mk_expand_try": "「メイク」区分を展開中 ({n}/4)...",
+    "mk_fail_title": "メイクサブメニューが見つかりません",
+    "mk_fail_body": "左側の「メイク」を展開できませんでした。ゲーム内でメイクを開いて再試行してください。",
+    "mk_interrupted_msg": "メイク取込中断：{cats} サブ区分 / {pages} 画面を保存（{secs}s）",
+    "mk_done_msg": "メイク取込完了（{secs}s · {cats}区分/{pages}画面）、照合中...",
+    "mk_error_msg": "メイク取込エラー：{err}",
+})
+
+_CAT_DISPLAY_FALLBACK: dict[str, dict[str, str]] = {
+    "tw": {
+        "发型": "髮型", "连衣裙": "連身裙", "外套": "外套", "上衣": "上衣",
+        "下装": "下裝", "袜子": "襪子", "鞋子": "鞋子", "饰品": "飾品",
+        "饰品/发饰": "飾品/髮飾", "饰品/帽子": "飾品/帽子", "饰品/耳饰": "飾品/耳飾",
+        "饰品/颈饰": "飾品/頸飾", "饰品/腕饰": "飾品/腕飾", "饰品/项圈": "飾品/頸鍊",
+        "饰品/手套": "飾品/手套", "饰品/面饰": "飾品/面飾", "饰品/胸饰": "飾品/胸飾",
+        "饰品/挂饰": "飾品/掛飾", "饰品/背饰": "飾品/背飾", "饰品/戒指": "飾品/戒指",
+        "饰品/臂饰": "飾品/臂飾", "饰品/手持物": "飾品/手持物", "饰品/肤绘": "飾品/膚繪",
+        "饰品/幻形饰物": "飾品/幻形飾物",
+        "底妆": "底妝", "眉妆": "眉妝", "睫毛": "睫毛", "美瞳": "美瞳", "唇妆": "唇妝",
+    },
+    "en": {
+        "发型": "Hair", "连衣裙": "Dresses", "外套": "Outerwear", "上衣": "Tops",
+        "下装": "Bottoms", "袜子": "Socks", "鞋子": "Shoes", "饰品": "Accessories",
+        "饰品/发饰": "Hair Accessories", "饰品/帽子": "Headwear", "饰品/耳饰": "Earrings",
+        "饰品/颈饰": "Neckwear", "饰品/腕饰": "Bracelets", "饰品/项圈": "Chokers",
+        "饰品/手套": "Gloves", "饰品/面饰": "Face Decorations", "饰品/胸饰": "Chest Accessories",
+        "饰品/挂饰": "Pendants", "饰品/背饰": "Backpieces", "饰品/戒指": "Rings",
+        "饰品/臂饰": "Arm Decorations", "饰品/手持物": "Handhelds", "饰品/肤绘": "Body Paint",
+        "饰品/幻形饰物": "Shapeshifting Accessories",
+        "底妆": "Base Makeup", "眉妆": "Eyebrows", "睫毛": "Eyelashes", "美瞳": "Contact Lenses", "唇妆": "Lips",
+    },
+    "ja": {
+        "发型": "ヘアスタイル", "连衣裙": "ドレス", "外套": "コート", "上衣": "トップス",
+        "下装": "ボトムス", "袜子": "ソックス", "鞋子": "シューズ", "饰品": "アクセサリー",
+        "饰品/发饰": "髪飾り", "饰品/帽子": "帽子", "饰品/耳饰": "耳飾り",
+        "饰品/颈饰": "首飾り", "饰品/腕饰": "手飾り", "饰品/项圈": "チョーカー",
+        "饰品/手套": "手袋", "饰品/面饰": "顔飾り", "饰品/胸饰": "胸飾り",
+        "饰品/挂饰": "掛け装飾", "饰品/背饰": "背飾り", "饰品/戒指": "指輪",
+        "饰品/臂饰": "腕飾り", "饰品/手持物": "手持品", "饰品/肤绘": "シール",
+        "饰品/幻形饰物": "変幻装飾",
+        "底妆": "ベース", "眉妆": "アイブロウ", "睫毛": "アイラッシュ", "美瞳": "カラコン", "唇妆": "リップ",
+    },
+}
+
+
+def translate_category_display(cat_name: str, lang: str | None = None) -> str:
+    """仅用于 UI 显示层的分区名四语映射，绝不改变内部目录名/匹配键。"""
+    norm_lang = normalize_lang_code(lang or get_active_ui_lang(), "zh")
+    raw = str(cat_name or "").strip()
+    if not raw or norm_lang == "zh":
+        return raw
+    if raw == "当前区域" or raw.startswith("单区_"):
+        return _ball_tr(norm_lang, "current_area")
+    if raw == "当前妆容区域" or raw.startswith("单区妆容_"):
+        return _ball_tr(norm_lang, "current_makeup_area")
+    if raw.startswith("妆容/"):
+        sub = raw.split("/", 1)[1]
+        sub_disp = translate_category_display(sub, norm_lang)
+        return f"{_ball_tr(norm_lang, 'cat_makeup')}/{sub_disp}"
+    lookup_key = raw.replace("饰品_", "饰品/", 1) if raw.startswith("饰品_") else raw
+    try:
+        loc_val = get_item_locale_manager().category_name(lookup_key, norm_lang)
+        if loc_val and loc_val != lookup_key:
+            return loc_val
+    except Exception:
+        pass
+    fb_map = _CAT_DISPLAY_FALLBACK.get(norm_lang) or {}
+    if lookup_key in fb_map:
+        return fb_map[lookup_key]
+    if "/" in lookup_key:
+        sub = lookup_key.split("/", 1)[1]
+        if sub in fb_map:
+            return fb_map[sub]
+    return raw
+
 
 def _ball_tr(lang: str, key: str) -> str:
     pack = _BALL_I18N.get(lang) or _BALL_I18N["zh"]
@@ -1114,6 +1411,7 @@ class CaptureConfirmDialog(tk.Toplevel):
         master: tk.Tk,
         on_confirm: Callable[[], None],
         on_cancel: Callable[[], None],
+        lang: str = "zh",
     ) -> None:
         super().__init__(master)
         pal = _ACTIVE_OVERLAY_THEME
@@ -1127,7 +1425,7 @@ class CaptureConfirmDialog(tk.Toplevel):
         hdr.pack(fill="x")
         tk.Label(
             hdr,
-            text="✦  准备开始自动录入",
+            text=_ball_tr(lang, "confirm_title"),
             font=("Microsoft YaHei UI", 10, "bold"),
             fg=pal["accent"],
             bg=pal["header_bg"],
@@ -1151,7 +1449,7 @@ class CaptureConfirmDialog(tk.Toplevel):
 
         tk.Label(
             self,
-            text="录入途中接管屏幕将导致中断。\n数据会残留至中断处（移动鼠标即可中断）。",
+            text=_ball_tr(lang, "confirm_body"),
             font=("Microsoft YaHei UI", 10),
             fg=pal["text"],
             bg=pal["bg"],
@@ -1165,7 +1463,7 @@ class CaptureConfirmDialog(tk.Toplevel):
 
         tk.Button(
             btn_row,
-            text="确定",
+            text=_ball_tr(lang, "confirm_ok"),
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["accent"],
             fg="#FFFFFF",
@@ -1180,7 +1478,7 @@ class CaptureConfirmDialog(tk.Toplevel):
 
         tk.Button(
             btn_row,
-            text="取消录入",
+            text=_ball_tr(lang, "confirm_cancel"),
             font=("Microsoft YaHei UI", 10),
             bg=pal["btn_sec_bg"],
             fg=pal["btn_sec_fg"],
@@ -1225,6 +1523,7 @@ class RegionSelectorOverlay:
         master: tk.Tk,
         on_selected: Callable[[list[int]], None],
         on_cancel: Callable[[], None] | None = None,
+        lang: str = "zh",
     ) -> None:
         self.on_selected = on_selected
         self.on_cancel = on_cancel
@@ -1255,7 +1554,7 @@ class RegionSelectorOverlay:
         tip_id = self.canvas.create_text(
             sw // 2,
             48,
-            text="按住左键框选整个衣柜面板，松开确认  |  右键或 ESC 取消",
+            text=_ball_tr(lang, "region_tip"),
             fill=pal["accent"],
             font=("Microsoft YaHei UI", 11, "bold"),
             anchor="center",
@@ -1443,7 +1742,7 @@ class FloatingBallWindow:
 
         self._panel_btn_start = tk.Button(
             self._panel_row1,
-            text="更新服装录入" if self.record_mode == "incremental" else "全新服装录入",
+            text=_ball_tr(self.language, "c_inc" if self.record_mode == "incremental" else "c_full"),
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["accent"],
             fg="#FFFFFF",
@@ -1459,7 +1758,7 @@ class FloatingBallWindow:
 
         self._panel_btn_makeup = tk.Button(
             self._panel_row1,
-            text="更新妆容录入" if self.record_mode == "incremental" else "全新妆容录入",
+            text=_ball_tr(self.language, "m_inc" if self.record_mode == "incremental" else "m_full"),
             font=("Microsoft YaHei UI", 10, "bold"),
             bg=pal["accent"],
             fg="#FFFFFF",
@@ -1532,17 +1831,19 @@ class FloatingBallWindow:
 
         # 跟随悬浮星的边录边匹配进度条窗（基础尺寸放大至原 120%，实时同步主界面明暗主题并绑定悬浮星缩放）
         self.prog_visible = False
+        self._prog_gen = 0
+        self._prog_active = False
         self.prog_win = tk.Toplevel(master)
         self.prog_win.overrideredirect(True)
         self.prog_win.attributes("-topmost", True)
-        self.prog_win.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=2)
+        self.prog_win.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=2, cursor="hand2")
         self.prog_win.withdraw()
 
         self._prog_title_var = tk.StringVar(value=_ball_tr(self.language, "prep"))
         self._prog_pct_var = tk.StringVar(value="0%")
         self._prog_sub_var = tk.StringVar(value=_ball_tr(self.language, "prog_ready"))
 
-        self._prog_top = tk.Frame(self.prog_win, bg=pal["bg"])
+        self._prog_top = tk.Frame(self.prog_win, bg=pal["bg"], cursor="hand2")
         self._prog_top.pack(fill="x", padx=13, pady=(10, 6))
         self._prog_title_lbl = tk.Label(
             self._prog_top,
@@ -1552,6 +1853,7 @@ class FloatingBallWindow:
             bg=pal["bg"],
             anchor="w",
             width=26,
+            cursor="hand2",
         )
         self._prog_title_lbl.pack(side="left", fill="x", expand=True)
         self._prog_pct_lbl = tk.Label(
@@ -1562,6 +1864,7 @@ class FloatingBallWindow:
             bg=pal["bg"],
             anchor="e",
             width=5,
+            cursor="hand2",
         )
         self._prog_pct_lbl.pack(side="right")
 
@@ -1573,6 +1876,7 @@ class FloatingBallWindow:
             height=self._bar_h,
             bg=pal["bar_bg"],
             highlightthickness=0,
+            cursor="hand2",
         )
         self._bar_canvas.pack(padx=13, pady=(0, 6))
         self._bar_fill = self._bar_canvas.create_rectangle(
@@ -1586,8 +1890,20 @@ class FloatingBallWindow:
             fg=pal["muted"],
             bg=pal["bg"],
             anchor="w",
+            cursor="hand2",
         )
         self._prog_sub_lbl.pack(fill="x", padx=13, pady=(0, 10))
+
+        # 点击进度窗任意区域立即隐藏兜底
+        for _w in (
+            self.prog_win,
+            self._prog_top,
+            self._prog_title_lbl,
+            self._prog_pct_lbl,
+            self._bar_canvas,
+            self._prog_sub_lbl,
+        ):
+            _w.bind("<Button-1>", lambda _e: self.hide_mini_progress())
 
         self.win.after(150, self._init_win32)
         self.win.after(1000, self._keep_topmost)
@@ -1809,6 +2125,9 @@ class FloatingBallWindow:
         self.status_var.set(_ball_tr(self.language, "ready"))
         self._panel_btn_main.configure(text=_ball_tr(self.language, "open_main"))
         self._panel_mode_lbl.configure(text=_ball_tr(self.language, "mode_scope"))
+        if not self.prog_visible:
+            self._prog_title_var.set(_ball_tr(self.language, "prep"))
+            self._prog_sub_var.set(_ball_tr(self.language, "prog_ready"))
         self._sync_mode_button_labels()
         self._draw_mode_slider()
         self._draw_scope_slider()
@@ -1899,7 +2218,17 @@ class FloatingBallWindow:
         self.panel.withdraw()
         self.panel_open = False
 
-    def update_mini_progress(self, pct: float, title_text: str, sub_text: str = "") -> None:
+    def begin_mini_progress(self, gen: int | None = None) -> int:
+        if gen is not None:
+            self._prog_gen = int(gen)
+        else:
+            self._prog_gen += 1
+        self._prog_active = True
+        return self._prog_gen
+
+    def update_mini_progress(self, pct: float, title_text: str, sub_text: str = "", gen: int | None = None) -> None:
+        if gen is not None and (not self._prog_active or int(gen) != self._prog_gen):
+            return
         pct_c = max(0.0, min(100.0, float(pct)))
         self._last_prog_pct = pct_c
         self._prog_title_var.set(title_text)
@@ -1917,23 +2246,33 @@ class FloatingBallWindow:
         elif self.prog_visible:
             self._position_prog(self.win.winfo_x(), self.win.winfo_y())
 
-    def hide_mini_progress(self) -> None:
+    def hide_mini_progress(self, gen: int | None = None) -> None:
+        if gen is not None and int(gen) != self._prog_gen:
+            return
+        self._prog_active = False
         self.prog_visible = False
         self.prog_win.withdraw()
+
+    def schedule_hide_mini_progress(self, delay_ms: int = 5000, gen: int | None = None) -> None:
+        try:
+            self.win.after(int(delay_ms), lambda _g=gen: self.hide_mini_progress(gen=_g))
+        except Exception:
+            pass
 
     def set_recording_state(self, recording: bool) -> None:
         cx = self.BALL_SIZE // 2
         if recording:
             self.canvas.itemconfig(self.ball, fill="#FB7185")
+            top_sz = 10 if self.language == "en" else 12
             self.canvas.itemconfig(
                 self.label_top,
                 text=_ball_tr(self.language, "recording"),
-                font=("Microsoft YaHei UI", 12, "bold"),
+                font=("Microsoft YaHei UI", top_sz, "bold"),
             )
             self.canvas.coords(self.label_top, cx, cx - 9)
             self.canvas.itemconfig(
                 self.label_sub,
-                text="动鼠标停",
+                text=_ball_tr(self.language, "move_to_stop"),
                 font=("Microsoft YaHei UI", 8, "bold"),
             )
             self.canvas.coords(self.label_sub, cx, cx + 13)
@@ -1985,6 +2324,7 @@ class CaptureController:
         finish_cb: Callable[[bool, int, int, str], None] | None = None,
         session_start_cb: Callable[..., None] | None = None,
         category_done_cb: Callable[[Path, str, int, int], None] | None = None,
+        get_lang: Callable[[], str] | None = None,
     ) -> None:
         self.progress_cb = progress_cb
         self.status_cb = status_cb
@@ -1993,6 +2333,7 @@ class CaptureController:
         self.finish_cb = finish_cb
         self.session_start_cb = session_start_cb
         self.category_done_cb = category_done_cb
+        self.get_lang = get_lang
         self.stop_event = threading.Event()
         self.user_interrupted = False
         self.thread: threading.Thread | None = None
@@ -2001,6 +2342,26 @@ class CaptureController:
         self._monitor_active = False
         self.icon_finder = SidebarIconFinder()
         self._session_scroll_steps: int | None = None
+
+    def _lang(self) -> str:
+        if self.get_lang is not None:
+            try:
+                return normalize_lang_code(self.get_lang(), "zh")
+            except Exception:
+                pass
+        return get_active_ui_lang()
+
+    def _tr(self, key: str, **kw) -> str:
+        txt = _ball_tr(self._lang(), key)
+        if kw:
+            try:
+                return txt.format(**kw)
+            except Exception:
+                return txt
+        return txt
+
+    def _cat_disp(self, cat_name: str) -> str:
+        return translate_category_display(cat_name, self._lang())
 
     @staticmethod
     def _measure_vertical_scroll_px(prev_grid: Image.Image, cur_grid: Image.Image) -> float | None:
@@ -2108,7 +2469,7 @@ class CaptureController:
         if by_user:
             self.user_interrupted = True
         self.stop_event.set()
-        self.status_cb("录入已中断...")
+        self.status_cb(self._tr("cap_stopped"))
 
     def _set_cursor(self, x: int, y: int) -> None:
         with self._cursor_lock:
@@ -2160,12 +2521,12 @@ class CaptureController:
                 if dist > 48.0:
                     self.user_interrupted = True
                     self.stop_event.set()
-                    self.status_cb("检测到手动移动鼠标，已中断录入")
+                    self.status_cb(self._tr("cap_mouse_stop"))
                     return
             if is_key_pressed(VK_F8):
                 self.user_interrupted = True
                 self.stop_event.set()
-                self.status_cb("已按 F8 中断录入")
+                self.status_cb(self._tr("cap_f8_stop"))
                 return
             time.sleep(0.035)
 
@@ -2272,19 +2633,21 @@ class CaptureController:
         prev_card_streaks: list[int] = []
         speedup_cooldown = 0
 
+        cat_disp = self._cat_disp(cname)
+
         def _record_and_check(frame_img: Image.Image) -> bool:
             nonlocal page
             page += 1
             save_path = cat_dir / f"{file_prefix}_{page:03d}.png"
             if page_check_cb is not None:
                 _save_png_fast(frame_img, save_path)
-                self.status_cb(f"更新匹配 [{cname}] 第 {page} 屏...")
+                self.status_cb(self._tr("cap_inc_match_page", cat=cat_disp, page=page))
                 try:
                     hit_owned = bool(page_check_cb(frame_img, cat_key, page, save_path))
                 except Exception:
                     hit_owned = False
                 if hit_owned:
-                    self.status_cb(f"[{cname}] 命中已有部件，切换下一区")
+                    self.status_cb(self._tr("cap_inc_hit_owned", cat=cat_disp))
                     return True
             else:
                 futures.append(io_pool.submit(_save_png_fast, frame_img, save_path))
@@ -2357,12 +2720,12 @@ class CaptureController:
                     self._session_scroll_steps = cur_steps
                     speedup_cooldown = 4
                     cur_streaks = [1] * len(cur_streaks)
-                    self.status_cb(f"[{cname}] 滚动略慢，温和回调步数至 {cur_steps}")
+                    self.status_cb(self._tr("cap_scroll_adjust", cat=cat_disp, steps=cur_steps))
                 prev_card_vecs = cur_card_vecs
                 prev_card_streaks = cur_streaks
 
             prev_grid = cur_grid
-            self.status_cb(f"录入中 [{cname}] 第 {page} 屏")
+            self.status_cb(self._tr("cap_capturing_page", cat=cat_disp, page=page))
             self._scroll_smooth(sx, sy, steps=cur_steps, delta_per_step=scroll_delta, interval=step_interval)
 
         return page
@@ -2497,16 +2860,15 @@ class CaptureController:
                 use_calibrated = bool(cfg.get("categories_calibrated", False))
 
                 if not is_admin():
-                    warn = "需要管理员权限才能模拟点击并置顶悬浮球；请重新启动并在 UAC 中选择‘是’。 / Administrator permission is required for simulated clicks and the always-on-top overlay."
                     if self.notify_cb:
-                        self.notify_cb("缺少管理员权限 / Administrator permission required", warn)
+                        self.notify_cb(self._tr("admin_title"), self._tr("admin_body"))
                     self.state_cb(False)
                     return
 
                 sw = int(user32.GetSystemMetrics(0) or 0); sh = int(user32.GetSystemMetrics(1) or 0)
                 if not (0 <= x1 < x2 <= sw and 0 <= y1 < y2 <= sh):
                     if self.notify_cb:
-                        self.notify_cb("需要重新框选 / Reselect the capture area", "默认框选区域超出当前屏幕，请重新框选。 / The default capture area is outside the current screen.")
+                        self.notify_cb(self._tr("reselect_title"), self._tr("reselect_body"))
                     self.state_cb(False)
                     return
 
@@ -2531,7 +2893,7 @@ class CaptureController:
                         pass
 
                 _dbg(f"bbox={bbox} size={w_box}x{h_box} inc={incremental} single={single_region}")
-                self.progress_cb(1.0, "正在激活游戏窗口并准备录入..." if single_region else "正在激活游戏窗口并识别左侧分区图标...")
+                self.progress_cb(1.0, self._tr("cap_prep_single" if single_region else "cap_prep_all"))
 
                 time.sleep(0.18)
                 focus_window_at(sx, sy)
@@ -2552,8 +2914,8 @@ class CaptureController:
                     sx = x1 + min(w_box - 24, int(bar_cx + (w_box - bar_cx) * 0.65))
                     cat_dir = session_dir / f"单区_{time.strftime('%H%M%S')}"
                     cat_futs_single: list[concurrent.futures.Future] = []
-                    self.progress_cb(12.0, "单独区域录入中（仅当前分区）...")
-                    self.status_cb("单区录入：当前区域")
+                    self.progress_cb(12.0, self._tr("cap_single_running"))
+                    self.status_cb(self._tr("cap_single_status"))
                     pages_single = self._capture_one_category(
                         io_pool, cat_futs_single, cat_dir, "当前区域",
                         bbox, sx, sy, scroll_steps, scroll_delta, step_interval,
@@ -2699,8 +3061,9 @@ class CaptureController:
                         rel_y = max(int(h_box * 0.12), min(int(h_box * 0.90), rel_y))
 
                         pct = min(92.0, (cat_count / expected_total_cats) * 92.0)
-                        self.progress_cb(pct, f"录入 [{cname}] ({cat_count + 1}/{expected_total_cats})")
-                        self.status_cb(f"切换分区：{cname}")
+                        cname_disp = self._cat_disp(cname)
+                        self.progress_cb(pct, self._tr("cap_cat_prog", cat=cname_disp, cur=cat_count + 1, total=expected_total_cats))
+                        self.status_cb(self._tr("cap_switch_cat", cat=cname_disp))
                         self._click_at(bar_x, y1 + rel_y)
                         first_panel = self._wait_page_settled(bbox, min_wait=click_delay, max_wait=0.85)
                         if self.stop_event.is_set():
@@ -2744,7 +3107,7 @@ class CaptureController:
                             no_move_cats += 1
                             if no_move_cats >= 2:
                                 if self.notify_cb:
-                                    self.notify_cb("游戏未响应模拟操作", "请确认游戏为无边框窗口模式且未被弹窗遮挡。")
+                                    self.notify_cb(self._tr("game_no_resp_title"), self._tr("game_no_resp_body"))
                                 self.stop_event.set()
                                 break
                         else:
@@ -2803,7 +3166,7 @@ class CaptureController:
                             elif rec_try > 0:
                                 raw_chk = finder.scan_main_icons(cur_p, cur_bcx) if finder.available() else {}
                                 if not raw_chk:
-                                    self.status_cb(f"检测到饰品未展开，正在自动校准重试 ({rec_try}/3)...")
+                                    self.status_cb(self._tr("cap_acc_retry", n=rec_try))
                                     self._scroll_smooth(cur_bx, y1 + int(h_box * 0.45), steps=4, delta_per_step=120, interval=0.010)
                                     if self._sleep_interruptible(0.24):
                                         return None, int(h_box * 0.724), cur_bcx
@@ -2852,11 +3215,12 @@ class CaptureController:
                         return None, int(h_box * 0.724), bar_cx
 
                     if not self.stop_event.is_set():
+                        hp_disp = self._cat_disp("饰品/发饰")
                         self.progress_cb(
                             min(92.0, (cat_count / expected_total_cats) * 92.0),
-                            f"展开饰品并录入 [饰品/发饰] ({cat_count + 1}/{expected_total_cats})",
+                            self._tr("cap_acc_enter_prog", cat=hp_disp, cur=cat_count + 1, total=expected_total_cats),
                         )
-                        self.status_cb("切换分区：饰品/发饰")
+                        self.status_cb(self._tr("cap_switch_cat", cat=hp_disp))
                         first_acc_panel, div_y, bar_cx_acc = _enter_accessories_verified()
 
                         if first_acc_panel is not None and not self.stop_event.is_set():
@@ -3030,7 +3394,7 @@ class CaptureController:
                                     if not in_acc_now:
                                         if allow_heal and acc_recoveries < 3:
                                             acc_recoveries += 1
-                                            self.status_cb(f"检测到偏离饰品区，正在自动返回定位 [{target_name}]...")
+                                            self.status_cb(self._tr("cap_acc_return", cat=self._cat_disp(f"饰品/{target_name}")))
                                             healed, _, _ = _enter_accessories_verified()
                                             if healed is not None:
                                                 _refresh_acc_geometry(healed)
@@ -3067,12 +3431,13 @@ class CaptureController:
                                     if self.stop_event.is_set():
                                         break
                                     tname = ACCESSORY_ORDER[target_idx]
+                                    tdisp = self._cat_disp(f"饰品/{tname}")
                                     pct_s = min(96.0, (cat_count / expected_total_cats) * 95.0)
                                     self.progress_cb(
                                         pct_s,
-                                        f"录入 [饰品/{tname}] ({cat_count + 1}/{expected_total_cats})",
+                                        self._tr("cap_cat_prog", cat=tdisp, cur=cat_count + 1, total=expected_total_cats),
                                     )
-                                    self.status_cb(f"定位图标：饰品/{tname}")
+                                    self.status_cb(self._tr("cap_locate_icon", cat=tdisp))
 
                                     settled_img = _find_and_click_acc(target_idx, tname)
                                     if settled_img is None or self.stop_event.is_set():
@@ -3097,11 +3462,11 @@ class CaptureController:
                                     _flush_and_notify(cat_futs_s, cdir, f"饰品/{tname}")
                         elif not self.stop_event.is_set():
                             if self.notify_cb:
-                                self.notify_cb("饰品分区定位失败", "未能检测到饰品子分区图标，已保留前 7 大区数据并收尾匹配。")
+                                self.notify_cb(self._tr("acc_fail_title"), self._tr("acc_fail_body"))
                     _flush_dbg()
 
                 self._monitor_active = False
-                self.status_cb("正在保存截图...")
+                self.status_cb(self._tr("cap_saving"))
                 for fut in futures:
                     fut.result()
 
@@ -3125,27 +3490,29 @@ class CaptureController:
                 )
                 interrupted = bool(self.user_interrupted or self.stop_event.is_set())
                 if interrupted:
-                    msg = f"录入已中断（数据残留至中断处）：已保存 {cat_count} 个分区 / {total_saved} 屏（{elapsed:.0f}s）"
+                    msg = self._tr("cap_interrupted_msg", cats=cat_count, pages=total_saved, secs=f"{elapsed:.0f}")
                     self.progress_cb(min(95.0, (cat_count / expected_total_cats) * 95.0), msg)
-                    self.status_cb("已中断（正在收尾匹配）")
+                    self.status_cb(self._tr("cap_interrupted_status"))
                 else:
-                    msg = f"录入完成（{elapsed:.0f}s · {cat_count}区/{total_saved}屏），正在收尾并发匹配..."
+                    msg = self._tr("cap_done_msg", secs=f"{elapsed:.0f}", cats=cat_count, pages=total_saved)
                     if skipped_cats:
-                        msg += f"（未进入：{', '.join(skipped_cats)}，可切换单独区域补录）"
+                        skipped_disp = ", ".join(self._cat_disp(s) for s in skipped_cats)
+                        msg += self._tr("cap_done_skipped", skipped=skipped_disp)
                     self.progress_cb(96.0, msg)
-                    self.status_cb(f"录入完成 ({cat_count}区/{total_saved}屏)")
+                    self.status_cb(self._tr("cap_done_status", cats=cat_count, pages=total_saved))
                     if total_saved > 0:
                         self._cleanup_old_sessions(get_account_paths().captures_dir, keep_count=2)
                 if self.finish_cb:
                     self.finish_cb(interrupted, cat_count, total_saved, msg)
             except Exception as e:
                 self._monitor_active = False
-                self.progress_cb(0.0, f"录入出错：{e}")
-                self.status_cb(f"录入出错: {e}")
+                err_msg = self._tr("cap_error_msg", err=e)
+                self.progress_cb(0.0, err_msg)
+                self.status_cb(err_msg)
                 if self.finish_cb:
-                    self.finish_cb(True, cat_count, total_saved, f"录入出错：{e}")
+                    self.finish_cb(True, cat_count, total_saved, err_msg)
                 elif self.notify_cb:
-                    self.notify_cb("录入出错", str(e))
+                    self.notify_cb(self._tr("cap_error_title"), str(e))
             finally:
                 self._monitor_active = False
                 io_pool.shutdown(wait=False)
@@ -3238,13 +3605,13 @@ class CaptureController:
 
                 if not is_admin():
                     if self.notify_cb:
-                        self.notify_cb("缺少管理员权限 / Administrator permission required", "需要管理员权限才能录入。请重新启动并在 UAC 中选择‘是’。 / Restart and approve the administrator prompt.")
+                        self.notify_cb(self._tr("admin_title"), self._tr("mk_admin_body"))
                     self.state_cb(False)
                     return
                 sw = int(user32.GetSystemMetrics(0) or 0); sh = int(user32.GetSystemMetrics(1) or 0)
                 if not (0 <= x1 < x2 <= sw and 0 <= y1 < y2 <= sh):
                     if self.notify_cb:
-                        self.notify_cb("需要重新框选 / Reselect the capture area", "默认框选区域超出当前屏幕，请重新框选。 / The default capture area is outside the current screen.")
+                        self.notify_cb(self._tr("reselect_title"), self._tr("reselect_body"))
                     self.state_cb(False)
                     return
 
@@ -3256,7 +3623,7 @@ class CaptureController:
                         self.session_start_cb(session_dir, merge_mode)
                     except TypeError:
                         self.session_start_cb(session_dir)
-                self.progress_cb(2.0, "正在准备单独区域妆容录入..." if single_region else "正在识别左侧「妆容」分区状态...")
+                self.progress_cb(2.0, self._tr("mk_prep_single" if single_region else "mk_prep_all"))
 
                 time.sleep(0.18)
                 focus_window_at(sx, sy)
@@ -3287,8 +3654,8 @@ class CaptureController:
                     sx = x1 + min(w_box - 24, int(bcx_s + (w_box - bcx_s) * 0.65))
                     sub_dir = session_dir / f"单区妆容_{time.strftime('%H%M%S')}"
                     futs_single: list[concurrent.futures.Future] = []
-                    self.progress_cb(15.0, "单独区域妆容录入中（仅当前分区）...")
-                    self.status_cb("单区妆容录入：当前区域")
+                    self.progress_cb(15.0, self._tr("mk_single_running"))
+                    self.status_cb(self._tr("mk_single_status"))
                     pages_s = self._capture_one_category(
                         io_pool, futs_single, sub_dir, "当前妆容区域", bbox, sx, sy,
                         scroll_steps, scroll_delta, step_interval, scroll_delay,
@@ -3368,7 +3735,7 @@ class CaptureController:
 
                             mk_x, mk_y, mk_sc = finder.find_makeup_main_icon(cur_p, bcx_c)
                             if mk_sc < 0.70:
-                                self.status_cb("下滑左侧栏寻找「妆容」图标...")
+                                self.status_cb(self._tr("mk_find_icon"))
                                 self._scroll_smooth(x1 + bcx_c, y1 + int(h_box * 0.50), steps=8, delta_per_step=-120, interval=0.010)
                                 if self._sleep_interruptible(0.28):
                                     return None, bcx_c, int(h_box * 0.22)
@@ -3383,7 +3750,7 @@ class CaptureController:
                                 click_y = y1 + min(int(h_box * 0.84), mk_y + int(h_box * 0.044))
 
                             _dbg(f"expand_attempt={attempt + 1} click=({click_x - x1},{click_y - y1}) mk_sc={mk_sc:.3f}")
-                            self.status_cb(f"点击展开「妆容」分区 ({attempt + 1}/4)...")
+                            self.status_cb(self._tr("mk_expand_try", n=attempt + 1))
                             self._click_at(click_x, click_y)
                             settled_p = self._wait_page_settled(bbox, min_wait=click_delay + 0.12, max_wait=0.95)
                             if self.stop_event.is_set():
@@ -3397,7 +3764,7 @@ class CaptureController:
                     if mk_panel is None and not self.stop_event.is_set():
                         _dbg("ensure_expanded FAILED")
                         if self.notify_cb:
-                            self.notify_cb("未检测到妆容子栏", "未能展开游戏左侧「妆容」子菜单，请先在游戏内点开妆容后重试。")
+                            self.notify_cb(self._tr("mk_fail_title"), self._tr("mk_fail_body"))
                     elif mk_panel is not None and not self.stop_event.is_set():
                         def _compute_bounds(p_img: Image.Image, bcx_val: int, py_val: int) -> tuple[int, int, int, int, tuple[int, int, int, int]]:
                             nonlocal sx
@@ -3560,9 +3927,10 @@ class CaptureController:
                             if target_name not in finder.makeup_sub_names:
                                 continue
                             target_idx = finder.makeup_sub_names.index(target_name)
+                            mk_disp = self._cat_disp(f"妆容/{target_name}")
                             pct = min(92.0, 10.0 + (cat_count / 5.0) * 82.0)
-                            self.progress_cb(pct, f"录入 [妆容/{target_name}] ({cat_count + 1}/5)")
-                            self.status_cb(f"定位图标：妆容/{target_name}")
+                            self.progress_cb(pct, self._tr("cap_cat_prog", cat=mk_disp, cur=cat_count + 1, total=5))
+                            self.status_cb(self._tr("cap_locate_icon", cat=mk_disp))
 
                             settled_img = _find_and_click_makeup_sub(target_idx, target_name)
                             if settled_img is None or self.stop_event.is_set():
@@ -3598,9 +3966,9 @@ class CaptureController:
                 elapsed = time.time() - t_start
                 interrupted = bool(self.user_interrupted or self.stop_event.is_set())
                 msg = (
-                    f"妆容录入已中断：已保存 {cat_count} 个子区 / {total_saved} 屏（{elapsed:.0f}s）"
+                    self._tr("mk_interrupted_msg", cats=cat_count, pages=total_saved, secs=f"{elapsed:.0f}")
                     if interrupted
-                    else f"妆容录入完成（{elapsed:.0f}s · {cat_count}区/{total_saved}屏），正在高精匹配..."
+                    else self._tr("mk_done_msg", secs=f"{elapsed:.0f}", cats=cat_count, pages=total_saved)
                 )
                 if not interrupted and total_saved > 0:
                     self._cleanup_old_sessions(get_account_paths().captures_makeup_dir, keep_count=2)
@@ -3609,9 +3977,10 @@ class CaptureController:
                     self.finish_cb(interrupted, cat_count, total_saved, msg)
             except Exception as e:
                 self._monitor_active = False
-                self.progress_cb(0.0, f"妆容录入出错：{e}")
+                mk_err = self._tr("mk_error_msg", err=e)
+                self.progress_cb(0.0, mk_err)
                 if self.finish_cb:
-                    self.finish_cb(True, cat_count, total_saved, f"妆容录入出错：{e}")
+                    self.finish_cb(True, cat_count, total_saved, mk_err)
             finally:
                 self._monitor_active = False
                 try:

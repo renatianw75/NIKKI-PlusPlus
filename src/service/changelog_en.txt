@@ -1,3 +1,3 @@
-v1.2.10 Release Notes:
-1. Fixed a TypeError crash in outfit substitute recommendations when `s_dye` is None, and hardened similar numeric `.get(..., default)` lookups across the app.
-2. Removed the Data Management page for a simpler workflow: capture & concurrent matching are now atomic (interrupted runs discard in-flight results and leave your wardrobe untouched). "Import Wardrobe" moved to the top of Home with .zip drag-and-drop support; each account card now includes a per-account "Export" button (filename includes the account name) and a "Last Recorded" timestamp. Manual Entry remains available in the Wardrobe toolbar.
+v1.2.11 Release Notes:
+1. Completed 4-language localization (zh / tw / en / ja) for the entire floating-ball capture flow: region selection banner, start confirmation dialog, floating-ball recording state labels, category display names, and clothes/makeup capture & live-match notifications now all follow the active UI language.
+2. Fixed the floating-ball mini progress window staying stuck or reappearing after interrupting capture: added generation guards to drop stale callbacks, moved hide calls into `finally` blocks so exceptions still close the window, and added click-to-dismiss plus a 5-second fallback auto-hide.
