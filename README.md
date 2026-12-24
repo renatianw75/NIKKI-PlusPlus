@@ -31,6 +31,8 @@ NIKKI-PlusPlus/
 ├── update/                     # 自动更新清单（update_manifest.json / .jsonc 兼容文件，记录版本号、下载地址与 SHA256）
 ├── release/                    # 发版清单副本（整合压缩包 *.zip 不入库，经 GitHub Releases 与官网分发）
 ├── RELEASE_RULES.md            # 发版规则（清单兼容、更新包组成等，改版前必读）
+├── LICENSE                     # PolyForm Noncommercial 1.0.0（免费非商用）
+├── THIRD_PARTY_NOTICES.md      # 第三方数据来源声明（暖立方 / gongeo / 游戏素材）
 ├── .gitignore
 ├── README.md
 ├── README_EN.md
