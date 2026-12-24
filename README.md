@@ -85,3 +85,11 @@ pyinstaller --noconfirm --clean --onedir --contents-directory _internal --nocons
 - **本地工作**：除用户主动检查更新或解析官方分享码/拉取公开静态资源外，不向第三方服务器上传任何截图、识别结果或个人配置。
 - **非侵入式交互**：所有录衣流程均基于桌面截图识别与常规桌面辅助操作，不注入游戏进程、不读写游戏内存、不修改游戏客户端文件。
 - 本项目为玩家开源辅助工具，与《无限暖暖》官方及叠纸游戏无任何关联；游戏相关美术与名称版权均归原权利人所有。
+
+---
+
+## 许可证与数据来源
+
+- 本项目源代码以 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**免费、非商用**。可以自由使用、修改与再分发，但不得用于任何商业目的（包括售卖软件本体、收费代肝/代录服务等）；再分发时须保留 `LICENSE` 文件与其中的 Required Notice 署名行。制作视频、直播演示、接受自愿打赏不属于本条所指的商业目的。
+- 部件目录与图片映射等数据来自开源项目[暖立方 Infinity Nikki Toolkit](https://github.com/sumopenny/Infinity-Nikki-Toolkit)（MIT 许可证），其目录快照源自 [gongeo.us 共鸣录](https://github.com/dastrokes/gongeo.us-nikki-tracker)。完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 游戏相关名称与美术素材版权归叠纸游戏 / Infold Games 所有，不在本项目许可证覆盖范围内。

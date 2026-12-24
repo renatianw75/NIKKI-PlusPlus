@@ -85,3 +85,11 @@ pyinstaller --noconfirm --clean --onedir --contents-directory _internal --nocons
 - **ローカル動作**：ユーザーが能動的に更新確認や公式シェアコード解析・公開静的リソース取得を行う場合を除き、スクリーンショット・認識結果・個人設定を第三者サーバーへアップロードすることはありません。
 - **非侵入的な操作**：衣装登録はすべてデスクトップのスクリーンショット認識と通常のデスクトップ補助操作に基づきます。ゲームプロセスへのインジェクション、ゲームメモリの読み書き、ゲームクライアントファイルの改変は行いません。
 - 本プロジェクトはプレイヤー有志のオープンソース補助ツールであり、『インフィニティニキ』公式および Infold Games とは一切関係ありません。ゲーム関連の美術・名称の著作権は各権利者に帰属します。
+
+---
+
+## ライセンスとデータ出典
+
+- 本プロジェクトのソースコードは [PolyForm Noncommercial License 1.0.0](LICENSE) で公開されています：**無料・非商用**。使用・改変・再配布は自由ですが、商用目的（ソフトウェア本体の販売、有料代行サービス等）には使えません。再配布時は `LICENSE` ファイルと Required Notice の署名行を保持してください。動画制作・配信・任意の投げ銭は商用目的に含みません。
+- 衣装カタログと画像マッピング等のデータは、オープンソースの [Infinity Nikki Toolkit（暖立方）](https://github.com/sumopenny/Infinity-Nikki-Toolkit)（MIT ライセンス）由来で、そのカタログは [gongeo.us トラッカー](https://github.com/dastrokes/gongeo.us-nikki-tracker) を源流とします。詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
+- ゲーム関連の名称・美術素材の著作権は Infold Games / Papergames に帰属し、本プロジェクトのライセンスの対象外です。
