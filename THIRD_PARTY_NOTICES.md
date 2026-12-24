@@ -15,7 +15,7 @@ MIT 许可证要求在软件的副本或实质性部分中保留版权声明与�
 
 ## gongeo.us 共鸣录（Infinity Nikki Tracker）
 
-暖立方的部件目录快照源自 gongeo.us 共鸣录的公开目录数据：
+本项目同时直接参考 gongeo.us 共鸣录的公开目录数据（英文词条与部件校验）；暖立方的部件目录快照亦源自该项目：
 
 - 项目：gongeo.us-nikki-tracker
 - 仓库：https://github.com/dastrokes/gongeo.us-nikki-tracker
