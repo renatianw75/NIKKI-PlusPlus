@@ -30,9 +30,10 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from .i18n import t_ui
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.2.13"
+APP_VERSION = "1.3.0"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -287,6 +288,9 @@ PERSONAL_RELATIVE_FILES: tuple[str, ...] = (
     "data/warehouse.json",
     "data/unmatched.json",
     "data/unmatched_makeups.json",
+    "data/account_prefs.json",
+    "data/manual_overrides.json",
+    "data/record_checklist.json",
     "app_settings.json",
     "appearance_config.json",
     "recorder_config.json",
@@ -795,6 +799,9 @@ def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
         "warehouse.json",
         "unmatched.json",
         "unmatched_makeups.json",
+        "account_prefs.json",
+        "manual_overrides.json",
+        "record_checklist.json",
     }
     if accounts_dir.is_dir():
         for acc_p in sorted(accounts_dir.iterdir()):
@@ -821,6 +828,8 @@ ACCOUNT_PERSONAL_FILES: tuple[str, ...] = (
     "unmatched.json",
     "unmatched_makeups.json",
     "account_prefs.json",
+    "manual_overrides.json",
+    "record_checklist.json",
 )
 _ACCOUNT_PERSONAL_SET: frozenset[str] = frozenset(ACCOUNT_PERSONAL_FILES)
 
@@ -855,6 +864,8 @@ def _collect_account_files(account_id: str | None = None) -> tuple[dict[str, Any
         ("unmatched.json", ap.unmatched_json),
         ("unmatched_makeups.json", ap.unmatched_makeups_json),
         ("account_prefs.json", ap.account_prefs_json),
+        ("manual_overrides.json", ap.manual_overrides_json),
+        ("record_checklist.json", ap.record_checklist_json),
     ]
     found = [(fn, p) for fn, p in mapping if p.is_file()]
     return acc, found
@@ -937,6 +948,9 @@ def _is_allowed_personal_member(norm_rel: str) -> bool:
             "warehouse.json",
             "unmatched.json",
             "unmatched_makeups.json",
+            "account_prefs.json",
+            "manual_overrides.json",
+            "record_checklist.json",
         }:
             return True
     if norm_rel.startswith("assets/custom_") and "/" not in norm_rel[len("assets/"):]:
@@ -1080,6 +1094,8 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
         "unmatched.json": ap.unmatched_json,
         "unmatched_makeups.json": ap.unmatched_makeups_json,
         "account_prefs.json": ap.account_prefs_json,
+        "manual_overrides.json": ap.manual_overrides_json,
+        "record_checklist.json": ap.record_checklist_json,
     }
 
     restored: list[str] = []

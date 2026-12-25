@@ -53,6 +53,16 @@
             <span class="nav-star" aria-hidden="true">✦</span>
           </button>
 
+          <button class="nav-item" data-nav="compendium" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M4.2 3.8H12.8C14.3 3.8 15.6 4.9 15.6 6.4V16.2H6.4C5.2 16.2 4.2 15.3 4.2 14.1V3.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M4.2 13.8H15.6" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M9.7 6.5L10.3 8.1L11.9 8.7L10.3 9.3L9.7 10.9L9.1 9.3L7.5 8.7L9.1 8.1L9.7 6.5Z" fill="currentColor"/>
+            </svg>
+            <span data-i18n="nav.compendium">图鉴</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
           <button class="nav-item" data-nav="code-helper" type="button">
             <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
               <path d="M4.5 4.2H11.3L16.3 9.2L10.2 15.3L5.2 10.3V4.9C5.2 4.5 4.9 4.2 4.5 4.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
@@ -119,7 +129,7 @@
         <header class="page-header">
           <h1 class="page-title" data-i18n="home.title">首页</h1>
           <div class="version-status-bar">
-            <span id="app-version-badge" class="version-pill mono">v1.2.13</span>
+            <span id="app-version-badge" class="version-pill mono">v1.3.0</span>
             <label class="home-lang-pill" title="System Language">
               <span class="home-lang-globe" aria-hidden="true">🌐</span>
               <select id="home-ui-lang-sel" class="home-lang-select" aria-label="System Language"></select>
@@ -173,7 +183,7 @@
                 </svg>
                 <input id="filter-search" type="text" data-i18n-placeholder="wardrobe.search_ph" placeholder="搜索服装或套装名称">
               </div>
-              <button id="btn-open-manual-entry" class="btn btn-secondary btn-sm" type="button" data-i18n="manage.manual_btn">手动录入</button>
+              <button id="btn-open-manual-entry" class="btn btn-primary btn-sm btn-manual-cta" type="button" data-i18n="manage.manual_btn">手动录入</button>
               <button id="btn-refresh-gallery" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button>
             </div>
           </div>
@@ -270,6 +280,7 @@
                 </svg>
                 <input id="mk-filter-search" type="text" data-i18n-placeholder="makeup.search_ph" placeholder="搜索妆容或所属套装名称">
               </div>
+              <button id="btn-open-makeup-manual-entry" class="btn btn-primary btn-sm btn-manual-cta" type="button" data-i18n="manage.manual_btn">手动录入</button>
               <button id="btn-refresh-makeup" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button>
             </div>
           </div>
@@ -334,6 +345,74 @@
             </div>
           </div>
           <button id="btn-mk-next-page" class="btn btn-secondary btn-sm" type="button" data-i18n="pager.next">下一页</button>
+        </footer>
+      </section>
+
+      <!-- ==================== 页面 2.6：图鉴（套装立绘展示 + 部件/妆容分区详情） ==================== -->
+      <section id="page-compendium" class="page">
+        <header class="page-header">
+          <h1 class="page-title" data-i18n="compendium.title">图鉴</h1>
+          <div class="compendium-stats-strip">
+            <span class="comp-stat-pill"><span data-i18n="compendium.stat_total">套装收集</span> <b id="comp-stat-total" class="mono">0 / 0</b></span>
+            <span class="comp-stat-pill is-gold"><span data-i18n="compendium.stat_5">5★</span> <b id="comp-stat-5" class="mono">0 / 0</b></span>
+            <span class="comp-stat-pill is-accent"><span data-i18n="compendium.stat_4">4★</span> <b id="comp-stat-4" class="mono">0 / 0</b></span>
+          </div>
+        </header>
+
+        <div class="atelier-card filter-bar">
+          <div class="filter-row-top">
+            <div class="segmented" role="tablist" id="comp-rarity-seg">
+              <button class="seg-btn active" data-comp-rarity="all" type="button" data-i18n="common.all">全部</button>
+              <button class="seg-btn" data-comp-rarity="5" type="button" data-i18n="compendium.rarity_5">5★套装</button>
+              <button class="seg-btn" data-comp-rarity="4" type="button" data-i18n="compendium.rarity_4">4★套装</button>
+              <button class="seg-btn" data-comp-rarity="3" type="button" data-i18n="compendium.rarity_3">3★套装</button>
+              <button class="seg-btn" data-comp-rarity="8" type="button" data-i18n="compendium.rarity_miracle">奇迹套装</button>
+            </div>
+            <div class="filter-top-right">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <input id="comp-search-input" type="text" data-i18n-placeholder="compendium.search_ph" placeholder="搜索套装名、变体名或部件名">
+              </div>
+              <button id="btn-refresh-compendium" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button>
+            </div>
+          </div>
+
+          <div class="filter-row-bottom">
+            <div class="segmented segmented-sm" role="tablist" id="comp-owned-seg">
+              <button class="seg-btn active" data-comp-owned="all" type="button" data-i18n="common.all">全部</button>
+              <button class="seg-btn" data-comp-owned="complete" type="button" data-i18n="compendium.owned_complete">已集齐</button>
+              <button class="seg-btn" data-comp-owned="partial" type="button" data-i18n="compendium.owned_partial">收集中</button>
+              <button class="seg-btn" data-comp-owned="unowned" type="button" data-i18n="common.unowned">未拥有</button>
+            </div>
+            <label class="select-wrap">
+              <span data-i18n="modal.filter_source">获取方式</span>
+              <select id="comp-source-sel"></select>
+            </label>
+            <button id="btn-comp-has-makeup" class="filter-trigger-btn" type="button" data-i18n="compendium.has_makeup_only">仅含配套妆容</button>
+            <button id="btn-reset-comp-filter" class="btn-link" type="button" data-i18n="filter.reset_btn">重置筛选</button>
+            <span id="comp-filter-summary" class="filter-summary mono">0</span>
+          </div>
+        </div>
+
+        <div id="compendium-grid-wrap" class="grid-scroll">
+          <div id="compendium-grid" class="compendium-grid"></div>
+          <div id="compendium-empty" class="empty-state hidden">
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <path d="M24 8L27.5 20.5L40 24L27.5 27.5L24 40L20.5 27.5L8 24L20.5 20.5L24 8Z" stroke="var(--gold)" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            <p data-i18n="compendium.empty">当前筛选条件下暂无套装</p>
+          </div>
+        </div>
+
+        <footer class="pager-bar">
+          <button id="btn-comp-prev" class="btn btn-secondary btn-sm" type="button" data-i18n="pager.prev">上一页</button>
+          <div class="pager-center">
+            <span id="comp-pager-info" class="mono pager-info">1 / 1</span>
+          </div>
+          <button id="btn-comp-next" class="btn btn-secondary btn-sm" type="button" data-i18n="pager.next">下一页</button>
         </footer>
       </section>
 
@@ -909,6 +988,19 @@
               </div>
             </div>
           </div>
+
+          <!-- 手动修正记忆（待确认名单 §5） -->
+          <div class="atelier-card" id="settings-overrides-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="overrides.title">待确认名单（手动修正记忆）</span> <span id="overrides-count-pill" class="subtle-pill mono">0</span></h2>
+              <div class="overrides-head-actions">
+                <button id="btn-refresh-overrides" class="btn btn-secondary btn-xs" type="button" data-i18n="common.refresh">刷新</button>
+                <button id="btn-clear-overrides" class="btn btn-danger-soft btn-xs" type="button" data-i18n="overrides.clear_all">清空名单</button>
+              </div>
+            </div>
+            <p class="setting-item-desc" data-i18n="overrides.desc">手动删除的部件或形态会记入本账号的待确认名单，避免下次重录时低置信度误吸回；高分精确命中或与原件成对出现时会自动解除。</p>
+            <div id="overrides-list" class="overrides-list"></div>
+          </div>
         </div>
       </section>
 
@@ -981,7 +1073,43 @@
             </div>
           </div>
 
-          <!-- 6. 获取更新开关 -->
+          <!-- 6. 许可与支持（开源许可协议与第三方数据来源声明） -->
+          <div class="atelier-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="service.license_support">许可与支持</span></h2>
+            </div>
+            <p class="setting-item-desc service-license-intro" data-i18n="service.license_support_desc">NIKKI++ 免费开源，采用 PolyForm Noncommercial 1.0.0 非商业许可；数据目录参考暖立方（MIT）与 gongeo.us，游戏素材版权归叠纸游戏 / Infold Games 所有，与官方无关。</p>
+
+            <div class="service-subdoc-block">
+              <div class="service-subdoc-title" data-i18n="service.license_title">软件许可协议（LICENSE · PolyForm Noncommercial 1.0.0）</div>
+              <div class="service-doc-row">
+                <div id="service-license-text" class="service-doc-text collapsed" data-i18n="service.loading_license">正在加载许可协议…</div>
+                <button id="btn-toggle-license" class="btn btn-secondary btn-sm service-toggle-btn" type="button" aria-expanded="false">
+                  <span class="service-toggle-label" data-i18n="service.expand">展开</span>
+                  <svg class="service-toggle-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-divider"></div>
+
+            <div class="service-subdoc-block">
+              <div class="service-subdoc-title" data-i18n="service.third_party_title">第三方数据来源与版权声明（THIRD_PARTY_NOTICES.md）</div>
+              <div class="service-doc-row">
+                <div id="service-notices-text" class="service-doc-text collapsed" data-i18n="service.loading_third_party">正在加载第三方声明…</div>
+                <button id="btn-toggle-notices" class="btn btn-secondary btn-sm service-toggle-btn" type="button" aria-expanded="false">
+                  <span class="service-toggle-label" data-i18n="service.expand">展开</span>
+                  <svg class="service-toggle-arrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 7. 获取更新开关 -->
           <div class="atelier-card">
             <div class="card-head service-update-head">
               <div>
@@ -1203,7 +1331,7 @@
           <span class="title-star">✦</span>
           <h3 class="confirm-title" data-i18n="tut.title">使用教程</h3>
         </div>
-        <button id="btn-close-tutorial" class="modal-close-inline" type="button" data-i18n-aria="common.close" data-i18n-aria="common.close" aria-label="关闭">
+        <button id="btn-close-tutorial" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
           <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
             <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
           </svg>
@@ -1285,11 +1413,14 @@
           <h2 class="modal-title-inline"><span class="title-star">✦</span><span data-i18n="modal.manual_title">手动录入（衣柜 + 妆容总和）</span></h2>
           <div class="manual-entry-sub" data-i18n="modal.manual_sub">点击任意部件可查看详情并手动编辑拥有状态与形态（改动仅影响当前账号）</div>
         </div>
-        <button id="btn-manual-entry-close" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
-          <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-        </button>
+        <div class="manual-entry-head-right">
+          <button id="btn-manual-open-overrides" class="btn btn-secondary btn-xs hidden" type="button"><span data-i18n="overrides.short_btn">待确认名单</span> <span id="manual-overrides-cnt" class="mono">0</span></button>
+          <button id="btn-manual-entry-close" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="manual-filter-bar">

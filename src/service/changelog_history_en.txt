@@ -1,3 +1,16 @@
+v1.3.0 Release Notes:
+1. Upgraded Recognition & False-Positive Fixes: Added 128px cross-family reranking, ambiguous-score gap gating, orphan glow-up/evolution protection (no auto-created base items), per-account manual-removal memory, Top 5 one-click unmatched candidates, and variant-name search.
+2. Removed Global Capture for Unified Single-Section Auto-Detect: Removed sidebar auto-scrolling and merged clothing & makeup capture into one floating-ball button with a Full/Update toggle below, and automatic section detection on frame 1.
+3. Comprehensive Update-Mode Hardening: Fixed single-section incremental key mismatches, overshoot-rollback early-stop bugs, pre-warm false interrupts, cross-session unmatched duplicates, and single-page makeup early-stop handling.
+4. New Suit Compendium: Added a Compendium tab below Makeup displaying full-body outfit portraits with Base/Glow-up/Evo switching, plus suit detail views separated cleanly into Clothing Pieces and Associated Makeup.
+5. Dark & Non-Default Theme UI Audit: Fixed the washed-out white-on-white manual unmatched picker in dark themes and audited all 4 themes to replace hardcoded light surfaces and low-contrast badges.
+
+v1.2.13 Release Notes:
+1. Consolidated the 4-language i18n architecture (zh / tw / en / ja) to eliminate mixed-language leaks: frontend, backend, floating ball, and capture dialogs now share `src/ui/i18n/*.json` as a single source of truth (1,067 keys with 100% parity). Removed duplicate `_BALL_I18N`, eliminated non-zh fallback to Simplified Chinese, and fixed empty-string keys (e.g., English pagination unit) so they properly clear HTML defaults.
+2. Fixed mixed-language display in Full-Outfit substitutes, makeup substitutes, and outfit codes: category labels, substitute item names, target names, set names, and badges now dynamically follow the active UI language and item language (while always honoring user custom names).
+3. Stopped storing localized suffixes in user data: saving custom outfits or duplicating records no longer bakes "(Custom)" / "(Copy)" into titles; suffixes are rendered dynamically in the active UI language. Legacy saved titles are migrated automatically while preserving user-chosen names.
+4. Added `new/tools/check_i18n.py` anti-regression audit covering JSON key parity, zero CJK in `en.json`, and HTML/JS/Python leak checks.
+
 v1.2.12 Release Notes:
 1. Fixed single-region wardrobe capture falsely reporting an interruption with 0 items written: resolved an uninitialized local variable (`skipped_cats`) in the single-region path that threw an exception during finalization and triggered the interrupt fallback.
 2. Separated capture and finalization phases: mouse-takeover monitoring now stops and locks the completion state the moment scrolling finishes (single-region, full-region, and makeup), so moving the mouse or pressing F8 during saving/matching/export no longer falsely cancels a completed run (interrupts during active capture still remain atomic and leave your wardrobe unchanged).

@@ -33,6 +33,7 @@ from .matcher import (
     slice_cards_from_page,
 )
 from .accounts import get_account_paths
+from .i18n import t_ui
 from .image_pack import list_image_stems, open_pil_image
 from .paths import (
     CAPTURES_MAKEUP_DIR,
@@ -226,6 +227,70 @@ def build_or_load_makeup_cache(
     return ids, f_dark, f_gold, f_edge, rgba_mat
 
 
+def _match_one_makeup_card_detailed(
+    c48: np.ndarray,
+    qv: np.ndarray,
+    sub_dark: np.ndarray,
+    sub_gold: np.ndarray,
+    sub_edge: np.ndarray,
+    sub_rgb: np.ndarray,
+    sub_alpha: np.ndarray,
+    sub_gids: np.ndarray | None,
+    ids: list[str],
+    by_id: dict[str, dict[str, Any]],
+) -> tuple[int, float, float, list[dict[str, Any]]]:
+    has_info = _has_info_48(c48)
+    qe = _grad_mag(c48.mean(axis=2))[_MM]
+    qe = qe - qe.mean()
+    qen = float(np.linalg.norm(qe))
+    qe_vec = (qe / qen).astype(np.float32) if qen > 1e-5 else np.zeros_like(qe, dtype=np.float32)
+
+    s_rough = 0.65 * np.maximum(sub_dark @ qv, sub_gold @ qv) + 0.35 * (sub_edge @ qe_vec)
+    k = min(32, len(s_rough))
+    top_loc = np.argpartition(s_rough, -k)[-k:]
+    refined = _rerank_makeup_4cue(c48, sub_rgb[top_loc], sub_alpha[top_loc], has_info=has_info)
+
+    order = np.argsort(refined)[::-1]
+    score_by_loc = {int(top_loc[int(oi)]): float(refined[int(oi)]) for oi in order}
+    best_local = int(top_loc[order[0]])
+    best_score = float(refined[order[0]])
+    second_score = float(refined[order[1]]) if len(order) > 1 else 0.0
+
+    if best_score < 0.86 and len(top_loc) > 0:
+        tk = min(6, len(order))
+        cand_loc = top_loc[order[:tk]]
+        c_rgb = sub_rgb[cand_loc]
+        c_alp = sub_alpha[cand_loc]
+        best_arr = refined[order[:tk]].copy()
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (0, 2)):
+            sc_s = _rerank_makeup_4cue(_shift_card(c48, dx, dy), c_rgb, c_alp, has_info=has_info)
+            best_arr = np.maximum(best_arr, sc_s)
+        for li, sv in zip(cand_loc, best_arr):
+            score_by_loc[int(li)] = max(score_by_loc.get(int(li), -1.0), float(sv))
+        o2 = np.argsort(best_arr)[::-1]
+        if float(best_arr[o2[0]]) > best_score:
+            best_local = int(cand_loc[o2[0]])
+            best_score = float(best_arr[o2[0]])
+            second_score = float(best_arr[o2[1]]) if len(o2) > 1 else second_score
+
+    ranked_locs = sorted(score_by_loc.items(), key=lambda kv: kv[1], reverse=True)
+    cands: list[dict[str, Any]] = []
+    for loc_i, sc_i in ranked_locs[:5]:
+        gid_i = int(sub_gids[loc_i]) if sub_gids is not None else loc_i
+        mid_i = ids[gid_i]
+        inf_i = by_id.get(mid_i) or {}
+        cands.append(
+            {
+                "id": mid_i,
+                "base_id": mid_i,
+                "score": round(float(sc_i), 4),
+                "category": str(inf_i.get("category_name") or ""),
+            }
+        )
+    best_global = int(sub_gids[best_local]) if sub_gids is not None else best_local
+    return best_global, best_score, second_score, cands
+
+
 def _match_one_makeup_card(
     c48: np.ndarray,
     qv: np.ndarray,
@@ -386,21 +451,34 @@ def _export_makeup_results(
         return None
 
     unmatched_records: list[dict[str, Any]] = []
-    if incremental:
-        ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
-        if ap.unmatched_makeups_json.is_file():
-            try:
-                old_um = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
-                for it in old_um.get("items", []):
-                    if isinstance(it, dict):
-                        unmatched_records.append(it)
-            except Exception:
-                pass
-    else:
-        ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
+    u_vecs: list[np.ndarray] = []
+    ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
+    # 始终保留旧未匹配并加载旧裁剪图向量做跨会话去重，避免同区重录/更新录入叠重复条
+    if ap.unmatched_makeups_json.is_file():
+        from .io_utils import safe_child_file
+        try:
+            old_um = json.loads(ap.unmatched_makeups_json.read_text(encoding="utf-8"))
+            for it in old_um.get("items", []):
+                if not isinstance(it, dict):
+                    continue
+                unmatched_records.append(it)
+                fn_old = str(it.get("file") or "")
+                fp_old = safe_child_file(ap.unmatched_makeups_dir, fn_old) if fn_old else None
+                if fp_old and fp_old.is_file():
+                    try:
+                        with Image.open(fp_old) as im_old:
+                            c48_o = _card_to_48(im_old.convert("RGB"))
+                        v_o = c48_o[_MM_3]
+                        v_o = v_o - v_o.mean()
+                        vn_o = float(np.linalg.norm(v_o))
+                        if vn_o > 1e-5:
+                            u_vecs.append((v_o / vn_o).astype(np.float32))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     matched_ids = set(account_items.keys())
-    u_vecs: list[np.ndarray] = []
     import re as _re_uid
     max_uid = 0
     for it in unmatched_records:
@@ -415,11 +493,19 @@ def _export_makeup_results(
                     max_uid = max(max_uid, int(m.group(1)))
     next_uid = max_uid + 1
     for urec in raw_unmatched:
-        if urec["best_guess_id"] in matched_ids and urec["best_score"] >= 0.56:
+        reason_u = str(urec.get("reason") or "low_score")
+        if reason_u == "low_score" and urec["best_guess_id"] in matched_ids and urec["best_score"] >= 0.56:
             continue
         qv = urec["q_vec"]
-        if u_vecs and float((np.asarray(u_vecs) @ qv).max()) >= 0.93:
-            continue
+        if u_vecs:
+            sims = np.asarray(u_vecs) @ qv
+            max_s = float(sims.max())
+            if max_s >= 0.92:
+                continue
+            if max_s >= 0.86:
+                bi = int(np.argmax(sims))
+                if bi < len(unmatched_records) and str(unmatched_records[bi].get("best_guess_id") or "") == str(urec.get("best_guess_id") or ""):
+                    continue
         u_vecs.append(qv)
         uid = next_uid
         next_uid += 1
@@ -429,6 +515,14 @@ def _export_makeup_results(
         urec["crop"].save(tmp_crop, format="PNG", compress_level=1)
         import os as _os_c
         _os_c.replace(tmp_crop, dst_crop)
+        cands_u = urec.get("candidates") or [
+            {
+                "id": str(urec["best_guess_id"]),
+                "base_id": str(urec["best_guess_id"]),
+                "score": round(float(urec["best_score"]), 4),
+                "category": str(urec["best_guess_category"]),
+            }
+        ]
         unmatched_records.append(
             {
                 "id": f"MK_UNMATCHED_{uid:04d}",
@@ -436,8 +530,9 @@ def _export_makeup_results(
                 "source_folder": urec["source_folder"],
                 "detected_category": urec["detected_category"],
                 "source_page": urec["source_page"],
+                "reason": reason_u,
+                "candidates": cands_u[:5],
                 "best_guess_id": urec["best_guess_id"],
-                "best_guess_name": urec["best_guess_name"],
                 "best_guess_category": urec["best_guess_category"],
                 "best_score": urec["best_score"],
             }
@@ -565,22 +660,41 @@ def run_makeup_match(
                 cur_vecs.append(qv)
                 if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                     continue
-                bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
-                # 极细睫毛/眉妆在正确分区内高优势救回
-                rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
-                if bs < threshold and not rescue and s_gids is not None:
-                    fbg, fbs, fsec = _match_one_makeup_card(c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None)
-                    if fbs > bs:
-                        bg, bs, sec = fbg, fbs, fsec
+                bg, bs, sec, cands = _match_one_makeup_card_detailed(
+                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, ids, by_id
+                )
+                gap_val = float(bs) - float(sec)
+                if bs < 0.80 and gap_val < 0.03:
+                    passed, reason = False, "ambiguous"
+                else:
+                    rescue = (bs >= 0.56 and gap_val >= 0.055)
+                    if bs >= threshold or rescue:
+                        passed, reason = True, ""
+                    else:
+                        passed, reason = False, "low_score"
                 mid = ids[bg]
                 inf = by_id[mid]
-                if bs >= threshold or rescue:
+                if passed:
                     matches.append((mid, bs))
                 else:
+                    # 严格单区：跨区仅作未匹配候选提示，绝不写入收藏
+                    if s_gids is not None and bs < threshold:
+                        fbg, fbs, _fsec, fcands = _match_one_makeup_card_detailed(
+                            c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None, ids, by_id
+                        )
+                        if fbs > bs + 0.03 and fcands:
+                            top_x = dict(fcands[0])
+                            if top_x.get("category") != (det_cat or ""):
+                                top_x["is_cross_category"] = True
+                                existing_cids = {str(c.get("id")) for c in cands}
+                                if str(top_x.get("id")) not in existing_cids:
+                                    cands = (cands[:4] + [top_x])[:5]
                     unmatched.append(
                         {
                             "crop": crop, "q_vec": qv, "source_folder": cat_label,
                             "detected_category": det_cat or cat_label, "source_page": p.name,
+                            "reason": reason,
+                            "candidates": cands[:5],
                             "best_guess_id": mid, "best_guess_name": inf["name"],
                             "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                         }
@@ -673,6 +787,15 @@ class StreamingMakeupMatcher:
 
         threading.Thread(target=_preload, daemon=True).start()
 
+    def wait_ready(self, timeout: float = 180.0) -> None:
+        if not self._ready.wait(timeout=timeout):
+            raise TimeoutError("makeup matcher initialization timed out")
+        if self._err is not None:
+            raise self._err
+
+    def has_existing_data(self) -> bool:
+        return bool(self._existing_ids)
+
     def submit_folder(self, folder_path: Path, known_cat: str | None = None) -> None:
         if not self._pool:
             return
@@ -741,27 +864,30 @@ class StreamingMakeupMatcher:
                 cur_vecs.append(qv)
                 if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                     continue
-                bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
+                bg, bs, sec, cands_m = _match_one_makeup_card_detailed(
+                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+                )
                 p1_scores.append(float(bs))
                 if bs >= 0.72:
                     p1_hi += 1
-                rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
-                if bs < self.threshold and not rescue and s_gids is not None:
-                    fbg, fbs, _ = _match_one_makeup_card(
-                        c48, qv, self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
-                    )
-                    if fbs > bs:
-                        bg, bs = fbg, fbs
                 mid = self._ids[bg]
                 inf = self._by_id[mid]
-                if bs >= self.threshold or rescue:
+                gap_m = float(bs) - float(sec)
+                if bs < 0.80 and gap_m < 0.03:
+                    mk_passed, mk_reason = False, "ambiguous"
+                elif bs >= self.threshold or (bs >= 0.56 and gap_m >= 0.055):
+                    mk_passed, mk_reason = True, ""
+                else:
+                    mk_passed, mk_reason = False, "low_score"
+                if mk_passed:
                     matches.append((mid, bs))
                 else:
                     unmatched.append(
                         {
                             "crop": crop, "q_vec": qv, "source_folder": folder.name,
                             "detected_category": det or folder.name, "source_page": p.name,
-                            "best_guess_id": mid, "best_guess_name": inf["name"],
+                            "reason": mk_reason, "candidates": cands_m,
+                            "best_guess_id": mid,
                             "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                         }
                     )
@@ -787,18 +913,27 @@ class StreamingMakeupMatcher:
                         qv = qv - qv.mean()
                         qvn = float(np.linalg.norm(qv))
                         qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
-                        bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
-                        rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
+                        bg, bs, sec, cands_r = _match_one_makeup_card_detailed(
+                            c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+                        )
                         mid = self._ids[bg]
                         inf = self._by_id[mid]
-                        if bs >= self.threshold or rescue:
+                        gap_r = float(bs) - float(sec)
+                        if bs < 0.80 and gap_r < 0.03:
+                            rp_ok, rp_rsn = False, "ambiguous"
+                        elif bs >= self.threshold or (bs >= 0.56 and gap_r >= 0.055):
+                            rp_ok, rp_rsn = True, ""
+                        else:
+                            rp_ok, rp_rsn = False, "low_score"
+                        if rp_ok:
                             matches.append((mid, bs))
                         else:
                             unmatched.append(
                                 {
                                     "crop": crop, "q_vec": qv, "source_folder": folder.name,
                                     "detected_category": det, "source_page": p.name,
-                                    "best_guess_id": mid, "best_guess_name": inf["name"],
+                                    "reason": rp_rsn, "candidates": cands_r,
+                                    "best_guess_id": mid,
                                     "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                                 }
                             )
@@ -891,17 +1026,19 @@ class StreamingMakeupMatcher:
             cur_vecs.append(qv)
             if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                 continue
-            bg, bs, sec = _match_one_makeup_card(c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids)
-            rescue = (bs >= 0.56 and (bs - sec) >= 0.055)
-            if bs < self.threshold and not rescue and s_gids is not None:
-                fbg, fbs, _ = _match_one_makeup_card(
-                    c48, qv, self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
-                )
-                if fbs > bs:
-                    bg, bs = fbg, fbs
+            bg, bs, sec, cands_m = _match_one_makeup_card_detailed(
+                c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+            )
             mid = self._ids[bg]
             inf = self._by_id[mid]
-            if bs >= self.threshold or rescue:
+            gap_m = float(bs) - float(sec)
+            if bs < 0.80 and gap_m < 0.03:
+                mk_passed, mk_reason = False, "ambiguous"
+            elif bs >= self.threshold or (bs >= 0.56 and gap_m >= 0.055):
+                mk_passed, mk_reason = True, ""
+            else:
+                mk_passed, mk_reason = False, "low_score"
+            if mk_passed:
                 if mid in self._existing_ids:
                     card_owned_flags.append(True)
                     if bs >= 0.72:
@@ -917,7 +1054,8 @@ class StreamingMakeupMatcher:
                     {
                         "crop": crop, "q_vec": qv, "source_folder": page_path.parent.name,
                         "detected_category": eff_cat, "source_page": page_path.name,
-                        "best_guess_id": mid, "best_guess_name": inf["name"],
+                        "reason": mk_reason, "candidates": cands_m,
+                        "best_guess_id": mid,
                         "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                     }
                 )
@@ -927,6 +1065,7 @@ class StreamingMakeupMatcher:
             (len(strong_owned_hits) >= 3)
             or (len(strong_owned_hits) >= 2 and tail_both_owned)
             or ((len(strong_owned_hits) + len(mid_owned_hits)) >= 3 and tail_both_owned)
+            or (scanned == 1 and len(strong_owned_hits) >= 1)
         )
 
         self._inc_prev_vecs[cat_name] = cur_vecs
@@ -1056,7 +1195,7 @@ def rematch_unmatched_makeups(
         det_cat = str(u.get("detected_category") or "").strip()
         sub_gids = cat_to_indices.get(det_cat) if det_cat else None
         if sub_gids is not None and len(sub_gids) > 0:
-            best_global, best_score, _ = _match_one_makeup_card(
+            best_global, best_score, sec_sc, cands_m = _match_one_makeup_card_detailed(
                 c48,
                 qv,
                 dark_vecs[sub_gids],
@@ -1065,22 +1204,11 @@ def rematch_unmatched_makeups(
                 all_rgb[sub_gids],
                 all_alpha[sub_gids],
                 sub_gids,
+                ids,
+                by_id,
             )
-            if best_score < threshold:
-                bg2, bs2, _ = _match_one_makeup_card(
-                    c48,
-                    qv,
-                    dark_vecs,
-                    gold_vecs,
-                    edge_vecs,
-                    all_rgb,
-                    all_alpha,
-                    None,
-                )
-                if bs2 > best_score:
-                    best_global, best_score = bg2, bs2
         else:
-            best_global, best_score, _ = _match_one_makeup_card(
+            best_global, best_score, sec_sc, cands_m = _match_one_makeup_card_detailed(
                 c48,
                 qv,
                 dark_vecs,
@@ -1089,11 +1217,20 @@ def rematch_unmatched_makeups(
                 all_rgb,
                 all_alpha,
                 None,
+                ids,
+                by_id,
             )
 
         mid = ids[best_global]
         info = by_id.get(mid)
-        if best_score >= threshold and info:
+        gap_m = float(best_score) - float(sec_sc)
+        if best_score < 0.80 and gap_m < 0.03:
+            mk_passed, mk_reason = False, "ambiguous"
+        elif best_score >= threshold:
+            mk_passed, mk_reason = True, ""
+        else:
+            mk_passed, mk_reason = False, "low_score"
+        if mk_passed and info:
             prev = account_items.get(mid)
             if prev is None:
                 entry = dict(info)
@@ -1108,9 +1245,22 @@ def rematch_unmatched_makeups(
             except Exception:
                 pass
         else:
+            if sub_gids is not None and best_score < threshold:
+                _fbg, fbs, _fsec, fcands = _match_one_makeup_card_detailed(
+                    c48, qv, dark_vecs, gold_vecs, edge_vecs, all_rgb, all_alpha, None, ids, by_id
+                )
+                if fbs > best_score + 0.03 and fcands:
+                    top_x = dict(fcands[0])
+                    if top_x.get("category") != det_cat:
+                        top_x["is_cross_category"] = True
+                        ex_ids = {str(c.get("id")) for c in cands_m}
+                        if str(top_x.get("id")) not in ex_ids:
+                            cands_m = (cands_m[:4] + [top_x])[:5]
             updated_u = dict(u)
+            updated_u["reason"] = mk_reason or "low_score"
+            updated_u["candidates"] = cands_m
             updated_u["best_guess_id"] = mid
-            updated_u["best_guess_name"] = info["name"] if info else mid
+            updated_u.pop("best_guess_name", None)
             updated_u["best_guess_category"] = info.get("category_name", "") if info else ""
             updated_u["best_score"] = round(best_score, 4)
             remaining_items.append(updated_u)
@@ -1156,8 +1306,12 @@ def rematch_unmatched_makeups(
     )
 
     elapsed = round(time.time() - t0, 1)
-    msg = (
-        f"妆容重新匹配完成（{elapsed:.1f}s）：共检查 {len(unmatched_items)} 张，新增匹配 {newly_matched} 件，剩余未匹配 {len(remaining_items)} 张"
+    msg = t_ui(
+        "match.mk_rematch_done",
+        secs=f"{elapsed:.1f}",
+        total=len(unmatched_items),
+        matched=newly_matched,
+        remaining=len(remaining_items),
     )
     log_cb(msg)
     return {
@@ -1168,3 +1322,44 @@ def rematch_unmatched_makeups(
         "elapsed_seconds": elapsed,
         "message": msg,
     }
+
+
+_MK_PROBE_LOCK = threading.Lock()
+_MK_PROBE_CACHE: dict[str, Any] | None = None
+
+
+def vote_makeup_category_from_crops(crops: list[Image.Image]) -> dict[str, list[float]]:
+    """供统一单区录入开录前双库自动识区使用：对卡片列表做妆容 5 单品子区置信度投票。"""
+    global _MK_PROBE_CACHE
+    if not crops or not MAKEUP_CATALOG_JSON.is_file():
+        return {}
+    with _MK_PROBE_LOCK:
+        if _MK_PROBE_CACHE is None:
+            catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
+            by_id = {str(x["id"]): x for x in catalog}
+            ids, fd, fg, fe, rgba = build_or_load_makeup_cache(catalog, rebuild=False)
+            _MK_PROBE_CACHE = {
+                "by_id": by_id,
+                "ids": ids,
+                "f_dark": fd,
+                "f_gold": fg,
+                "f_edge": fe,
+                "all_rgb": np.ascontiguousarray(rgba[:, :, :, :3], dtype=np.float32),
+                "all_alpha": np.ascontiguousarray(rgba[:, :, :, 3:4].astype(np.float32) / 255.0),
+            }
+        mc = _MK_PROBE_CACHE
+
+    votes: dict[str, list[float]] = {}
+    for crop in crops:
+        c48 = _card_to_48(crop)
+        qv = c48[_MM_3]
+        qv = qv - qv.mean()
+        qvn = float(np.linalg.norm(qv))
+        qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
+        bg, bs, _ = _match_one_makeup_card(
+            c48, qv, mc["f_dark"], mc["f_gold"], mc["f_edge"], mc["all_rgb"], mc["all_alpha"], None
+        )
+        if bs >= 0.64:
+            mcat = str(mc["by_id"][mc["ids"][bg]]["category_name"])
+            votes.setdefault(mcat, []).append(float(bs))
+    return votes

@@ -240,6 +240,29 @@ class ItemLocaleManager:
     def suit_name(self, suit_id: str | int, lang: str, fallback: str = "") -> str:
         return self._lookup("outfits", str(suit_id), lang, fallback)
 
+    def suit_description(self, suit_id: str | int, lang: str, fallback: str = "") -> str:
+        return self._lookup("outfit_descriptions", str(suit_id), lang, fallback)
+
+    def find_matching_variant_name(
+        self, base_cloth: dict[str, Any], q_low: str, lang: str
+    ) -> str:
+        """搜索词命中焕新/进化任意四语形态名时，返回该形态在当前展示语言下的名称。"""
+        if not q_low or not isinstance(base_cloth, dict):
+            return ""
+        self._ensure_loaded()
+        # Check glow_up first, then evolutions in stage order
+        cands: list[tuple[str, str]] = []
+        gu = base_cloth.get("glow_up")
+        if isinstance(gu, dict) and gu.get("id"):
+            cands.append((str(gu["id"]), str(gu.get("name") or "")))
+        for ev in base_cloth.get("evolutions") or []:
+            if isinstance(ev, dict) and ev.get("id"):
+                cands.append((str(ev["id"]), str(ev.get("name") or "")))
+        for vid, fallback_nm in cands:
+            if (fallback_nm and q_low in fallback_nm.lower()) or self.item_matches_query(vid, q_low):
+                return self.item_name(vid, lang, fallback_nm or vid)
+        return ""
+
     def makeup_name(self, makeup_id: str | int, lang: str, fallback: str = "") -> str:
         return self._lookup("makeups", str(makeup_id), lang, fallback or str(makeup_id))
 

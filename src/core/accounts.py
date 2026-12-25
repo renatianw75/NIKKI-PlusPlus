@@ -19,11 +19,13 @@ from .paths import (
     CAPTURES_MAKEUP_DIR,
     CLOTHES_JSON,
     MAKEUP_META_JSON,
+    MANUAL_OVERRIDES_JSON,
     META_JSON,
     MY_MAKEUPS_CSV,
     MY_MAKEUPS_JSON,
     MY_WARDROBE_CSV,
     MY_WARDROBE_JSON,
+    RECORD_CHECKLIST_JSON,
     UNMATCHED_DIR,
     UNMATCHED_JSON,
     UNMATCHED_MAKEUPS_DIR,
@@ -56,6 +58,8 @@ class AccountPaths:
     captures_dir: Path
     captures_makeup_dir: Path
     account_prefs_json: Path
+    manual_overrides_json: Path
+    record_checklist_json: Path
 
 
 _LOCK = threading.Lock()
@@ -77,6 +81,8 @@ def _has_legacy_root_data() -> bool:
         UNMATCHED_JSON,
         UNMATCHED_MAKEUPS_JSON,
         ACCOUNT_PREFS_JSON,
+        MANUAL_OVERRIDES_JSON,
+        RECORD_CHECKLIST_JSON,
     ):
         if p.is_file():
             return True
@@ -281,6 +287,8 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
             captures_dir=CAPTURES_DIR,
             captures_makeup_dir=CAPTURES_MAKEUP_DIR,
             account_prefs_json=ACCOUNT_PREFS_JSON,
+            manual_overrides_json=MANUAL_OVERRIDES_JSON,
+            record_checklist_json=RECORD_CHECKLIST_JSON,
         )
     base = ACCOUNTS_DIR / aid
     return AccountPaths(
@@ -297,6 +305,8 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
         captures_dir=base / "captures",
         captures_makeup_dir=base / "captures_makeup",
         account_prefs_json=base / "account_prefs.json",
+        manual_overrides_json=base / "manual_overrides.json",
+        record_checklist_json=base / "record_checklist.json",
     )
 
 
@@ -547,6 +557,8 @@ def delete_account(account_id: str) -> dict[str, Any]:
             UNMATCHED_JSON,
             UNMATCHED_MAKEUPS_JSON,
             ACCOUNT_PREFS_JSON,
+            MANUAL_OVERRIDES_JSON,
+            RECORD_CHECKLIST_JSON,
         ):
             try:
                 if fp.is_file():
@@ -585,4 +597,6 @@ def get_account_personal_file_names() -> tuple[str, ...]:
         "unmatched.json",
         "unmatched_makeups.json",
         "account_prefs.json",
+        "manual_overrides.json",
+        "record_checklist.json",
     )

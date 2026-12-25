@@ -68,6 +68,19 @@
     mkPage: 0,
     mkPageSize: readStoredPageSize('nikki_ps_makeup', MAKEUP_PAGE_SIZE_OPTIONS, 36),
     mkTotalPages: 1,
+    recordMode: 'full',
+    detailBackSuitId: null,
+    detailOpenItem: null,
+    detailOpenSuitId: null,
+    compendium: {
+      rarity: 'all',
+      ownedFilter: 'all',
+      sourceGroup: 'all',
+      hasMakeupOnly: false,
+      search: '',
+      page: 1,
+      totalPages: 1,
+    },
     filterOptions: {
       rarities: [],
       tags: [],
@@ -179,6 +192,10 @@
       privacyExpanded: false,
       notice: '',
       noticeExpanded: false,
+      license: '',
+      licenseExpanded: false,
+      thirdPartyNotices: '',
+      thirdPartyExpanded: false,
       contacts: [],
     },
     subModal: {
@@ -409,6 +426,9 @@
       loadServiceContent();
       if (typeof loadGallery === 'function' && state.nav === 'wardrobe') loadGallery(false);
       if (typeof loadMakeupGallery === 'function' && state.nav === 'makeup') loadMakeupGallery(false);
+      if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+      if (typeof loadManualOverrides === 'function' && state.nav === 'settings') loadManualOverrides();
+      if (typeof renderCompendiumSourceSelect === 'function') renderCompendiumSourceSelect();
       if (typeof loadWarehouse === 'function' && state.nav === 'warehouse') loadWarehouse();
       if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
         parseCodeInput(state.codeHelper.currentCode, false);
@@ -424,6 +444,8 @@
       state.i18n.itemLang = (res.settings && res.settings.item_language) || nextLang;
       if (typeof loadGallery === 'function') loadGallery(false);
       if (typeof loadMakeupGallery === 'function') loadMakeupGallery(false);
+      if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+      if (typeof loadManualOverrides === 'function') loadManualOverrides();
       if (typeof loadWarehouse === 'function') loadWarehouse();
       if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
         parseCodeInput(state.codeHelper.currentCode, false);
@@ -432,7 +454,7 @@
   }
 
   // ==================== 导航切换 ====================
-  const ACCOUNT_REQUIRED_NAVS = new Set(['wardrobe', 'makeup', 'code-helper', 'warehouse']);
+  const ACCOUNT_REQUIRED_NAVS = new Set(['wardrobe', 'makeup', 'compendium', 'code-helper', 'warehouse']);
 
   function switchNav(nav) {
     if (nav === 'manage') nav = 'home';
@@ -465,6 +487,10 @@
       loadGallery(false);
     } else if (nav === 'makeup') {
       loadMakeupGallery(false);
+    } else if (nav === 'compendium') {
+      if (typeof loadCompendium === 'function') loadCompendium();
+    } else if (nav === 'settings') {
+      if (typeof loadManualOverrides === 'function') loadManualOverrides();
     } else if (nav === 'warehouse') {
       loadWarehouse();
     } else if (nav === 'service') {
@@ -712,7 +738,7 @@
                 <span class="account-stat-label">${escapeHtml(t('home.collection_rate'))}</span>
                 <span class="account-mini-val mono accent">${escapeHtml(baseText)}</span>
               </div>
-              <div class="account-mini-item">
+              <div class="account-mini-item" title="${escapeHtml(t('home.icon_count_title'))}">
                 <span class="account-stat-label">${escapeHtml(t('home.icon_count'))}</span>
                 <span class="account-mini-val mono">${iconCount}</span>
               </div>
@@ -856,6 +882,8 @@
       await loadStats();
       if (typeof loadGallery === 'function') loadGallery(true);
       if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
+      if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+      if (typeof loadManualOverrides === 'function') loadManualOverrides();
       if (typeof loadWarehouse === 'function') loadWarehouse();
       if ($('outfit-result-wrap')) $('outfit-result-wrap').classList.add('hidden');
       const cur = (res.accounts || []).find((x) => x.id === accountId);
@@ -912,6 +940,7 @@
       state.filterOptions.mkSourceGroups = mkOpts.source_groups || state.filterOptions.sourceGroups;
     }
     renderFilterCategorySelects();
+    if (typeof renderCompendiumSourceSelect === 'function') renderCompendiumSourceSelect();
     renderActiveFilterBar('wardrobe');
     renderActiveFilterBar('makeup');
   }
@@ -1278,11 +1307,14 @@
     grid.className = 'wardrobe-grid';
     grid.innerHTML = res.items.map((it) => {
       if (res.source === 'unmatched') {
+        const rCode = String(it.reason || 'low_score');
+        const catDisp = it.detected_category_label || (it.detected_category ? tCat(it.detected_category) : it.id);
         return `
           <div class="cloth-card" data-mk-unmatched-id="${escapeHtml(it.id)}">
             <img class="cloth-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
-            <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
+            <div class="cloth-name">${escapeHtml(catDisp)}</div>
             <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
+            <span class="um-reason-pill reason-${escapeAttr(rCode)}">${escapeHtml(tUnmatchedReasonShort(rCode))}</span>
           </div>
         `;
       }
@@ -1322,11 +1354,31 @@
     `;
   }
 
-  async function openMakeupDetail(mid) {
+  function buildCompendiumBackBtnHtml() {
+    if (!state.detailBackSuitId) return '';
+    return `<button type="button" id="btn-detail-back-suit" class="btn btn-secondary btn-xs comp-back-btn">${escapeHtml(t('compendium.back_to_suit'))}</button>`;
+  }
+
+  function bindCompendiumBackBtn() {
+    const backBtn = $('btn-detail-back-suit');
+    if (backBtn && state.detailBackSuitId) {
+      const sid = state.detailBackSuitId;
+      backBtn.addEventListener('click', () => openCompendiumSuitDetail(sid));
+    }
+  }
+
+  async function openMakeupDetail(mid, ctx) {
     const a = api();
     if (!a) return;
+    if (ctx && ctx.fromCompendium && ctx.suitId) {
+      state.detailBackSuitId = String(ctx.suitId);
+    } else if (!(ctx && ctx.preserveBack)) {
+      state.detailBackSuitId = null;
+    }
+    state.detailOpenSuitId = null;
     const d = await a.get_makeup_detail(mid);
     if (!d) return;
+    state.detailOpenItem = { kind: 'makeup', id: String(d.id) };
     const badgesHtml = d.badges.map((b, i) => `<span class="tag-pill ${i === 0 && d.owned ? 'accent' : ''}">${escapeHtml(tBadge(b))}</span>`).join('');
     const heroImg = resolveDisplayImg(d.id, d.img_url, true);
     const setHtml = (d.set_pieces || []).map((p) => {
@@ -1341,7 +1393,16 @@
       `;
     }).join('');
 
+    const quickActionHtml = `
+      <div class="detail-quick-actions">
+        <button id="btn-detail-quick-toggle" class="btn ${d.owned ? 'btn-danger-soft' : 'btn-primary'} btn-sm detail-quick-btn" type="button">
+          ${escapeHtml(d.owned ? t('detail.quick_remove') : t('detail.quick_add'))}
+        </button>
+      </div>
+    `;
+
     $('detail-body').innerHTML = `
+      ${buildCompendiumBackBtnHtml()}
       <div class="detail-hero">
         <div class="detail-preview-box ${d.is_evolved ? 'owned-evo' : (d.owned ? 'owned-glow' : '')}">
           ${buildFavCornerBtn('makeup', d.id, d.favorited)}
@@ -1359,6 +1420,7 @@
           <div class="detail-suit">${escapeHtml(t('detail.makeup_set_label', { name: d.set_name }))}</div>
           <div class="detail-tags">${badgesHtml}</div>
         </div>
+        ${quickActionHtml}
       </div>
       ${setHtml ? `
         <div class="detail-section">
@@ -1371,9 +1433,33 @@
       ` : ''}
       ${renderDetailSourcesSection(d.sources)}
     `;
+    bindCompendiumBackBtn();
     bindDetailMetaActions();
+    const quickBtn = $('btn-detail-quick-toggle');
+    if (quickBtn) {
+      quickBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        quickBtn.disabled = true;
+        try {
+          const sr = await a.save_manual_makeup_ownership({ makeup_id: d.id, owned: !d.owned });
+          if (sr && sr.ok) {
+            showToast(sr.message || t('common.saved'));
+            await openMakeupDetail(d.id, { preserveBack: true });
+            loadStats();
+            if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+            if (typeof loadMakeupGallery === 'function' && state.nav === 'makeup') loadMakeupGallery(false);
+          } else {
+            showToast((sr && sr.error) || t('common.save_failed'));
+            quickBtn.disabled = false;
+          }
+        } catch (_err) {
+          showToast(t('common.save_failed'));
+          quickBtn.disabled = false;
+        }
+      });
+    }
     $('detail-body').querySelectorAll('[data-jump-makeup]').forEach((el) => {
-      el.addEventListener('click', () => openMakeupDetail(el.dataset.jumpMakeup));
+      el.addEventListener('click', () => openMakeupDetail(el.dataset.jumpMakeup, { preserveBack: true }));
     });
     $('detail-overlay').classList.remove('hidden');
   }
@@ -1410,8 +1496,8 @@
             const res = await api()?.set_item_custom_name(kind, id, val);
             if (res && res.ok) {
               showToast(t(res.custom_name ? 'rename.saved' : 'rename.restored'));
-              if (kind === 'makeup') openMakeupDetail(id);
-              else openClothDetail(id);
+              if (kind === 'makeup') openMakeupDetail(id, { preserveBack: true });
+              else openClothDetail(id, { preserveBack: true });
               if (state.nav === 'wardrobe') loadGallery(false);
               else if (state.nav === 'makeup') loadMakeupGallery(false);
               else if (state.nav === 'warehouse') loadWarehouse();
@@ -1537,20 +1623,71 @@
     return getValues;
   }
 
+  function tUnmatchedReasonShort(reason) {
+    const r = String(reason || 'low_score');
+    if (r === 'ambiguous') return t('unmatched.reason_short_ambiguous');
+    if (r === 'orphan_variant') return t('unmatched.reason_short_orphan');
+    if (r === 'manually_removed') return t('unmatched.reason_short_override');
+    return t('unmatched.reason_short_low');
+  }
+
+  function tUnmatchedReasonDesc(reason) {
+    const r = String(reason || 'low_score');
+    if (r === 'ambiguous') return t('unmatched.reason_desc_ambiguous');
+    if (r === 'orphan_variant') return t('unmatched.reason_desc_orphan');
+    if (r === 'manually_removed') return t('unmatched.reason_desc_override');
+    return t('unmatched.reason_desc_low');
+  }
+
   async function openMakeupUnmatchedDetail(uid) {
     const a = api();
     if (!a) return;
     const u = await a.get_makeup_unmatched_detail(uid);
     if (!u) return;
-    const hasGuess = Boolean(u.best_guess_id);
+    const reason = String(u.reason || 'low_score');
+    const cands = Array.isArray(u.candidates) && u.candidates.length
+      ? u.candidates
+      : (u.best_guess_id ? [{
+        id: u.best_guess_id,
+        name: u.best_guess_name || u.best_guess_id,
+        category: u.best_guess_category || '',
+        score: u.best_score || 0,
+        thumb_url: u.guess_url || '',
+        is_cross_category: false,
+      }] : []);
+
+    const detCatDisp = u.detected_category_label || (u.detected_category ? tCat(u.detected_category) : t('common.unknown'));
+    const candCardsHtml = cands.length
+      ? cands.map((c, idx) => {
+        const cImg = c.img_url || c.thumb_url || '';
+        const cCatDisp = c.category_label || (c.category ? tCat(c.category) : '');
+        return `
+          <div class="um-cand-card ${idx === 0 ? 'is-top' : ''}">
+            <div class="um-cand-head">
+              <span class="um-cand-rank mono">#${idx + 1}</span>
+              <span class="mono">${Number(c.score || 0).toFixed(3)}</span>
+            </div>
+            ${cImg ? `<img src="${escapeAttr(safeUrl(cImg))}" alt="">` : ''}
+            <div class="um-cand-name" title="${escapeAttr(c.name || '')}">${escapeHtml(c.name || c.id || '')}</div>
+            <div class="um-cand-meta">
+              ${cCatDisp ? `<span>${escapeHtml(cCatDisp)}</span>` : ''}
+              ${c.is_cross_category ? `<span class="um-cand-cross-badge">${escapeHtml(t('unmatched.cross_cat_badge'))}</span>` : ''}
+            </div>
+            <button class="btn btn-primary btn-xs um-cand-pick-btn" type="button" data-mk-cand-idx="${idx}">${escapeHtml(t('unmatched.pick_this'))}</button>
+          </div>
+        `;
+      }).join('')
+      : `<div class="um-empty">${escapeHtml(t('unmatched.no_guess'))}</div>`;
+
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
           <div class="detail-kicker">${escapeHtml(t('detail.unmatched_mk_kicker', { id: u.id }))}</div>
-          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: u.detected_category || t('common.unknown') }))}</h2>
+          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: detCatDisp }))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
+      <div class="um-reason-banner reason-${escapeAttr(reason)}">${escapeHtml(tUnmatchedReasonDesc(reason))}</div>
       <div class="unmatched-compare">
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
@@ -1563,8 +1700,11 @@
           <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
       </div>
+      <div class="um-candidates-section">
+        <div class="detail-sec-title">${escapeHtml(t('unmatched.candidates_title'))}</div>
+        <div class="um-candidates-grid">${candCardsHtml}</div>
+      </div>
       <div class="unmatched-repair-actions">
-        ${hasGuess ? `<button id="btn-um-mk-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
         <button id="btn-um-mk-toggle-pick" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('detail.manual_assign'))}</button>
         <button id="btn-um-mk-ignore" class="btn btn-danger-soft btn-sm" type="button">${escapeHtml(t('detail.ignore_remove'))}</button>
       </div>
@@ -1587,20 +1727,21 @@
       if (typeof loadMakeupGallery === 'function') loadMakeupGallery();
     };
 
-    const adoptBtn = $('btn-um-mk-adopt');
-    if (adoptBtn) {
-      adoptBtn.addEventListener('click', async () => {
+    $('detail-body').querySelectorAll('[data-mk-cand-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const cand = cands[Number(btn.dataset.mkCandIdx)];
+        if (!cand || !cand.id) return;
         const ok = await confirmWithAccountPref(
           'unmatched_remove_ack',
           t('unmatched.rm_title'),
-          t('unmatched.rm_mk_adopt')
+          t('unmatched.rm_mk_assign', { name: cand.name || cand.id })
         );
         if (!ok) return;
-        const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: u.best_guess_id });
+        const res = await a.resolve_unmatched_makeup({ uid: u.id, action: 'assign', makeup_id: cand.id });
         if (res && res.ok) await finishRefresh(res.message);
         else showToast((res && res.error) || t('common.op_fail'));
       });
-    }
+    });
 
     $('btn-um-mk-ignore').addEventListener('click', async () => {
       const ok = await confirmWithAccountPref(
@@ -1731,6 +1872,7 @@
             <div class="unowned-main">
               <div class="unowned-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
               <div class="unowned-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}${it.suit_name ? ' · ' + escapeHtml(it.suit_name) : ''}</div>
+              ${it.matched_variant_name ? `<div class="variant-match-pill" title="${escapeAttr(it.matched_variant_name)}">${escapeHtml(t('search.matched_variant', { name: it.matched_variant_name }))}</div>` : ''}
             </div>
             <div class="unowned-source-col">
               <div class="unowned-source-text${srcList.length ? '' : ' is-empty'}">${escapeHtml(srcStr)}</div>
@@ -1744,11 +1886,14 @@
     grid.className = 'wardrobe-grid';
     grid.innerHTML = items.map((it) => {
       if (source === 'unmatched') {
+        const rCode = String(it.reason || 'low_score');
+        const catDisp = it.detected_category_label || (it.detected_category ? tCat(it.detected_category) : it.id);
         return `
           <div class="cloth-card" data-unmatched-id="${escapeHtml(it.id)}">
             <img class="cloth-thumb" src="${escapeAttr(safeUrl(it.thumb_url))}" loading="lazy" alt="">
-            <div class="cloth-name">${escapeHtml(it.detected_category || it.id)}</div>
+            <div class="cloth-name">${escapeHtml(catDisp)}</div>
             <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (it.best_score || 0).toFixed(2) }))}</div>
+            <span class="um-reason-pill reason-${escapeAttr(rCode)}">${escapeHtml(tUnmatchedReasonShort(rCode))}</span>
           </div>
         `;
       }
@@ -1772,6 +1917,7 @@
           <img ${buildImgAttrs(imgInfo, 'cloth-thumb')} loading="lazy" alt="">
           <div class="cloth-name is-renamable" data-rename-kind="cloth" data-rename-id="${escapeHtml(it.id)}" data-rename-val="${escapeHtml(it.custom_name || '')}" title="${escapeHtml(t('rename.title_hint', { name: it.name }))}">${escapeHtml(dispName)}</div>
           <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}</div>
+          ${it.matched_variant_name ? `<div class="variant-match-pill" title="${escapeAttr(it.matched_variant_name)}">${escapeHtml(t('search.matched_variant', { name: it.matched_variant_name }))}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -1923,6 +2069,12 @@
   async function openClothDetail(clothId, ctx) {
     const a = api();
     if (!a) return;
+    if (ctx && ctx.fromCompendium && ctx.suitId) {
+      state.detailBackSuitId = String(ctx.suitId);
+    } else if (!(ctx && ctx.preserveBack)) {
+      state.detailBackSuitId = null;
+    }
+    state.detailOpenSuitId = null;
     const isPartState = ctx && ctx.mode === 'part_state' && ctx.stateId;
     const d = isPartState
       ? await a.get_warehouse_part_state_detail(ctx.stateId)
@@ -1930,12 +2082,14 @@
 
     // 搭配码新增空槽位尚未选择部件
     if (!d && ctx && ctx.mode === 'wh_code') {
+      state.detailOpenItem = null;
       state.detailCtx = Object.assign({ editing: true, selectedClothId: '', highlightedPalettes: [], customParams: null, isAccessory: false }, ctx);
       renderEmptySlotDetailModal();
       return;
     }
     if (!d) return;
 
+    state.detailOpenItem = isPartState ? null : { kind: 'cloth', id: String(d.id) };
     const editableCtx = ctx && (ctx.mode === 'wh_code' || ctx.mode === 'wh_item' || ctx.mode === 'part_state');
     const initHl = editableCtx
       ? Array.isArray(ctx.highlightedPalettes) ? ctx.highlightedPalettes.map((x) => Number(x))
@@ -2254,7 +2408,18 @@
       ? `data-pstate-ren-id="${escapeHtml(c.stateId)}" data-pstate-ren-val="${escapeHtml(titleDisplay)}"`
       : `data-detail-ren-kind="cloth" data-detail-ren-id="${escapeHtml(d.id)}" data-detail-ren-val="${escapeHtml(d.custom_name || '')}"`;
 
+    const hasMultiVariants = Array.isArray(d.variants) && d.variants.length > 1;
+    const quickActionHtml = !isEditable
+      ? `<div class="detail-quick-actions">
+          <button id="btn-detail-quick-toggle" class="btn ${d.owned ? 'btn-danger-soft' : 'btn-primary'} btn-sm detail-quick-btn" type="button">
+            ${escapeHtml(d.owned ? t('detail.quick_remove') : t('detail.quick_add'))}
+          </button>
+          ${hasMultiVariants ? `<button id="btn-detail-quick-forms" class="btn btn-secondary btn-xs detail-quick-forms-btn" type="button">${escapeHtml(t('detail.quick_edit_forms'))}</button>` : ''}
+        </div>`
+      : '';
+
     $('detail-body').innerHTML = `
+      ${buildCompendiumBackBtnHtml()}
       <div class="detail-hero">
         <div id="detail-preview-box" class="detail-preview-box ${previewBoxClass}">
           ${isPartState ? '' : buildFavCornerBtn('cloth', d.id, d.favorited)}
@@ -2276,6 +2441,7 @@
           <div class="detail-suit">${escapeHtml(t('detail.suit_label', { name: d.suit_display }))}</div>
           <div class="detail-tags">${badgesHtml}${tagsHtml}</div>
         </div>
+        ${quickActionHtml}
       </div>
 
       ${adoptedBannerHtml}
@@ -2307,7 +2473,48 @@
       ${renderDetailSourcesSection(d.sources)}
     `;
 
+    bindCompendiumBackBtn();
     bindDetailMetaActions();
+    const quickToggleBtn = $('btn-detail-quick-toggle');
+    if (quickToggleBtn && !isEditable) {
+      quickToggleBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        quickToggleBtn.disabled = true;
+        try {
+          const sr = await api()?.save_manual_cloth_ownership({
+            cloth_id: d.id,
+            owned: !d.owned,
+            glowed_up: false,
+            evolution_stage: 0,
+          });
+          if (sr && sr.ok) {
+            showToast(sr.message || t('common.saved'));
+            if (sr.detail) {
+              renderClothDetailSheet(sr.detail);
+            } else {
+              await openClothDetail(d.id, { preserveBack: true });
+            }
+            loadStats();
+            if (typeof loadManualOverrides === 'function') loadManualOverrides();
+            if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+            if (typeof loadGallery === 'function' && state.nav === 'wardrobe') loadGallery(false);
+          } else {
+            showToast((sr && sr.error) || t('common.save_failed'));
+            quickToggleBtn.disabled = false;
+          }
+        } catch (_err) {
+          showToast(t('common.save_failed'));
+          quickToggleBtn.disabled = false;
+        }
+      });
+    }
+    const quickFormsBtn = $('btn-detail-quick-forms');
+    if (quickFormsBtn && !isEditable) {
+      quickFormsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openManualItemEditor('cloth', d.id);
+      });
+    }
     $('detail-body').querySelectorAll('[data-pstate-ren-id]').forEach((el) => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2430,16 +2637,57 @@
     if (!a) return;
     const u = await a.get_unmatched_detail(uid);
     if (!u) return;
-    const hasGuess = Boolean(u.best_guess_base_id);
+    const reason = String(u.reason || 'low_score');
+    const cands = Array.isArray(u.candidates) && u.candidates.length
+      ? u.candidates
+      : (u.best_guess_base_id ? [{
+        id: u.best_guess_id || u.best_guess_base_id,
+        base_id: u.best_guess_base_id,
+        name: u.best_guess_name || u.best_guess_base_id,
+        category: u.best_guess_category || '',
+        score: u.best_score || 0,
+        thumb_url: u.guess_url || '',
+        variant_tag: u.best_guess_is_glow_up ? '焕新' : (u.best_guess_evo_stage > 0 ? ('进化' + u.best_guess_evo_stage) : '原色'),
+        is_glow_up: Boolean(u.best_guess_is_glow_up),
+        evo_stage: Number(u.best_guess_evo_stage || 0),
+        is_cross_category: false,
+      }] : []);
+
+    const detCatDisp = u.detected_category_label || (u.detected_category ? tCat(u.detected_category) : t('common.unknown'));
+    const candCardsHtml = cands.length
+      ? cands.map((c, idx) => {
+        const cImg = c.img_url || c.thumb_url || '';
+        const evoSt = Number(c.evolution_stage ?? c.evo_stage ?? 0);
+        const vTag = c.variant_tag || (c.is_glow_up ? '焕新' : (evoSt > 0 ? ('进化' + evoSt) : '原色'));
+        const cCatDisp = c.category_label || (c.category ? tCat(c.category) : '');
+        return `
+          <div class="um-cand-card ${idx === 0 ? 'is-top' : ''}">
+            <div class="um-cand-head">
+              <span class="um-cand-rank mono">#${idx + 1}</span>
+              <span class="mono">${Number(c.score || 0).toFixed(3)}</span>
+            </div>
+            ${cImg ? `<img src="${escapeAttr(safeUrl(cImg))}" alt="">` : ''}
+            <div class="um-cand-name" title="${escapeAttr(c.name || '')}">${escapeHtml(c.name || c.base_id || '')}</div>
+            <div class="um-cand-meta">
+              ${vTag ? `<span>${escapeHtml(tVariantTag(vTag))}</span>` : ''}
+              ${cCatDisp ? `<span>${escapeHtml(cCatDisp)}</span>` : ''}
+              ${c.is_cross_category ? `<span class="um-cand-cross-badge">${escapeHtml(t('unmatched.cross_cat_badge'))}</span>` : ''}
+            </div>
+            <button class="btn btn-primary btn-xs um-cand-pick-btn" type="button" data-cloth-cand-idx="${idx}">${escapeHtml(t('unmatched.pick_this'))}</button>
+          </div>
+        `;
+      }).join('')
+      : `<div class="um-empty">${escapeHtml(t('unmatched.no_guess'))}</div>`;
 
     $('detail-body').innerHTML = `
       <div class="detail-hero">
         <div class="detail-meta">
           <div class="detail-kicker">${escapeHtml(t('detail.unmatched_cloth_kicker', { id: u.id }))}</div>
-          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: u.detected_category || t('common.unknown') }))}</h2>
+          <h2 class="detail-title">${escapeHtml(t('detail.source_cat_label', { cat: detCatDisp }))}</h2>
           <div class="detail-suit">${escapeHtml(u.source_folder || '')} / ${escapeHtml(u.source_page || '')}</div>
         </div>
       </div>
+      <div class="um-reason-banner reason-${escapeAttr(reason)}">${escapeHtml(tUnmatchedReasonDesc(reason))}</div>
       <div class="unmatched-compare">
         <div class="unmatched-box">
           <div class="detail-sec-title">${escapeHtml(t('detail.unmatched_orig'))}</div>
@@ -2452,8 +2700,11 @@
           <div class="cloth-meta mono">${escapeHtml(t('unmatched.best_score', { score: (u.best_score || 0).toFixed(3) }))}</div>
         </div>
       </div>
+      <div class="um-candidates-section">
+        <div class="detail-sec-title">${escapeHtml(t('unmatched.candidates_title'))}</div>
+        <div class="um-candidates-grid">${candCardsHtml}</div>
+      </div>
       <div class="unmatched-repair-actions">
-        ${hasGuess ? `<button id="btn-um-adopt" class="btn btn-primary btn-sm" type="button">${escapeHtml(t('detail.adopt_guess'))}</button>` : ''}
         <button id="btn-um-toggle-pick" class="btn btn-secondary btn-sm" type="button">${escapeHtml(t('detail.manual_assign'))}</button>
         <button id="btn-um-ignore" class="btn btn-danger-soft btn-sm" type="button">${escapeHtml(t('detail.ignore_remove'))}</button>
       </div>
@@ -2474,29 +2725,31 @@
       showToast(msg || t('common.op_done'));
       $('detail-overlay').classList.add('hidden');
       await loadStats();
+      if (typeof loadManualOverrides === 'function') loadManualOverrides();
       loadGallery();
     };
 
-    const adoptBtn = $('btn-um-adopt');
-    if (adoptBtn) {
-      adoptBtn.addEventListener('click', async () => {
+    $('detail-body').querySelectorAll('[data-cloth-cand-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const cand = cands[Number(btn.dataset.clothCandIdx)];
+        if (!cand || !cand.base_id) return;
         const ok = await confirmWithAccountPref(
           'unmatched_remove_ack',
           t('unmatched.rm_title'),
-          t('unmatched.rm_cloth_adopt')
+          t('unmatched.rm_cloth_assign', { name: cand.name || cand.base_id })
         );
         if (!ok) return;
         const res = await a.resolve_unmatched_cloth({
           uid: u.id,
           action: 'assign',
-          cloth_id: u.best_guess_base_id,
-          glowed_up: Boolean(u.best_guess_is_glow_up),
-          evolution_stage: Number(u.best_guess_evo_stage || 0),
+          cloth_id: cand.base_id,
+          glowed_up: Boolean(cand.is_glow_up),
+          evolution_stage: Number(cand.evolution_stage ?? cand.evo_stage ?? 0),
         });
         if (res && res.ok) await finishRefresh(res.message);
         else showToast((res && res.error) || t('common.op_fail'));
       });
-    }
+    });
 
     $('btn-um-ignore').addEventListener('click', async () => {
       const ok = await confirmWithAccountPref(
@@ -4203,6 +4456,9 @@
     state.settings.substitute_count = val;
     state.settings.display_image_mode = mode;
     state.settings.icon_size = iconSz;
+    if (cfg && (cfg.record_mode === 'incremental' || cfg.record_mode === 'full')) {
+      syncRecordModeUi(cfg.record_mode);
+    }
     state.settings.font_size = fontSz;
     state.settings.match_weights = weights;
     state.settings.outer_weights = outerWeights;
@@ -4803,6 +5059,13 @@
     state.mkPage = 0;
     loadMakeupGallery(true);
   };
+  window.__nikki_on_record_mode_change = (mode) => {
+    state.recordMode = mode === 'incremental' ? 'incremental' : 'full';
+  };
+  window.__nikki_reload_checklist = () => {};
+  window.__nikki_reload_compendium = () => {
+    if (state.nav === 'compendium') loadCompendium();
+  };
 
   // ==================== 事件绑定 ====================
   function bindEvents() {
@@ -4843,7 +5106,9 @@
     });
 
     const manualBtn = $('btn-open-manual-entry');
-    if (manualBtn) manualBtn.addEventListener('click', () => openManualEntryModal());
+    if (manualBtn) manualBtn.addEventListener('click', () => openManualEntryModal(''));
+    const mkManualBtn = $('btn-open-makeup-manual-entry');
+    if (mkManualBtn) mkManualBtn.addEventListener('click', () => openManualEntryModal('__ALL_MAKEUPS__'));
 
     // 妆容室筛选与分页
     document.querySelectorAll('#page-makeup .seg-btn').forEach((btn) => {
@@ -5267,18 +5532,27 @@
       }
     });
 
-    $('btn-close-detail').addEventListener('click', () => $('detail-overlay').classList.add('hidden'));
+    const closeDetailOverlay = () => {
+      $('detail-overlay').classList.add('hidden');
+      state.detailBackSuitId = null;
+      state.detailOpenItem = null;
+      state.detailOpenSuitId = null;
+    };
+    $('btn-close-detail').addEventListener('click', closeDetailOverlay);
     $('detail-overlay').addEventListener('click', (e) => {
-      if (e.target === $('detail-overlay')) $('detail-overlay').classList.add('hidden');
+      if (e.target === $('detail-overlay')) closeDetailOverlay();
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if ($('tutorial-overlay') && !$('tutorial-overlay').classList.contains('hidden')) {
           return;
         }
+        if ($('manual-item-overlay') && !$('manual-item-overlay').classList.contains('hidden')) {
+          return;
+        }
         hideOutfitHoverCard();
         if (!$('detail-overlay').classList.contains('hidden')) {
-          $('detail-overlay').classList.add('hidden');
+          closeDetailOverlay();
           return;
         }
         if ($('sub-overlay') && !$('sub-overlay').classList.contains('hidden')) {
@@ -6381,6 +6655,18 @@
         renderServiceDoc('notice');
       });
     }
+    if ($('btn-toggle-license')) {
+      $('btn-toggle-license').addEventListener('click', () => {
+        state.service.licenseExpanded = !state.service.licenseExpanded;
+        renderServiceDoc('license');
+      });
+    }
+    if ($('btn-toggle-notices')) {
+      $('btn-toggle-notices').addEventListener('click', () => {
+        state.service.thirdPartyExpanded = !state.service.thirdPartyExpanded;
+        renderServiceDoc('third_party');
+      });
+    }
     if ($('service-contacts-grid')) {
       $('service-contacts-grid').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-contact-idx]');
@@ -6583,17 +6869,47 @@
   }
 
   function renderServiceDoc(kind) {
-    const isPrivacy = kind === 'privacy';
-    const textEl = $(isPrivacy ? 'service-privacy-text' : 'service-notice-text');
-    const btnEl = $(isPrivacy ? 'btn-toggle-privacy' : 'btn-toggle-notice');
+    const map = {
+      privacy: {
+        textId: 'service-privacy-text',
+        btnId: 'btn-toggle-privacy',
+        raw: state.service.privacy,
+        expanded: state.service.privacyExpanded,
+        fallback: t('service.no_privacy'),
+      },
+      notice: {
+        textId: 'service-notice-text',
+        btnId: 'btn-toggle-notice',
+        raw: state.service.notice,
+        expanded: state.service.noticeExpanded,
+        fallback: t('service.no_notice'),
+      },
+      license: {
+        textId: 'service-license-text',
+        btnId: 'btn-toggle-license',
+        raw: state.service.license,
+        expanded: state.service.licenseExpanded,
+        fallback: t('service.no_license'),
+      },
+      third_party: {
+        textId: 'service-notices-text',
+        btnId: 'btn-toggle-notices',
+        raw: state.service.thirdPartyNotices,
+        expanded: state.service.thirdPartyExpanded,
+        fallback: t('service.no_third_party'),
+      },
+    };
+    const cfg = map[kind];
+    if (!cfg) return;
+    const textEl = $(cfg.textId);
+    const btnEl = $(cfg.btnId);
     if (!textEl || !btnEl) return;
 
-    const fullText = String((isPrivacy ? state.service.privacy : state.service.notice) || '').replace(/\u200b/g, '').trim();
-    const expanded = isPrivacy ? state.service.privacyExpanded : state.service.noticeExpanded;
-    const fallback = isPrivacy ? t('service.no_privacy') : t('service.no_notice');
+    const fullText = String(cfg.raw || '').replace(/\u200b/g, '').trim();
+    const expanded = !!cfg.expanded;
 
     textEl.classList.toggle('collapsed', !expanded);
-    textEl.textContent = expanded ? (fullText || fallback) : getFirstLine(fullText, fallback);
+    textEl.textContent = expanded ? (fullText || cfg.fallback) : getFirstLine(fullText, cfg.fallback);
 
     btnEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     const labelEl = btnEl.querySelector('.service-toggle-label');
@@ -6609,6 +6925,8 @@
 
     renderServiceDoc('privacy');
     renderServiceDoc('notice');
+    renderServiceDoc('license');
+    renderServiceDoc('third_party');
 
     const gridEl = $('service-contacts-grid');
     if (gridEl) {
@@ -6658,7 +6976,9 @@
           state.service.notice = String(res.notice || '');
           state.service.changelog = String(res.changelog || '');
           state.service.changelogHistory = String(res.changelog_history || '');
-          state.service.appVersion = String(res.app_version || '1.1.2');
+          state.service.license = String(res.license || '');
+          state.service.thirdPartyNotices = String(res.third_party_notices || '');
+          state.service.appVersion = String(res.app_version || '1.3.0');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -7117,14 +7437,11 @@
     const a = api();
     if (!a) return;
     try {
+      // 必须先拿到 i18n 词典与外观设置，再渲染账号/筛选/统计/服务页，杜绝动态内容显示原始键名
       const [appearance, appSettings, i18nBundle] = await Promise.all([
         a.get_appearance(),
         typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 10 }),
         typeof a.get_i18n_bundle === 'function' ? a.get_i18n_bundle('') : Promise.resolve(null),
-        initFilterOptions(),
-        loadStats(),
-        loadAccounts(),
-        loadServiceContent(),
       ]);
       if (i18nBundle && i18nBundle.strings) {
         state.i18n.lang = i18nBundle.lang || (appSettings && appSettings.ui_language) || 'zh';
@@ -7141,11 +7458,19 @@
       applyI18n();
       applyAppearance(appearance);
       applyAppSettings(appSettings);
+      await Promise.all([
+        initFilterOptions(),
+        loadStats(),
+        loadAccounts(),
+        loadServiceContent(),
+      ]);
+      if (typeof bindV130Events === 'function') bindV130Events();
+      if (typeof loadManualOverrides === 'function') loadManualOverrides();
       if (!state.hasAccounts) {
         switchNav('home');
       }
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.1.2';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.3.0';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');
@@ -7273,18 +7598,32 @@
     }
   }
 
-  async function openManualEntryModal() {
+  async function openManualEntryModal(presetCat) {
     const overlay = $('manual-entry-overlay');
     if (!overlay) return;
     // 必须最先同步绑定全部事件监听，绝不阻塞在异步接口之后
     bindManualEntryEvents();
+    if (presetCat === '__ALL_MAKEUPS__') {
+      _manualState.mode = 'items';
+      _manualState.cat = '__ALL_MAKEUPS__';
+      _manualState.tags = [];
+      _manualState.page = 1;
+      overlay.querySelectorAll('.manual-mode-seg .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.manualMode === 'items');
+      });
+      const catWrap = $('manual-cat-sel')?.closest('.select-wrap');
+      if (catWrap) catWrap.classList.remove('hidden');
+    } else if (presetCat === '' && _manualState.cat === '__ALL_MAKEUPS__') {
+      _manualState.cat = '';
+      _manualState.page = 1;
+    }
     overlay.classList.remove('hidden');
     renderActiveFilterBar('manual');
 
     try {
       const meta = await getManualMeta();
       const sel = $('manual-cat-sel');
-      if (sel && !sel.options.length) {
+      if (sel && (!sel.options.length || sel.dataset.lang !== state.i18n.lang)) {
         const clothOpts = (meta.cloth_categories || []).map((c) =>
           `<option value="${escapeHtml(c)}">${escapeHtml(tCat(c))}</option>`
         ).join('');
@@ -7297,8 +7636,9 @@
           `<option value="__ALL_MAKEUPS__">${escapeHtml(t('manual.cat_all_makeups'))}</option>` +
           (clothOpts ? `<optgroup label="${escapeHtml(t('manual.group_clothes'))}">${clothOpts}</optgroup>` : '') +
           (mkOpts ? `<optgroup label="${escapeHtml(t('manual.group_makeups'))}">${mkOpts}</optgroup>` : '');
-        sel.value = _manualState.cat || '';
+        sel.dataset.lang = state.i18n.lang;
       }
+      if (sel) sel.value = _manualState.cat || '';
     } catch (e) {
       console.error('openManualEntryModal meta error:', e);
     }
@@ -7414,7 +7754,8 @@
             <span class="manual-kind-tag">${escapeHtml(t(it.kind === 'makeup' ? 'common.kind_makeup_short' : 'common.kind_cloth_short'))}</span>
           </div>
           <div class="manual-card-name">${escapeHtml(it.name)}</div>
-          <div class="manual-card-cat">${escapeHtml(it.category_name)}</div>
+          <div class="manual-card-cat">${escapeHtml(it.category_label || tCat(it.category_name))}</div>
+          ${it.matched_variant_name ? `<div class="variant-match-pill" title="${escapeAttr(it.matched_variant_name)}">${escapeHtml(t('search.matched_variant', { name: it.matched_variant_name }))}</div>` : ''}
           <div class="manual-card-badges">${statusBadges.join('')}</div>
         </button>
       `;
@@ -7544,6 +7885,11 @@
           if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
             await loadManualCatalog();
           }
+          if (typeof loadManualOverrides === 'function') loadManualOverrides();
+          if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+          if (state.detailOpenSuitId === String(suitId) && $('detail-overlay') && !$('detail-overlay').classList.contains('hidden')) {
+            openCompendiumSuitDetail(suitId);
+          }
           await loadGallery(true);
         } else {
           showToast((sv && sv.error) || t('common.op_fail'));
@@ -7602,7 +7948,11 @@
             if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
               loadManualCatalog();
             }
-            if (typeof loadMakeupGallery === 'function') loadMakeupGallery(false);
+            if (state.detailOpenItem && state.detailOpenItem.kind === 'makeup' && state.detailOpenItem.id === String(d.id) && $('detail-overlay') && !$('detail-overlay').classList.contains('hidden')) {
+              openMakeupDetail(d.id, { preserveBack: true });
+            }
+            if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
+            if (typeof loadMakeupGallery === 'function') loadMakeupGallery(true);
           } else {
             showToast((sr && sr.error) || t('common.save_failed'));
           }
@@ -7669,6 +8019,12 @@
           if ($('manual-entry-overlay') && !$('manual-entry-overlay').classList.contains('hidden')) {
             loadManualCatalog();
           }
+          if (state.detailOpenItem && state.detailOpenItem.kind === 'cloth' && state.detailOpenItem.id === String(d.id) && $('detail-overlay') && !$('detail-overlay').classList.contains('hidden')) {
+            if (sr.detail) renderClothDetailSheet(sr.detail);
+            else openClothDetail(d.id, { preserveBack: true });
+          }
+          if (typeof loadManualOverrides === 'function') loadManualOverrides();
+          if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
           if (typeof loadGallery === 'function') loadGallery(false);
         } else {
           showToast((sr && sr.error) || t('common.save_failed'));
@@ -7678,6 +8034,465 @@
     } catch (e) {
       console.error('openManualItemEditor error:', e);
       showToast(t('common.op_fail'));
+    }
+  }
+
+  // ==================== v1.3.0: 单区分区清单 / 手动修正待确认名单 / 套装图鉴 ====================
+  function syncRecordModeUi(mode) {
+    const norm = mode === 'incremental' ? 'incremental' : 'full';
+    state.recordMode = norm;
+    document.querySelectorAll('.checklist-mode-seg [data-rec-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.recMode === norm);
+    });
+  }
+
+  async function loadChecklist(scope) {
+    const a = api();
+    if (!a || typeof a.get_record_checklist !== 'function') return;
+    const isMk = scope === 'makeup';
+    const res = await a.get_record_checklist(isMk ? 'makeup' : 'cloth');
+    if (!res || !res.ok) return;
+    if (res.record_mode) syncRecordModeUi(res.record_mode);
+    const progEl = $(isMk ? 'makeup-checklist-progress' : 'wardrobe-checklist-progress');
+    const nextBtn = $(isMk ? 'btn-makeup-record-next' : 'btn-wardrobe-record-next');
+    const chipsEl = $(isMk ? 'makeup-checklist-chips' : 'wardrobe-checklist-chips');
+    if (progEl) progEl.textContent = `${res.done || 0} / ${res.total || 0}`;
+    state.checklistNext[isMk ? 'makeup' : 'cloth'] = res.next_section || '';
+    if (nextBtn) {
+      nextBtn.textContent = res.next_label
+        ? t('checklist.record_next_named', { name: res.next_label })
+        : t('checklist.record_next_btn');
+    }
+    if (chipsEl) {
+      const items = res.items || [];
+      chipsEl.innerHTML = items.map((it) => {
+        const isNext = res.next_section && it.key === res.next_section;
+        const cls = ['checklist-chip'];
+        if (it.done) cls.push('is-done');
+        else if (isNext) cls.push('is-next');
+        const mark = it.done ? '✓ ' : (isNext ? '✦ ' : '');
+        const tip = it.done
+          ? t('checklist.chip_done_tip', { count: it.last_count || 0 })
+          : t('checklist.chip_pending_tip');
+        return `<button type="button" class="${cls.join(' ')}" data-sec-key="${escapeAttr(it.key)}" title="${escapeAttr(tip)}">${escapeHtml(mark + (it.label || it.key))}</button>`;
+      }).join('');
+      chipsEl.querySelectorAll('.checklist-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const secKey = chip.dataset.secKey || '';
+          api()?.start_single_record(secKey);
+        });
+      });
+    }
+  }
+
+  function tOverrideScope(entry) {
+    const sc = String((entry && entry.scope) || 'item');
+    if (sc === 'glow') return t('overrides.scope_glow');
+    if (sc === 'evo') return t('overrides.scope_evo', { n: Number(entry.evo_stage || 1) });
+    return t('overrides.scope_item');
+  }
+
+  async function loadManualOverrides() {
+    const a = api();
+    if (!a || typeof a.get_manual_overrides !== 'function') return;
+    const res = await a.get_manual_overrides();
+    if (!res || !res.ok) return;
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    const cnt = entries.length;
+    if ($('overrides-count-pill')) $('overrides-count-pill').textContent = String(cnt);
+    if ($('manual-overrides-cnt')) $('manual-overrides-cnt').textContent = String(cnt);
+    if ($('btn-manual-open-overrides')) $('btn-manual-open-overrides').classList.toggle('hidden', cnt === 0);
+    if ($('btn-clear-overrides')) $('btn-clear-overrides').disabled = cnt === 0;
+    const listEl = $('overrides-list');
+    if (!listEl) return;
+    if (!cnt) {
+      listEl.innerHTML = `<div class="overrides-empty">${escapeHtml(t('overrides.empty'))}</div>`;
+      return;
+    }
+    listEl.innerHTML = entries.map((e, idx) => {
+      const baseNm = e.item_name || e.name || e.base_id;
+      const dispNm = (e.form_name && e.form_name !== baseNm) ? `${baseNm} · ${e.form_name}` : baseNm;
+      const tsStr = e.removed_at || e.updated_at || '';
+      return `
+      <div class="override-row">
+        <img src="${escapeAttr(safeUrl(e.thumb_url))}" loading="lazy" alt="">
+        <div class="override-info">
+          <div class="override-name" title="${escapeAttr(dispNm)}">${escapeHtml(dispNm)}</div>
+          <div class="override-meta">
+            <span class="override-scope-pill">${escapeHtml(tOverrideScope(e))}</span>
+            ${e.category_label ? `<span>${escapeHtml(e.category_label)}</span>` : ''}
+            ${tsStr ? `<span class="mono">${escapeHtml(String(tsStr).replace('T', ' ').slice(0, 16))}</span>` : ''}
+          </div>
+        </div>
+        <button class="btn btn-secondary btn-xs" type="button" data-rm-ov-idx="${idx}">${escapeHtml(t('overrides.remove_one'))}</button>
+      </div>
+    `;
+    }).join('');
+    listEl.querySelectorAll('[data-rm-ov-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const entry = entries[Number(btn.dataset.rmOvIdx)];
+        if (!entry) return;
+        const r = await a.remove_manual_override({
+          base_id: entry.base_id,
+          scope: entry.scope,
+          evo_stage: Number(entry.evo_stage || 0),
+        });
+        if (r && r.ok) {
+          showToast(t('overrides.removed_toast'));
+          loadManualOverrides();
+        } else {
+          showToast((r && r.error) || t('common.op_fail'));
+        }
+      });
+    });
+  }
+
+  function renderCompendiumSourceSelect() {
+    const sel = $('comp-source-sel');
+    if (!sel) return;
+    const cur = state.compendium.sourceGroup || 'all';
+    const groups = state.filterOptions.sourceGroups || [];
+    sel.innerHTML = `<option value="all">${escapeHtml(t('common.all'))}</option>` +
+      groups.map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(tSourceGroup(g))}</option>`).join('');
+    sel.value = cur;
+  }
+
+  function formatCompBadgeText(s) {
+    const bt = String((s && s.badge_type) || 'unowned');
+    if (bt === 'evo3') return t('compendium.badge_evo', { n: 3 });
+    if (bt === 'evo2') return t('compendium.badge_evo', { n: 2 });
+    if (bt === 'evo1') return t('compendium.badge_evo', { n: 1 });
+    if (bt === 'glow') return t('compendium.badge_glow');
+    if (bt === 'base') return t('compendium.badge_base');
+    return `${s.owned_pieces || 0} / ${s.total_pieces || 0}`;
+  }
+
+  function formatCompFormTabLabel(f) {
+    if (!f) return '';
+    if (f.variant_type === 'base') return t('compendium.badge_base');
+    if (f.glow_up) return t('compendium.badge_glow');
+    if (Number(f.evolution_stage || 0) > 0) return t('compendium.badge_evo', { n: Number(f.evolution_stage) });
+    return f.name || '';
+  }
+
+  async function loadCompendium() {
+    const a = api();
+    if (!a || typeof a.query_compendium_suits !== 'function') return;
+    const c = state.compendium;
+    const res = await a.query_compendium_suits({
+      rarity: c.rarity,
+      owned_filter: c.ownedFilter,
+      source_group: c.sourceGroup,
+      has_makeup_only: c.hasMakeupOnly,
+      search: c.search,
+      page: c.page,
+      page_size: 40,
+    });
+    if (!res || !res.ok) return;
+    const st = res.stats || {};
+    if ($('comp-stat-total')) $('comp-stat-total').textContent = `${st.completed || 0} / ${st.total || 0}`;
+    if ($('comp-stat-5')) $('comp-stat-5').textContent = `${st.star5_completed || 0} / ${st.star5_total || 0}`;
+    if ($('comp-stat-4')) $('comp-stat-4').textContent = `${st.star4_completed || 0} / ${st.star4_total || 0}`;
+    if ($('comp-filter-summary')) $('comp-filter-summary').textContent = t('suits.summary_total', { n: res.total || 0 });
+    c.page = res.page || 1;
+    c.totalPages = Math.max(1, res.total_pages || 1);
+    if ($('comp-pager-info')) $('comp-pager-info').textContent = `${c.page} / ${c.totalPages}`;
+    if ($('btn-comp-prev')) $('btn-comp-prev').disabled = c.page <= 1;
+    if ($('btn-comp-next')) $('btn-comp-next').disabled = c.page >= c.totalPages;
+
+    const grid = $('compendium-grid');
+    const empty = $('compendium-empty');
+    if (!grid) return;
+    const items = res.items || [];
+    if (!items.length) {
+      grid.innerHTML = '';
+      if (empty) empty.classList.remove('hidden');
+      return;
+    }
+    if (empty) empty.classList.add('hidden');
+    grid.innerHTML = items.map((s) => {
+      const bt = String(s.badge_type || 'unowned');
+      const rarLbl = s.rarity ? `${s.rarity}★` : '';
+      const mkPill = s.has_makeup
+        ? `<span class="comp-corner-mk mono">${escapeHtml(t('compendium.mk_corner', { own: s.makeup_owned || 0, tot: s.makeup_total || 0 }))}</span>`
+        : '';
+      const imgCls = s.has_outfit_image ? 'comp-portrait-img' : 'comp-portrait-img is-fallback-icon';
+      const subParts = [];
+      if (s.style_label) subParts.push(s.style_label);
+      subParts.push(`${s.owned_pieces || 0}/${s.total_pieces || 0}`);
+      return `
+        <div class="comp-card badge-${escapeAttr(bt)}" data-comp-suit-id="${escapeAttr(s.id)}">
+          <div class="comp-portrait-wrap">
+            ${rarLbl ? `<span class="comp-corner-rarity mono">${escapeHtml(rarLbl)}</span>` : ''}
+            ${mkPill}
+            <img class="${imgCls}" src="${escapeAttr(safeUrl(s.img_url))}" loading="lazy" alt="">
+            <span class="comp-status-pill badge-${escapeAttr(bt)}">${escapeHtml(formatCompBadgeText(s))}</span>
+          </div>
+          <div class="comp-card-foot">
+            <div class="comp-card-name" title="${escapeAttr(s.name)}">${escapeHtml(s.name)}</div>
+            <div class="comp-card-sub">${escapeHtml(subParts.join(' · '))}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+    grid.querySelectorAll('.comp-card[data-comp-suit-id]').forEach((el) => {
+      el.addEventListener('click', () => openCompendiumSuitDetail(el.dataset.compSuitId));
+    });
+  }
+
+  async function openCompendiumSuitDetail(suitId) {
+    const a = api();
+    if (!a || typeof a.get_compendium_suit_detail !== 'function') return;
+    state.detailBackSuitId = null;
+    state.detailOpenItem = null;
+    state.detailOpenSuitId = String(suitId);
+    const res = await a.get_compendium_suit_detail(suitId);
+    if (!res || !res.ok || !res.suit) {
+      showToast((res && res.error) || t('common.op_fail'));
+      return;
+    }
+    const s = res.suit;
+    const forms = Array.isArray(res.forms) ? res.forms : [];
+    const clothesPieces = Array.isArray(res.clothes_pieces) ? res.clothes_pieces : [];
+    const makeupGroups = Array.isArray(res.makeup_groups) ? res.makeup_groups : [];
+
+    let activeFormIdx = 0;
+    const prefIdx = forms.findIndex((f) => String(f.id) === String(s.display_oid));
+    if (prefIdx >= 0) activeFormIdx = prefIdx;
+
+    const renderDetail = () => {
+      const curForm = forms[activeFormIdx] || forms[0] || {};
+      const formTabsHtml = forms.map((f, idx) => `
+        <button type="button" class="comp-form-tab ${idx === activeFormIdx ? 'active' : ''}" data-comp-form-idx="${idx}">${escapeHtml(formatCompFormTabLabel(f))}</button>
+      `).join('');
+
+      const tagsHtml = (s.tags || []).map((tg) => `<span class="tag-pill">${escapeHtml(tg)}</span>`).join('');
+      const srcHtml = (s.sources || []).map((sc) => `<span class="source-pill">${escapeHtml(sc)}</span>`).join('');
+
+      const clothesHtml = clothesPieces.map((p) => {
+        const badges = [];
+        if (p.owned) {
+          badges.push(`<span class="manual-badge is-owned">${escapeHtml(t('common.owned'))}</span>`);
+          if (p.glowed_up) badges.push(`<span class="manual-badge is-glow">${escapeHtml(t('cloth.stamp_glow'))}</span>`);
+          if (p.evolution_stage > 0) badges.push(`<span class="manual-badge is-evo">${escapeHtml(t('cloth.stamp_evo', { n: p.evolution_stage }))}</span>`);
+        } else {
+          badges.push(`<span class="manual-badge">${escapeHtml(t('common.unowned'))}</span>`);
+        }
+        return `
+          <button type="button" class="comp-piece-card ${p.owned ? '' : 'is-unowned'}" data-comp-open-cloth="${escapeAttr(p.id)}">
+            <img src="${escapeAttr(safeUrl(p.thumb_url))}" loading="lazy" alt="">
+            <div class="comp-piece-name" title="${escapeAttr(p.name)}">${escapeHtml(p.name)}</div>
+            <div class="comp-piece-cat">${escapeHtml(p.category_label || tCat(p.category_name))}</div>
+            <div class="manual-card-badges">${badges.join('')}</div>
+          </button>
+        `;
+      }).join('');
+
+      const mkHtml = makeupGroups.length
+        ? makeupGroups.map((g) => `
+            <div class="comp-mk-group">
+              <div class="comp-mk-group-head">
+                <span>${escapeHtml(g.set_name)}</span>
+                <span class="mono">${g.owned_count || 0} / ${g.total_count || 0}</span>
+              </div>
+              <div class="comp-piece-grid">
+                ${(g.pieces || []).map((mp) => `
+                  <button type="button" class="comp-piece-card ${mp.owned ? '' : 'is-unowned'}" data-comp-open-mk="${escapeAttr(mp.id)}">
+                    <img src="${escapeAttr(safeUrl(mp.thumb_url))}" loading="lazy" alt="">
+                    <div class="comp-piece-name" title="${escapeAttr(mp.name)}">${escapeHtml(mp.name)}</div>
+                    <div class="comp-piece-cat">${escapeHtml(mp.category_label || tCat(mp.category_name))}</div>
+                    <div class="manual-card-badges"><span class="manual-badge ${mp.owned ? 'is-owned' : ''}">${escapeHtml(mp.owned ? t('common.owned') : t('common.unowned'))}</span></div>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')
+        : `<div class="comp-empty-note">${escapeHtml(t('compendium.no_makeup'))}</div>`;
+
+      $('detail-body').innerHTML = `
+        <div class="comp-detail-hero">
+          <div class="comp-detail-portrait-box">
+            <img src="${escapeAttr(safeUrl(curForm.img_url || s.img_url))}" alt="">
+          </div>
+          <div class="comp-detail-info">
+            <div class="detail-kicker">
+              ${s.rarity ? `<span>${escapeHtml(s.rarity + '★')}</span><span>·</span>` : ''}
+              ${s.style_label ? `<span>${escapeHtml(s.style_label)}</span><span>·</span>` : ''}
+              ${s.version ? `<span class="mono">v${escapeHtml(s.version)}</span><span>·</span>` : ''}
+              <span class="mono">${s.owned_pieces || 0} / ${s.total_pieces || 0}</span>
+            </div>
+            <h2 class="detail-title">${escapeHtml(curForm.name || s.name)}</h2>
+            ${forms.length > 1 ? `<div class="comp-form-tabs">${formTabsHtml}</div>` : ''}
+            ${curForm.description ? `<div class="comp-form-desc">${escapeHtml(curForm.description)}</div>` : ''}
+            ${tagsHtml ? `<div class="detail-tags">${tagsHtml}</div>` : ''}
+            ${srcHtml ? `<div class="source-pill-list">${srcHtml}</div>` : ''}
+            <div>
+              <button id="btn-comp-edit-suit" class="btn btn-secondary btn-xs" type="button">${escapeHtml(t('compendium.edit_suit_btn'))}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="comp-section-box">
+          <div class="detail-sec-head">
+            <h3 class="detail-sec-title">${escapeHtml(t('compendium.sec_clothes'))}</h3>
+            <span class="detail-sec-sub mono">${s.owned_pieces || 0} / ${s.total_pieces || 0}</span>
+          </div>
+          <div class="comp-piece-grid">${clothesHtml}</div>
+        </div>
+
+        <div class="comp-section-box">
+          <div class="detail-sec-head">
+            <h3 class="detail-sec-title">${escapeHtml(t('compendium.sec_makeup'))}</h3>
+            <span class="detail-sec-sub mono">${s.makeup_owned || 0} / ${s.makeup_total || 0}</span>
+          </div>
+          ${mkHtml}
+        </div>
+      `;
+
+      $('detail-body').querySelectorAll('[data-comp-form-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeFormIdx = Number(btn.dataset.compFormIdx) || 0;
+          renderDetail();
+        });
+      });
+      const editBtn = $('btn-comp-edit-suit');
+      if (editBtn) {
+        editBtn.addEventListener('click', () => openManualSuitEditor(s.id));
+      }
+      $('detail-body').querySelectorAll('[data-comp-open-cloth]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await openClothDetail(btn.dataset.compOpenCloth, { fromCompendium: true, suitId: s.id });
+        });
+      });
+      $('detail-body').querySelectorAll('[data-comp-open-mk]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await openMakeupDetail(btn.dataset.compOpenMk, { fromCompendium: true, suitId: s.id });
+        });
+      });
+    };
+
+    renderDetail();
+    $('detail-overlay').classList.remove('hidden');
+  }
+
+  let _v130Bound = false;
+  function bindV130Events() {
+    if (_v130Bound) return;
+    _v130Bound = true;
+
+    // 1. 待确认名单（手动修正记忆）事件
+    if ($('btn-refresh-overrides')) {
+      $('btn-refresh-overrides').addEventListener('click', () => loadManualOverrides());
+    }
+    if ($('btn-clear-overrides')) {
+      $('btn-clear-overrides').addEventListener('click', async () => {
+        const ok = await window.__nikki_confirm(
+          t('overrides.clear_title'),
+          `<p>${escapeHtml(t('overrides.clear_confirm'))}</p>`,
+          t('overrides.clear_all')
+        );
+        if (!ok) return;
+        const r = await api()?.clear_manual_overrides();
+        if (r && r.ok) {
+          showToast(t('overrides.cleared_toast'));
+          loadManualOverrides();
+        }
+      });
+    }
+    if ($('btn-manual-open-overrides')) {
+      $('btn-manual-open-overrides').addEventListener('click', () => {
+        const ov = $('manual-entry-overlay');
+        if (ov) ov.classList.add('hidden');
+        switchNav('settings');
+        setTimeout(() => {
+          const card = $('settings-overrides-card');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+      });
+    }
+
+    // 3. 套装图鉴筛选与分页事件
+    document.querySelectorAll('#comp-rarity-seg [data-comp-rarity]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.compendium.rarity = btn.dataset.compRarity || 'all';
+        state.compendium.page = 1;
+        document.querySelectorAll('#comp-rarity-seg [data-comp-rarity]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        loadCompendium();
+      });
+    });
+    document.querySelectorAll('#comp-owned-seg [data-comp-owned]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.compendium.ownedFilter = btn.dataset.compOwned || 'all';
+        state.compendium.page = 1;
+        document.querySelectorAll('#comp-owned-seg [data-comp-owned]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        loadCompendium();
+      });
+    });
+    if ($('comp-source-sel')) {
+      $('comp-source-sel').addEventListener('change', (e) => {
+        state.compendium.sourceGroup = e.target.value || 'all';
+        state.compendium.page = 1;
+        loadCompendium();
+      });
+    }
+    if ($('btn-comp-has-makeup')) {
+      $('btn-comp-has-makeup').addEventListener('click', () => {
+        state.compendium.hasMakeupOnly = !state.compendium.hasMakeupOnly;
+        state.compendium.page = 1;
+        $('btn-comp-has-makeup').classList.toggle('active', state.compendium.hasMakeupOnly);
+        loadCompendium();
+      });
+    }
+    let compTimer = null;
+    if ($('comp-search-input')) {
+      $('comp-search-input').addEventListener('input', (e) => {
+        state.compendium.search = e.target.value.trim();
+        state.compendium.page = 1;
+        clearTimeout(compTimer);
+        compTimer = setTimeout(() => loadCompendium(), 180);
+      });
+    }
+    if ($('btn-refresh-compendium')) {
+      $('btn-refresh-compendium').addEventListener('click', () => loadCompendium());
+    }
+    if ($('btn-reset-comp-filter')) {
+      $('btn-reset-comp-filter').addEventListener('click', () => {
+        state.compendium = {
+          rarity: 'all',
+          ownedFilter: 'all',
+          sourceGroup: 'all',
+          hasMakeupOnly: false,
+          search: '',
+          page: 1,
+          totalPages: 1,
+        };
+        document.querySelectorAll('#comp-rarity-seg [data-comp-rarity]').forEach((b) => b.classList.toggle('active', b.dataset.compRarity === 'all'));
+        document.querySelectorAll('#comp-owned-seg [data-comp-owned]').forEach((b) => b.classList.toggle('active', b.dataset.compOwned === 'all'));
+        if ($('comp-source-sel')) $('comp-source-sel').value = 'all';
+        if ($('comp-search-input')) $('comp-search-input').value = '';
+        if ($('btn-comp-has-makeup')) $('btn-comp-has-makeup').classList.remove('active');
+        loadCompendium();
+      });
+    }
+    if ($('btn-comp-prev')) {
+      $('btn-comp-prev').addEventListener('click', () => {
+        if (state.compendium.page > 1) {
+          state.compendium.page -= 1;
+          loadCompendium();
+        }
+      });
+    }
+    if ($('btn-comp-next')) {
+      $('btn-comp-next').addEventListener('click', () => {
+        if (state.compendium.page < state.compendium.totalPages) {
+          state.compendium.page += 1;
+          loadCompendium();
+        }
+      });
     }
   }
 

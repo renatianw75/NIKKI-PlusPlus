@@ -114,7 +114,24 @@ from core.image_pack import (
     reload_image_pack,
 )
 from core.makeup_matcher import MAKEUP_CATS, StreamingMakeupMatcher, rematch_unmatched_makeups, run_makeup_match
-from core.matcher import StreamingMatcher, rematch_unmatched, run_match
+from core.matcher import (
+    StreamingMatcher,
+    detect_single_region_from_image,
+    rematch_unmatched,
+    run_match,
+)
+from core.overrides import (
+    ALL_SECTIONS_ORDER,
+    CLOTH_SECTIONS_ORDER,
+    MAKEUP_SECTIONS_ORDER,
+    clear_all_overrides,
+    get_checklist_snapshot,
+    load_manual_overrides,
+    release_override_on_accept,
+    remove_override_entry,
+    sync_overrides_from_manual_edit,
+    update_checklist_section,
+)
 from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
 from core.updater import (
     APP_VERSION,
@@ -142,6 +159,7 @@ from core.paths import (
     IMAGES_DETAILS_DIR,
     IMAGES_MAKEUP_DETAILS_DIR,
     IMAGES_MAKEUPS_DIR,
+    IMAGES_OUTFITS_DIR,
     MAKEUP_CATALOG_JSON,
     MAKEUP_META_JSON,
     MAKEUP_SETS_JSON,
@@ -274,8 +292,6 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "auto_update_enabled": True,
     "record_mode": "full",
     "skip_incremental_sort_tip": False,
-    "record_scope": "all",
-    "skip_single_region_tip": False,
     "ack_privacy_notice_forever": False,
     "ack_tutorial_forever": False,
     "startup_notice_ack_version": "",
@@ -462,6 +478,8 @@ class _WardrobeStore:
                 {
                     "id": str(u["id"]),
                     "detected_category": u.get("detected_category", ""),
+                    "detected_category_label": loc.category_name(u.get("detected_category", ""), lang) if u.get("detected_category") else "",
+                    "reason": str(u.get("reason") or "low_score"),
                     "best_score": float(u.get("best_score", 0.0) or 0.0),
                     "thumb_url": f"/images/unmatched/{u['file']}",
                 }
@@ -536,6 +554,7 @@ class _WardrobeStore:
             if target_sgroups and not any(g in target_sgroups for g in item_sgroups):
                 continue
             cname_custom = str(custom_names.get(cid) or "")
+            matched_var_name = ""
             if kw:
                 name_hit = (
                     kw in item.get("name", "").lower()
@@ -551,8 +570,10 @@ class _WardrobeStore:
                     )
                 )
                 if not (name_hit or suit_hit):
-                    continue
-            filtered.append(item)
+                    matched_var_name = loc.find_matching_variant_name(full, kw, lang)
+                    if not matched_var_name:
+                        continue
+            filtered.append((item, matched_var_name))
             filtered_variants += self._count_item_variants(item, full, is_my)
 
         total = len(filtered)
@@ -561,7 +582,7 @@ class _WardrobeStore:
         chunk = filtered[page * page_size : (page + 1) * page_size]
 
         out_items = []
-        for item in chunk:
+        for item, matched_var_name in chunk:
             cid = str(item["id"])
             full = self.all_by_id.get(cid, item)
             my_rec = self.my_by_id.get(cid)
@@ -587,6 +608,7 @@ class _WardrobeStore:
                     "name": loc_name,
                     "custom_name": cname_custom,
                     "display_name": cname_custom or loc_name,
+                    "matched_variant_name": matched_var_name,
                     "favorited": cid in fav_set,
                     "suit_name": loc_suit,
                     "rarity_str": loc.rarity_label(rarity_val, lang) or "未知",
@@ -753,44 +775,100 @@ class _WardrobeStore:
             "is_accessory": bool(str(raw_cname).startswith("饰品/")),
         }
 
-    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+    def _resolve_icon_form(self, form_id: str) -> tuple[str, bool, int, str]:
+        fid = str(form_id or "").strip()
+        if not fid:
+            return "", False, 0, ""
+        if fid in self.all_by_id:
+            c = self.all_by_id[fid]
+            return fid, False, 0, str(c.get("category_name") or "")
+        for c in self.all_clothes:
+            cid_c = str(c.get("id") or "")
+            cat_c = str(c.get("category_name") or "")
+            gu = c.get("glow_up")
+            if isinstance(gu, dict) and str(gu.get("id") or "") == fid:
+                return cid_c, True, 0, cat_c
+            for ev in c.get("evolutions") or []:
+                if str(ev.get("id") or "") == fid:
+                    return cid_c, False, int(ev.get("stage", 0) or 0), cat_c
+        return "", False, 0, ""
+
+    def get_unmatched_detail(self, uid: str, item_lang: str = "zh") -> dict[str, Any] | None:
         self.reload(force=False)
         u = self.unmatched_by_id.get(str(uid))
         if not u:
             return None
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
+        det_cat = str(u.get("detected_category") or "")
         gid = str(u.get("best_guess_id") or "")
-        bg_base_id = ""
-        bg_is_glow = False
-        bg_evo_stage = 0
-        if gid:
-            if gid in self.all_by_id:
-                bg_base_id = gid
-            else:
-                for c in self.all_clothes:
-                    cid_c = str(c.get("id") or "")
-                    gu = c.get("glow_up")
-                    if isinstance(gu, dict) and str(gu.get("id") or "") == gid:
-                        bg_base_id = cid_c
-                        bg_is_glow = True
-                        break
-                    for ev in c.get("evolutions") or []:
-                        if str(ev.get("id") or "") == gid:
-                            bg_base_id = cid_c
-                            bg_evo_stage = int(ev.get("stage", 0) or 0)
-                            break
-                    if bg_base_id:
-                        break
+        bg_base_id, bg_is_glow, bg_evo_stage, bg_cat_resolved = self._resolve_icon_form(gid)
+        bg_cat = str(u.get("best_guess_category") or bg_cat_resolved or "")
+        bg_name = loc.item_name(gid, lang, str(u.get("best_guess_name") or gid)) if gid else ""
+
+        # 多候选组装（兼容老记录无 candidates 字段）
+        raw_cands = u.get("candidates")
+        cands_out: list[dict[str, Any]] = []
+        if isinstance(raw_cands, list) and raw_cands:
+            for c in raw_cands[:5]:
+                if not isinstance(c, dict) or not c.get("id"):
+                    continue
+                fid = str(c["id"])
+                fbid, fglow, fevo, fcat_res = self._resolve_icon_form(fid)
+                fbid = str(c.get("base_id") or fbid or fid)
+                fcat = str(c.get("category") or fcat_res or "")
+                v_tag = "焕新" if fglow else (f"进化{fevo}" if fevo > 0 else "原色")
+                img_u = f"/images/clothes/{fid}.webp"
+                cands_out.append(
+                    {
+                        "id": fid,
+                        "base_id": fbid,
+                        "name": loc.item_name(fid, lang, fid),
+                        "variant_tag": v_tag,
+                        "is_glow_up": fglow,
+                        "evolution_stage": fevo,
+                        "category": fcat,
+                        "category_label": loc.category_name(fcat, lang) if fcat else "",
+                        "is_cross_category": bool(det_cat and fcat and fcat != det_cat),
+                        "score": round(float(c.get("score") or 0.0), 4),
+                        "img_url": img_u,
+                        "thumb_url": img_u,
+                    }
+                )
+        elif gid:
+            bg_vtag = "焕新" if bg_is_glow else (f"进化{bg_evo_stage}" if bg_evo_stage > 0 else "原色")
+            bg_img = f"/images/clothes/{gid}.webp"
+            cands_out.append(
+                {
+                    "id": gid,
+                    "base_id": bg_base_id or gid,
+                    "name": bg_name,
+                    "variant_tag": bg_vtag,
+                    "is_glow_up": bg_is_glow,
+                    "evolution_stage": bg_evo_stage,
+                    "category": bg_cat,
+                    "category_label": loc.category_name(bg_cat, lang) if bg_cat else "",
+                    "is_cross_category": bool(det_cat and bg_cat and bg_cat != det_cat),
+                    "score": round(float(u.get("best_score", 0.0) or 0.0), 4),
+                    "img_url": bg_img,
+                    "thumb_url": bg_img,
+                }
+            )
+
         return {
             "id": str(u["id"]),
-            "detected_category": u.get("detected_category", ""),
+            "detected_category": det_cat,
+            "detected_category_label": loc.category_name(det_cat, lang) if det_cat else "",
             "source_folder": u.get("source_folder", ""),
             "source_page": u.get("source_page", ""),
+            "reason": str(u.get("reason") or "low_score"),
+            "candidates": cands_out,
             "best_guess_id": gid,
             "best_guess_base_id": bg_base_id,
-            "best_guess_category": u.get("best_guess_category", ""),
+            "best_guess_category": bg_cat,
             "best_guess_is_glow_up": bg_is_glow,
             "best_guess_evo_stage": bg_evo_stage,
-            "best_guess_name": u.get("best_guess_name", ""),
+            "best_guess_name": bg_name,
             "best_score": float(u.get("best_score", 0.0) or 0.0),
             "crop_url": f"/images/unmatched/{u['file']}",
             "guess_url": f"/images/clothes/{gid}.webp" if gid else "",
@@ -925,6 +1003,8 @@ class _MakeupStore:
                     {
                         "id": str(u["id"]),
                         "detected_category": u.get("detected_category", ""),
+                        "detected_category_label": loc.category_name(u.get("detected_category", ""), lang) if u.get("detected_category") else "",
+                        "reason": str(u.get("reason") or "low_score"),
                         "best_score": float(u.get("best_score", 0.0) or 0.0),
                         "thumb_url": f"/images/unmatched_makeups/{u['file']}",
                     }
@@ -1082,20 +1162,67 @@ class _MakeupStore:
             "sources": _localize_sources(m.get("sources_zh") or [], lang),
         }
 
-    def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
+    def get_unmatched_detail(self, uid: str, item_lang: str = "zh") -> dict[str, Any] | None:
         self.reload(force=False)
         u = self.unmatched_by_id.get(str(uid))
         if not u:
             return None
+        loc = get_item_locale_manager()
+        lang = normalize_lang_code(item_lang, "zh")
+        det_cat = str(u.get("detected_category") or "")
         gid = str(u.get("best_guess_id") or "")
+        bg_name = loc.makeup_name(gid, lang, str(u.get("best_guess_name") or gid)) if gid else ""
+        bg_cat = str(u.get("best_guess_category") or "")
+
+        raw_cands = u.get("candidates")
+        cands_out: list[dict[str, Any]] = []
+        if isinstance(raw_cands, list) and raw_cands:
+            for c in raw_cands[:5]:
+                if not isinstance(c, dict) or not c.get("id"):
+                    continue
+                mid_c = str(c["id"])
+                inf_c = self.all_by_id.get(mid_c) or {}
+                mcat = str(c.get("category") or inf_c.get("category_name") or "")
+                m_img = f"/images/makeups/{mid_c}.webp"
+                cands_out.append(
+                    {
+                        "id": mid_c,
+                        "base_id": mid_c,
+                        "name": loc.makeup_name(mid_c, lang, str(inf_c.get("name") or mid_c)),
+                        "category": mcat,
+                        "category_label": loc.category_name(mcat, lang) if mcat else "",
+                        "is_cross_category": bool(det_cat and mcat and mcat != det_cat),
+                        "score": round(float(c.get("score") or 0.0), 4),
+                        "img_url": m_img,
+                        "thumb_url": m_img,
+                    }
+                )
+        elif gid:
+            g_img = f"/images/makeups/{gid}.webp"
+            cands_out.append(
+                {
+                    "id": gid,
+                    "base_id": gid,
+                    "name": bg_name,
+                    "category": bg_cat,
+                    "category_label": loc.category_name(bg_cat, lang) if bg_cat else "",
+                    "is_cross_category": bool(det_cat and bg_cat and bg_cat != det_cat),
+                    "score": round(float(u.get("best_score", 0.0) or 0.0), 4),
+                    "img_url": g_img,
+                    "thumb_url": g_img,
+                }
+            )
         return {
             "id": str(u["id"]),
-            "detected_category": u.get("detected_category", ""),
+            "detected_category": det_cat,
+            "detected_category_label": loc.category_name(det_cat, lang) if det_cat else "",
             "source_folder": u.get("source_folder", ""),
             "source_page": u.get("source_page", ""),
+            "reason": str(u.get("reason") or "low_score"),
+            "candidates": cands_out,
             "best_guess_id": gid,
-            "best_guess_category": u.get("best_guess_category", ""),
-            "best_guess_name": u.get("best_guess_name", ""),
+            "best_guess_category": bg_cat,
+            "best_guess_name": bg_name,
             "best_score": float(u.get("best_score", 0.0) or 0.0),
             "crop_url": f"/images/unmatched_makeups/{u['file']}",
             "guess_url": f"/images/makeups/{gid}.webp" if gid else "",
@@ -1230,6 +1357,15 @@ class _AssetHTTPServer:
                             target = cand
                         else:
                             raw_bytes = read_image_bytes("makeups", fname)
+                            raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
+                elif req_path.startswith("/images/outfits/"):
+                    fname = req_path[len("/images/outfits/") :].lstrip("/\\")
+                    if "/" not in fname and "\\" not in fname and ".." not in fname and fname:
+                        cand = self._safe_under(IMAGES_OUTFITS_DIR, fname)
+                        if cand is not None and cand.is_file():
+                            target = cand
+                        else:
+                            raw_bytes = read_image_bytes("outfits", fname)
                             raw_ctype = "image/webp" if fname.lower().endswith(".webp") else None
                 elif req_path.startswith("/images/unmatched/"):
                     target = self._safe_under(get_account_paths().unmatched_dir, req_path[len("/images/unmatched/") :])
@@ -1401,29 +1537,21 @@ class _OverlayHost:
     def __init__(
         self,
         on_start_record,
-        on_start_makeup_record,
         on_show_main,
         init_theme: str,
         init_cfg: dict[str, Any],
         initial_record_mode: str = "full",
         get_skip_inc_tip=None,
         on_record_mode_change=None,
-        initial_record_scope: str = "all",
-        get_skip_single_tip=None,
-        on_record_scope_change=None,
         initial_language: str = "zh",
     ) -> None:
         self._on_start_record = on_start_record
-        self._on_start_makeup_record = on_start_makeup_record
         self._on_show_main = on_show_main
         self._init_theme = init_theme
         self._init_cfg = dict(init_cfg)
         self._initial_record_mode = initial_record_mode
         self._get_skip_inc_tip = get_skip_inc_tip
         self._on_record_mode_change = on_record_mode_change
-        self._initial_record_scope = initial_record_scope
-        self._get_skip_single_tip = get_skip_single_tip
-        self._on_record_scope_change = on_record_scope_change
         self._initial_language = initial_language
         self.root: tk.Tk | None = None
         self.ball: FloatingBallWindow | None = None
@@ -1441,14 +1569,10 @@ class _OverlayHost:
         self.ball = FloatingBallWindow(
             master=root,
             on_start_record=self._on_start_record,
-            on_start_makeup_record=self._on_start_makeup_record,
             on_show_main=self._on_show_main,
             initial_record_mode=self._initial_record_mode,
             get_skip_inc_tip=self._get_skip_inc_tip,
             on_record_mode_change=self._on_record_mode_change,
-            initial_record_scope=self._initial_record_scope,
-            get_skip_single_tip=self._get_skip_single_tip,
-            on_record_scope_change=self._on_record_scope_change,
             language=self._initial_language,
         )
         pet_sprite = ASSETS_DIR / "whimstar_pet.png"
@@ -1877,6 +2001,32 @@ class _WebApi:
     def save_manual_suit_ownership(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_manual_suit_ownership(payload or {})
 
+    # 手动修正记忆（待确认名单）、单区分区清单、套装图鉴 API (v1.3.0)
+    def get_manual_overrides(self) -> dict[str, Any]:
+        return self._app.get_manual_overrides()
+
+    def remove_manual_override(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.remove_manual_override(payload or {})
+
+    def clear_manual_overrides(self) -> dict[str, Any]:
+        return self._app.clear_manual_overrides()
+
+    def get_record_checklist(self, scope: str = "all") -> dict[str, Any]:
+        return self._app.get_record_checklist(scope=scope)
+
+    def start_single_record(self, expected_section: str = "") -> dict[str, Any]:
+        self._app.start_record_flow(expected_section=str(expected_section or "").strip())
+        return {"ok": True}
+
+    def set_record_mode(self, mode: str) -> dict[str, Any]:
+        return self._app.set_record_mode_from_ui(mode)
+
+    def query_compendium_suits(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._app.query_compendium_suits(params or {})
+
+    def get_compendium_suit_detail(self, suit_id: str) -> dict[str, Any]:
+        return self._app.get_compendium_suit_detail(suit_id)
+
 
 def _prune_old_capture_dirs(cap_dir: Path, keep: int = 1) -> int:
     """自动清理旧的录入会话目录，默认仅保留最新 1 份。"""
@@ -1908,6 +2058,7 @@ class Nikki5App:
             pass
         self.busy = False
         self.makeup_busy = False
+        self._probing_region = False
         self._updating = False
         self._stream_matcher: StreamingMatcher | None = None
         self._stream_matched_done = 0
@@ -1923,6 +2074,9 @@ class Nikki5App:
         self._mk_stream_sub = 0
         self._last_mk_pct = 0.0
         self._last_mk_title = "就绪"
+        self._active_capture_kind = "cloth"
+        self._active_capture_cat = ""
+        self._active_capture_incremental = False
         self.window: webview.Window | None = None
 
         self.store = _WardrobeStore()
@@ -1950,38 +2104,23 @@ class Nikki5App:
         )
         self.overlay = _OverlayHost(
             on_start_record=self.start_record_flow,
-            on_start_makeup_record=self.start_makeup_record_flow,
             on_show_main=self.show_main,
             init_theme=self._resolve_overlay_theme(),
             init_cfg=self.appearance,
             initial_record_mode=str(self.app_settings.get("record_mode", "full")),
             get_skip_inc_tip=lambda: bool(self.app_settings.get("skip_incremental_sort_tip", False)),
             on_record_mode_change=self._on_overlay_record_mode_change,
-            initial_record_scope=str(self.app_settings.get("record_scope", "all")),
-            get_skip_single_tip=lambda: bool(self.app_settings.get("skip_single_region_tip", False)),
-            on_record_scope_change=self._on_overlay_record_scope_change,
             initial_language=str(self.app_settings.get("ui_language") or "zh"),
         )
 
         self.capture = CaptureController(
-            progress_cb=self.update_progress,
+            progress_cb=self._on_unified_progress,
             status_cb=self._on_capture_status,
             state_cb=self._on_recording_state,
             notify_cb=self._on_notify,
             finish_cb=self._on_capture_finished,
             session_start_cb=self._on_session_start,
             category_done_cb=self._on_category_done,
-            get_lang=self._get_ui_lang,
-        )
-
-        self.makeup_capture = CaptureController(
-            progress_cb=self.update_makeup_progress,
-            status_cb=self._on_capture_status,
-            state_cb=self._on_recording_state,
-            notify_cb=self._on_notify,
-            finish_cb=self._on_makeup_capture_finished,
-            session_start_cb=self._on_makeup_session_start,
-            category_done_cb=self._on_makeup_category_done,
             get_lang=self._get_ui_lang,
         )
 
@@ -2037,8 +2176,6 @@ class Nikki5App:
             "auto_update_enabled": DEFAULT_APP_SETTINGS["auto_update_enabled"],
             "record_mode": DEFAULT_APP_SETTINGS["record_mode"],
             "skip_incremental_sort_tip": DEFAULT_APP_SETTINGS["skip_incremental_sort_tip"],
-            "record_scope": DEFAULT_APP_SETTINGS["record_scope"],
-            "skip_single_region_tip": DEFAULT_APP_SETTINGS["skip_single_region_tip"],
             "ack_privacy_notice_forever": DEFAULT_APP_SETTINGS["ack_privacy_notice_forever"],
             "ack_tutorial_forever": DEFAULT_APP_SETTINGS["ack_tutorial_forever"],
             "startup_notice_ack_version": DEFAULT_APP_SETTINGS["startup_notice_ack_version"],
@@ -2076,10 +2213,6 @@ class Nikki5App:
                         cfg["record_mode"] = loaded["record_mode"]
                     if "skip_incremental_sort_tip" in loaded:
                         cfg["skip_incremental_sort_tip"] = bool(loaded["skip_incremental_sort_tip"])
-                    if loaded.get("record_scope") in ("all", "single"):
-                        cfg["record_scope"] = loaded["record_scope"]
-                    if "skip_single_region_tip" in loaded:
-                        cfg["skip_single_region_tip"] = bool(loaded["skip_single_region_tip"])
                     if "ack_privacy_notice_forever" in loaded:
                         cfg["ack_privacy_notice_forever"] = bool(loaded["ack_privacy_notice_forever"])
                     if "ack_tutorial_forever" in loaded:
@@ -2140,8 +2273,6 @@ class Nikki5App:
             "auto_update_enabled": bool(self.app_settings.get("auto_update_enabled", True)),
             "record_mode": str(self.app_settings.get("record_mode", "full")),
             "skip_incremental_sort_tip": bool(self.app_settings.get("skip_incremental_sort_tip", False)),
-            "record_scope": str(self.app_settings.get("record_scope", "all")),
-            "skip_single_region_tip": bool(self.app_settings.get("skip_single_region_tip", False)),
             "ack_privacy_notice_forever": bool(self.app_settings.get("ack_privacy_notice_forever", False)),
             "ack_tutorial_forever": bool(self.app_settings.get("ack_tutorial_forever", False)),
             "startup_notice_ack_version": str(self.app_settings.get("startup_notice_ack_version", "")),
@@ -2234,15 +2365,6 @@ class Nikki5App:
             if "skip_incremental_sort_tip" in cfg:
                 self.app_settings["skip_incremental_sort_tip"] = bool(cfg["skip_incremental_sort_tip"])
                 changed = True
-            if cfg.get("record_scope") in ("all", "single"):
-                self.app_settings["record_scope"] = cfg["record_scope"]
-                if self.overlay.ball:
-                    sc_val = cfg["record_scope"]
-                    self.overlay.post(lambda: self.overlay.ball.set_record_scope(sc_val))
-                changed = True
-            if "skip_single_region_tip" in cfg:
-                self.app_settings["skip_single_region_tip"] = bool(cfg["skip_single_region_tip"])
-                changed = True
             if "ack_privacy_notice_forever" in cfg:
                 self.app_settings["ack_privacy_notice_forever"] = bool(cfg["ack_privacy_notice_forever"])
                 changed = True
@@ -2270,12 +2392,9 @@ class Nikki5App:
         if skip_tip is True:
             patch["skip_incremental_sort_tip"] = True
         self.save_app_settings(patch)
-
-    def _on_overlay_record_scope_change(self, scope: str, skip_tip: bool | None) -> None:
-        patch: dict[str, Any] = {"record_scope": scope}
-        if skip_tip is True:
-            patch["skip_single_region_tip"] = True
-        self.save_app_settings(patch)
+        self._eval_js(
+            f"window.__nikki_on_record_mode_change && window.__nikki_on_record_mode_change({json.dumps(mode)});"
+        )
 
     # ==================== 个人数据导出/导入与自动更新 ====================
     def export_personal_data(self, account_id: str | None = None) -> dict[str, Any]:
@@ -2405,7 +2524,7 @@ class Nikki5App:
     def perform_update(self) -> dict[str, Any]:
         if self._updating:
             return {"ok": False, "error": self._ui_text("正在更新中，请稍候...", "正在更新中，請稍候...", "Updating, please wait...", "更新中です。しばらくお待ちください...")}
-        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self.capture.is_running():
             return {"ok": False, "error": self._ui_text("录入或匹配正在进行，请完成后再更新。", "錄入或匹配正在進行，請完成後再更新。", "Recording or matching is running. Update after it finishes.", "取り込みまたは照合中です。完了後に更新してください。")}
         self._updating = True
         try:
@@ -2493,7 +2612,7 @@ class Nikki5App:
         return {"ok": True}
 
     def rematch_unmatched_clothes(self) -> dict[str, Any]:
-        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self.capture.is_running():
             return {"ok": False, "error": self._ui_text("当前正在进行录入或匹配任务，请稍后再试", "目前正在進行錄入或匹配任務，請稍後再試", "A capture or match task is currently running. Please try again later.", "スキャンまたは照合タスクが実行中です。しばらくしてから再試行してください。")}
         self.busy = True
         try:
@@ -2508,7 +2627,7 @@ class Nikki5App:
             self.busy = False
 
     def rematch_unmatched_makeups(self) -> dict[str, Any]:
-        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self.capture.is_running():
             return {"ok": False, "error": t_ui("err.busy_task")}
         self.makeup_busy = True
         try:
@@ -2766,6 +2885,16 @@ class Nikki5App:
                 gmtime = 0
             guide_img_url = f"/service/tutorial/box_guide.png?t={gmtime}"
 
+        def _read_root_doc(filename: str) -> str:
+            for base in (ROOT_DIR, ROOT_DIR.parent, ROOT_DIR.parent.parent):
+                cand = base / filename
+                if cand.is_file():
+                    return self._read_service_text(cand).strip()
+            return ""
+
+        license_text = _read_root_doc("LICENSE")
+        third_party_text = _read_root_doc("THIRD_PARTY_NOTICES.md")
+
         return {
             "app_version": APP_VERSION,
             "tutorials": tutorials,
@@ -2774,6 +2903,8 @@ class Nikki5App:
             "notice": notice_text,
             "changelog": changelog_text,
             "changelog_history": changelog_history_text,
+            "license": license_text,
+            "third_party_notices": third_party_text,
             "contacts": contacts,
         }
 
@@ -3212,7 +3343,7 @@ class Nikki5App:
         return d
 
     def get_makeup_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
-        return self.makeup_store.get_unmatched_detail(uid)
+        return self.makeup_store.get_unmatched_detail(uid, item_lang=self.effective_item_lang())
 
     # ==================== 搭配码辅助与仓库 API ====================
     def parse_outfit_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
@@ -3609,6 +3740,8 @@ class Nikki5App:
                         if ps.get("custom_params"):
                             tags_txt.append(self._ui_text("含参数", "含參數", "Custom Params", "カスタム値"))
                         raw_cat = full.get("category_name", "服装")
+                        loc = get_item_locale_manager()
+                        lang = self.effective_item_lang()
                         sub_lbl = loc.category_name(raw_cat, lang) if raw_cat else self._ui_text("服装", "服裝", "Outfit", "衣装")
                         if tags_txt:
                             sub_lbl += " · " + " / ".join(tags_txt)
@@ -4096,7 +4229,9 @@ class Nikki5App:
 
             self.store.reload(force=True)
             account_items = self._load_wardrobe_dict(ap)
-            msg = "已忽略并移出未匹配区域"
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            msg = t_ui("unmatched.msg_ignored")
             if action == "assign":
                 cid = str(payload.get("cloth_id") or "").strip()
                 base_cloth = self.store.all_by_id.get(cid)
@@ -4109,7 +4244,12 @@ class Nikki5App:
                     int(prev_it.get("evolution_stage", 0) or 0) if prev_it else 0,
                 )
                 account_items[cid] = self._normalize_cloth_entry(base_cloth, prev_it, glow, evo)
-                msg = f"已手动指定为「{base_cloth.get('name', cid)}」并移出未匹配"
+                # §6 指定候选后若该件在待确认名单内，自动解除对应条目（点忽略不进名单）
+                release_override_on_accept(
+                    ap.manual_overrides_json, cid, glowed_up=glow, evolution_stage=evo
+                )
+                disp_nm = loc.item_name(cid, lang, str(base_cloth.get("name") or cid))
+                msg = t_ui("unmatched.msg_assigned", name=disp_nm)
 
             rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
             fname = str(target.get("file") or "")
@@ -4146,7 +4286,9 @@ class Nikki5App:
 
             self.makeup_store.reload(force=True)
             account_items = self._load_makeups_dict(ap)
-            msg = "已忽略并移出妆容未匹配区域"
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            msg = t_ui("unmatched.msg_mk_ignored")
             if action == "assign":
                 mid = str(payload.get("makeup_id") or "").strip()
                 mk_info = self.makeup_store.all_by_id.get(mid)
@@ -4156,7 +4298,8 @@ class Nikki5App:
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
                 account_items[mid] = entry
-                msg = f"已手动指定为「{mk_info.get('name', mid)}」并移出未匹配"
+                disp_nm = loc.makeup_name(mid, lang, str(mk_info.get("name") or mid))
+                msg = t_ui("unmatched.msg_assigned", name=disp_nm)
 
             rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
             fname = str(target.get("file") or "")
@@ -4295,14 +4438,24 @@ class Nikki5App:
                         if isinstance(suit_obj, dict)
                         else ""
                     )
-                    if kw and kw not in f"{nm} {orig_nm} {suit_nm} {cname} {cid}".lower() and not loc.item_matches_query(cid, kw) and not (isinstance(suit_obj, dict) and suit_obj.get("id") and loc.suit_matches_query(suit_obj["id"], kw)):
-                        continue
+                    matched_var_nm = ""
+                    if kw:
+                        direct_hit = (
+                            kw in f"{nm} {orig_nm} {suit_nm} {cname} {cid}".lower()
+                            or loc.item_matches_query(cid, kw)
+                            or (isinstance(suit_obj, dict) and suit_obj.get("id") and loc.suit_matches_query(suit_obj["id"], kw))
+                        )
+                        if not direct_hit:
+                            matched_var_nm = loc.find_matching_variant_name(item, kw, lang)
+                            if not matched_var_nm:
+                                continue
                     glowed = bool(my_rec.get("glowed_up")) if my_rec else False
                     evo = int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0
                     results.append({
                         "kind": "cloth",
                         "id": cid,
                         "name": nm,
+                        "matched_variant_name": matched_var_nm,
                         "category_name": cname,
                         "category_label": loc.category_name(cname, lang),
                         "suit_name": suit_nm,
@@ -4537,9 +4690,13 @@ class Nikki5App:
                 if not base_cloth:
                     continue
                 owned = bool(p.get("owned", False))
+                prev_it = account_items.get(cid)
                 if not owned:
                     if cid in account_items:
                         account_items.pop(cid, None)
+                        sync_overrides_from_manual_edit(
+                            ap.manual_overrides_json, base_cloth, prev_it, False, False, 0
+                        )
                         changed += 1
                 else:
                     glow = bool(p.get("glowed_up", False)) and bool(
@@ -4548,7 +4705,10 @@ class Nikki5App:
                     max_evo = max((int(ev.get("stage", 0) or 0) for ev in (base_cloth.get("evolutions") or [])), default=0)
                     evo = max(0, min(max_evo, int(p.get("evolution_stage", 0) or 0)))
                     account_items[cid] = self._normalize_cloth_entry(
-                        base_cloth, account_items.get(cid), glow, evo
+                        base_cloth, prev_it, glow, evo
+                    )
+                    sync_overrides_from_manual_edit(
+                        ap.manual_overrides_json, base_cloth, prev_it, True, glow, evo
                     )
                     changed += 1
             self._write_wardrobe_files(ap, account_items)
@@ -4576,19 +4736,491 @@ class Nikki5App:
                 return {"ok": False, "error": t_ui("err.cloth_not_in_catalog")}
             ap = get_account_paths()
             account_items = self._load_wardrobe_dict(ap)
+            prev_entry = account_items.get(cid)
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            disp_nm = loc.item_name(cid, lang, str(base_cloth.get("name") or cid))
             if not owned:
                 account_items.pop(cid, None)
-                msg = f"已将「{base_cloth.get('name', cid)}」设为未拥有"
+                sync_overrides_from_manual_edit(
+                    ap.manual_overrides_json, base_cloth, prev_entry, False, False, 0
+                )
+                msg = t_ui("manual.msg_set_unowned", name=disp_nm)
             else:
                 account_items[cid] = self._normalize_cloth_entry(
-                    base_cloth, account_items.get(cid), glowed_up, evo_stage
+                    base_cloth, prev_entry, glowed_up, evo_stage
                 )
-                msg = f"已保存「{base_cloth.get('name', cid)}」录入状态"
+                sync_overrides_from_manual_edit(
+                    ap.manual_overrides_json, base_cloth, prev_entry, True, glowed_up, evo_stage
+                )
+                msg = t_ui("manual.msg_saved_status", name=disp_nm)
             self._write_wardrobe_files(ap, account_items)
             self.store.reload(force=True)
             self._push_stats()
             detail = self.store.get_cloth_detail(cid, item_lang=self.effective_item_lang())
             return {"ok": True, "message": msg, "detail": detail}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------- §5 手动修正记忆（待确认名单）管理 API ----------
+    def get_manual_overrides(self) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            ap = get_account_paths()
+            data = load_manual_overrides(ap.manual_overrides_json)
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            out_entries: list[dict[str, Any]] = []
+            for e in data.get("entries") or []:
+                bid = str(e.get("base_id") or "")
+                fid = e.get("form_id")
+                scope = str(e.get("scope") or "item")
+                evo_st = int(e.get("evo_stage", 0) or 0)
+                base_c = self.store.all_by_id.get(bid) or {}
+                item_name = loc.item_name(bid, lang, str(base_c.get("name") or bid))
+                form_name = loc.item_name(fid, lang, str(fid)) if fid else ""
+                cname = str(base_c.get("category_name") or "")
+                thumb_id = str(fid) if fid else bid
+                out_entries.append(
+                    {
+                        "base_id": bid,
+                        "form_id": fid,
+                        "scope": scope,
+                        "evo_stage": evo_st,
+                        "removed_at": str(e.get("removed_at") or ""),
+                        "score_at_removal": float(e.get("score_at_removal", 0.0) or 0.0),
+                        "item_name": item_name,
+                        "form_name": form_name,
+                        "category_label": loc.category_name(cname, lang) if cname else "",
+                        "thumb_url": f"/images/clothes/{thumb_id}.webp",
+                    }
+                )
+            out_entries.sort(key=lambda x: x.get("removed_at") or "", reverse=True)
+            return {"ok": True, "count": len(out_entries), "entries": out_entries}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "count": 0, "entries": []}
+
+    def remove_manual_override(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            ap = get_account_paths()
+            bid = str(payload.get("base_id") or "").strip()
+            scope = str(payload.get("scope") or "").strip()
+            evo_st = int(payload.get("evo_stage", 0) or 0)
+            if not bid or scope not in ("item", "glow", "evo"):
+                return {"ok": False, "error": t_ui("err.invalid_params")}
+            remove_override_entry(ap.manual_overrides_json, bid, scope, evo_st)
+            return self.get_manual_overrides()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def clear_manual_overrides(self) -> dict[str, Any]:
+        try:
+            ap = get_account_paths()
+            clear_all_overrides(ap.manual_overrides_json)
+            return {"ok": True, "count": 0, "entries": []}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------- §8 单区分区录入清单 & 模式同步 API ----------
+    def get_record_checklist(self, scope: str = "all") -> dict[str, Any]:
+        try:
+            ap = get_account_paths()
+            snap = get_checklist_snapshot(ap.record_checklist_json, scope=scope)
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            for it in snap.get("items") or []:
+                k = str(it.get("key") or "")
+                if k.startswith("妆容/"):
+                    sub = k.split("/", 1)[1]
+                    it["label"] = loc.category_name(sub, lang)
+                    it["group_label"] = loc.category_name("妆容", lang)
+                else:
+                    it["label"] = loc.category_name(k, lang)
+                    it["group_label"] = loc.category_name("服装", lang)
+            nxt = snap.get("next_section")
+            if nxt:
+                snap["next_label"] = loc.category_name(nxt.split("/", 1)[1] if nxt.startswith("妆容/") else nxt, lang)
+            else:
+                snap["next_label"] = ""
+            snap["record_mode"] = str(self.app_settings.get("record_mode") or "full")
+            snap["ok"] = True
+            return snap
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "done": 0, "total": 0}
+
+    def set_record_mode_from_ui(self, mode: str) -> dict[str, Any]:
+        norm = "incremental" if str(mode or "").strip() == "incremental" else "full"
+        self.app_settings["record_mode"] = norm
+        self._save_app_settings_file()
+        if self.overlay.ball:
+            self.overlay.post(lambda _m=norm: self.overlay.ball.set_record_mode(_m))
+        self._eval_js(
+            f"window.__nikki_on_record_mode_change && window.__nikki_on_record_mode_change({json.dumps(norm)});"
+        )
+        return {"ok": True, "record_mode": norm}
+
+    # ---------- 套装图鉴（Compendium，基于 3.0.5 suits.json + outfits 立绘 + 配套妆容） ----------
+    def _outfit_img_url(self, oid: str, fallback_suit: dict[str, Any]) -> str:
+        soid = str(oid or "").strip()
+        if soid and has_image("outfits", f"{soid}.webp"):
+            return f"/images/outfits/{soid}.webp"
+        return self._pick_suit_thumb(fallback_suit, "icon")
+
+    def _compute_suit_progress(self, suit: dict[str, Any]) -> dict[str, Any]:
+        parts = [str(p) for p in (suit.get("piece_ids") or suit.get("cloth_ids") or []) if p]
+        total_cnt = len(parts)
+        owned_cnt = 0
+        glow_cnt = 0
+        evo_stages: list[int] = []
+        max_possible_evo = 0
+        has_glow_suit = False
+        for pid in parts:
+            info = self.store.all_by_id.get(pid)
+            if info:
+                if isinstance(info.get("glow_up"), dict) and info["glow_up"].get("id"):
+                    has_glow_suit = True
+                me = max((int(ev.get("stage", 0) or 0) for ev in (info.get("evolutions") or [])), default=0)
+                if me > max_possible_evo:
+                    max_possible_evo = me
+            my_rec = self.store.my_by_id.get(pid)
+            if my_rec:
+                owned_cnt += 1
+                if my_rec.get("glowed_up"):
+                    glow_cnt += 1
+                evo_stages.append(int(my_rec.get("evolution_stage", 0) or 0))
+            else:
+                evo_stages.append(0)
+        completed = total_cnt > 0 and owned_cnt >= total_cnt
+        glowed_all = completed and has_glow_suit and glow_cnt >= total_cnt
+        achieved_evo = 0
+        if completed and evo_stages:
+            for st in (3, 2, 1):
+                if sum(1 for e in evo_stages if e >= st) >= max(1, int(total_cnt * 0.7)):
+                    achieved_evo = st
+                    break
+
+        # 配套妆容统计（关联 3.0.5 makeup_set_ids / all_makeup_set_ids）
+        mk_set_ids = [str(x) for x in (suit.get("all_makeup_set_ids") or suit.get("makeup_set_ids") or []) if x]
+        mk_total = 0
+        mk_owned = 0
+        seen_mids: set[str] = set()
+        for msid in mk_set_ids:
+            mset = self.makeup_store.sets_by_id.get(msid)
+            if not mset:
+                continue
+            for mid in mset.get("piece_ids") or []:
+                smid = str(mid)
+                if smid in seen_mids:
+                    continue
+                seen_mids.add(smid)
+                mk_total += 1
+                if smid in self.makeup_store.my_by_id:
+                    mk_owned += 1
+
+        # 确定图鉴卡片展示的最高已解锁立绘与徽章类型
+        sid = str(suit.get("id") or "")
+        variants = suit.get("variants") if isinstance(suit.get("variants"), list) else []
+        display_oid = sid
+        if achieved_evo > 0:
+            v_match = next((v for v in variants if isinstance(v, dict) and int(v.get("evolution_stage", 0) or 0) == achieved_evo), None)
+            if v_match and v_match.get("id"):
+                display_oid = str(v_match["id"])
+            badge_type = f"evo{achieved_evo}"
+        elif glowed_all:
+            v_glow = next((v for v in variants if isinstance(v, dict) and v.get("glow_up")), None)
+            if v_glow and v_glow.get("id"):
+                display_oid = str(v_glow["id"])
+            badge_type = "glow"
+        elif completed:
+            badge_type = "base"
+        elif owned_cnt > 0:
+            badge_type = "partial"
+        else:
+            badge_type = "unowned"
+
+        return {
+            "total_pieces": total_cnt,
+            "owned_pieces": owned_cnt,
+            "completed": completed,
+            "glowed_all": glowed_all,
+            "achieved_evo": achieved_evo,
+            "max_possible_evo": max_possible_evo,
+            "makeup_total": mk_total,
+            "makeup_owned": mk_owned,
+            "has_makeup": mk_total > 0,
+            "badge_type": badge_type,
+            "display_oid": display_oid,
+        }
+
+    def query_compendium_suits(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            self.makeup_store.reload(force=False)
+            kw = str(params.get("search") or "").strip().lower()
+            owned_filter = str(params.get("owned_filter") or "all").strip().lower()
+            rarity_filter = str(params.get("rarity") or "all").strip().lower()
+            source_group = str(params.get("source_group") or "all").strip()
+            has_mk_only = bool(params.get("has_makeup_only", False))
+            page = max(1, int(params.get("page", 1) or 1))
+            page_size = max(15, min(120, int(params.get("page_size", 40) or 40)))
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+
+            all_stats = {"total": 0, "completed": 0, "star5_total": 0, "star5_completed": 0, "star4_total": 0, "star4_completed": 0}
+            results: list[dict[str, Any]] = []
+
+            for s in self.store.suits_list:
+                sid = str(s.get("id") or "")
+                parts = [str(p) for p in (s.get("piece_ids") or s.get("cloth_ids") or []) if p]
+                if not sid or not parts:
+                    continue
+                q_val = int(s.get("quality") or 0)
+                first_piece = self.store.all_by_id.get(parts[0]) or {}
+                rar = int(first_piece.get("version") or first_piece.get("rarity") or (5 if q_val >= 8 else (4 if q_val >= 5 else 3)))
+                is_miracle = (q_val == 8 or rar == 8)
+                prog = self._compute_suit_progress(s)
+
+                all_stats["total"] += 1
+                if prog["completed"]:
+                    all_stats["completed"] += 1
+                if rar == 5 or is_miracle:
+                    all_stats["star5_total"] += 1
+                    if prog["completed"]:
+                        all_stats["star5_completed"] += 1
+                elif rar == 4:
+                    all_stats["star4_total"] += 1
+                    if prog["completed"]:
+                        all_stats["star4_completed"] += 1
+
+                if rarity_filter == "5" and not (rar == 5 or is_miracle):
+                    continue
+                elif rarity_filter == "4" and rar != 4:
+                    continue
+                elif rarity_filter == "3" and rar != 3:
+                    continue
+                elif rarity_filter == "8" and not is_miracle:
+                    continue
+
+                if owned_filter == "complete" and not prog["completed"]:
+                    continue
+                elif owned_filter == "partial" and not (0 < prog["owned_pieces"] < prog["total_pieces"]):
+                    continue
+                elif owned_filter == "unowned" and prog["owned_pieces"] > 0:
+                    continue
+                elif owned_filter == "owned_any" and prog["owned_pieces"] == 0:
+                    continue
+
+                if has_mk_only and not prog["has_makeup"]:
+                    continue
+
+                sources_zh = [str(x) for x in (s.get("sources_zh") or []) if x]
+                sgroups = _classify_source_groups(sources_zh)
+                if source_group and source_group != "all" and source_group not in sgroups:
+                    continue
+
+                orig_nm = str(s.get("name") or "")
+                nm = loc.suit_name(sid, lang, orig_nm)
+                if kw:
+                    hit = kw in f"{nm} {orig_nm} {s.get('name_en', '')} {sid}".lower() or loc.suit_matches_query(sid, kw)
+                    if not hit:
+                        # 匹配套装各变体名（四语）
+                        for v in s.get("variants") or []:
+                            if isinstance(v, dict) and v.get("id"):
+                                vid = str(v["id"])
+                                if kw in str(v.get("name", "")).lower() or loc.suit_matches_query(vid, kw):
+                                    hit = True
+                                    break
+                    if not hit:
+                        # 匹配套装内部件原名/形态名（四语）
+                        for pid in parts:
+                            p_obj = self.store.all_by_id.get(pid) or {}
+                            if (
+                                kw in str(p_obj.get("name", "")).lower()
+                                or loc.item_matches_query(pid, kw)
+                                or bool(loc.find_matching_variant_name(p_obj, kw, lang))
+                            ):
+                                hit = True
+                                break
+                    if not hit:
+                        continue
+
+                results.append(
+                    {
+                        "id": sid,
+                        "name": nm,
+                        "rarity": rar,
+                        "quality": q_val,
+                        "version": str(s.get("version") or ""),
+                        "style_zh": str(s.get("style_zh") or ""),
+                        "style_label": loc.style_name(str(s.get("style_zh") or ""), lang),
+                        "sources": _localize_sources(sources_zh, lang),
+                        "source_groups": sgroups,
+                        "img_url": self._outfit_img_url(prog["display_oid"], s),
+                        "base_img_url": self._outfit_img_url(sid, s),
+                        "has_outfit_image": has_image("outfits", f"{prog['display_oid']}.webp") or has_image("outfits", f"{sid}.webp"),
+                        "variant_count": len(s.get("variants") or []),
+                        **prog,
+                    }
+                )
+
+            results.sort(
+                key=lambda x: (
+                    -int(x["completed"]),
+                    -int(x["achieved_evo"]),
+                    -int(x["glowed_all"]),
+                    -int(x["rarity"]),
+                    -int(x["owned_pieces"]),
+                    x["name"],
+                )
+            )
+            total = len(results)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            page = min(page, total_pages)
+            start = (page - 1) * page_size
+            return {
+                "ok": True,
+                "stats": all_stats,
+                "items": results[start : start + page_size],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "items": [], "total": 0, "page": 1, "total_pages": 1}
+
+    def get_compendium_suit_detail(self, suit_id: str) -> dict[str, Any]:
+        try:
+            self.store.reload(force=False)
+            self.makeup_store.reload(force=False)
+            sid = str(suit_id or "").strip()
+            suit = next((s for s in self.store.suits_list if str(s.get("id") or "") == sid), None)
+            if not suit:
+                return {"ok": False, "error": t_ui("err.suit_not_found")}
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            prog = self._compute_suit_progress(suit)
+            parts = [str(p) for p in (suit.get("piece_ids") or suit.get("cloth_ids") or []) if p]
+            first_piece = self.store.all_by_id.get(parts[0]) if parts else {}
+            q_val = int(suit.get("quality") or 0)
+            rar = int((first_piece or {}).get("version") or (first_piece or {}).get("rarity") or (5 if q_val >= 8 else (4 if q_val >= 5 else 3)))
+
+            # 1. 套装形态列表（原色 + 焕新 + 进化 1~3，带独立立绘与四语文案）
+            desc_fallback = str(suit.get("description_en") or "") if lang == "en" else str(suit.get("description_zh") or suit.get("description_en") or "")
+            forms_out: list[dict[str, Any]] = [
+                {
+                    "id": sid,
+                    "name": loc.suit_name(sid, lang, str(suit.get("name") or sid)),
+                    "variant_type": "base",
+                    "glow_up": False,
+                    "evolution_stage": 0,
+                    "description": loc.suit_description(sid, lang, desc_fallback),
+                    "img_url": self._outfit_img_url(sid, suit),
+                    "unlocked": prog["completed"],
+                }
+            ]
+            for v in suit.get("variants") or []:
+                if not isinstance(v, dict) or not v.get("id"):
+                    continue
+                vid = str(v["id"])
+                is_g = bool(v.get("glow_up"))
+                ev_st = int(v.get("evolution_stage", 0) or 0)
+                v_desc_fb = str(v.get("description_en") or "") if lang == "en" else str(v.get("description_zh") or v.get("description_en") or "")
+                unlocked_v = prog["glowed_all"] if is_g else (ev_st > 0 and prog["achieved_evo"] >= ev_st)
+                forms_out.append(
+                    {
+                        "id": vid,
+                        "name": loc.suit_name(vid, lang, str(v.get("name") or vid)),
+                        "variant_type": str(v.get("variant_type") or ("glow_up" if is_g else f"evolution_{ev_st}")),
+                        "glow_up": is_g,
+                        "evolution_stage": ev_st,
+                        "description": loc.suit_description(vid, lang, v_desc_fb),
+                        "img_url": self._outfit_img_url(vid, suit),
+                        "unlocked": unlocked_v,
+                    }
+                )
+
+            # 2. 分区一：服装部件列表
+            clothes_out: list[dict[str, Any]] = []
+            for pid in parts:
+                info = self.store.all_by_id.get(pid)
+                if not info:
+                    continue
+                my_rec = self.store.my_by_id.get(pid)
+                cname = str(info.get("category_name") or "")
+                clothes_out.append(
+                    {
+                        "id": pid,
+                        "name": loc.item_name(pid, lang, str(info.get("name") or pid)),
+                        "category_name": cname,
+                        "category_label": loc.category_name(cname, lang),
+                        "owned": my_rec is not None,
+                        "glowed_up": bool(my_rec.get("glowed_up")) if my_rec else False,
+                        "evolution_stage": int(my_rec.get("evolution_stage", 0) or 0) if my_rec else 0,
+                        "has_glow_up": bool(isinstance(info.get("glow_up"), dict) and info["glow_up"].get("id")),
+                        "max_evo": max((int(ev.get("stage", 0) or 0) for ev in (info.get("evolutions") or [])), default=0),
+                        "thumb_url": f"/images/clothes/{pid}.webp",
+                    }
+                )
+
+            # 3. 分区二：配套妆容列表（按妆容套装分组，每组展示 5 部位单品及拥有状态）
+            mk_groups: list[dict[str, Any]] = []
+            mk_set_ids = [str(x) for x in (suit.get("all_makeup_set_ids") or suit.get("makeup_set_ids") or []) if x]
+            for msid in mk_set_ids:
+                mset = self.makeup_store.sets_by_id.get(msid)
+                if not mset:
+                    continue
+                mk_pieces: list[dict[str, Any]] = []
+                g_owned = 0
+                for mid in mset.get("piece_ids") or []:
+                    smid = str(mid)
+                    minf = self.makeup_store.all_by_id.get(smid)
+                    if not minf:
+                        continue
+                    is_m_own = smid in self.makeup_store.my_by_id
+                    if is_m_own:
+                        g_owned += 1
+                    mcat = str(minf.get("category_name") or "")
+                    mk_pieces.append(
+                        {
+                            "id": smid,
+                            "name": loc.makeup_name(smid, lang, str(minf.get("name") or smid)),
+                            "category_name": mcat,
+                            "category_label": loc.category_name(mcat, lang),
+                            "owned": is_m_own,
+                            "is_evolved": bool(minf.get("is_evolved")),
+                            "thumb_url": f"/images/makeups/{smid}.webp",
+                        }
+                    )
+                if mk_pieces:
+                    mk_groups.append(
+                        {
+                            "set_id": msid,
+                            "set_name": loc.makeup_name(msid, lang, str(mset.get("name") or msid)),
+                            "owned_count": g_owned,
+                            "total_count": len(mk_pieces),
+                            "pieces": mk_pieces,
+                        }
+                    )
+
+            tag_labels = [loc.tag_name(t, lang) for t in (suit.get("tag_ids") or [])]
+            return {
+                "ok": True,
+                "suit": {
+                    "id": sid,
+                    "name": loc.suit_name(sid, lang, str(suit.get("name") or sid)),
+                    "rarity": rar,
+                    "quality": q_val,
+                    "version": str(suit.get("version") or ""),
+                    "style_label": loc.style_name(str(suit.get("style_zh") or ""), lang),
+                    "tags": tag_labels,
+                    "sources": _localize_sources(suit.get("sources_zh") or [], lang),
+                    **prog,
+                },
+                "forms": forms_out,
+                "clothes_pieces": clothes_out,
+                "makeup_groups": mk_groups,
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -4604,13 +5236,17 @@ class Nikki5App:
             account_items = self._load_makeups_dict(ap)
             if not owned:
                 account_items.pop(mid, None)
-                msg = f"已将「{mk_info.get('name', mid)}」设为未拥有"
+                loc = get_item_locale_manager()
+                disp_nm = loc.makeup_name(mid, self.effective_item_lang(), str(mk_info.get("name") or mid))
+                msg = t_ui("manual.msg_set_unowned", name=disp_nm)
             else:
                 entry = dict(account_items.get(mid) or mk_info)
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
                 account_items[mid] = entry
-                msg = f"已保存「{mk_info.get('name', mid)}」录入状态"
+                loc = get_item_locale_manager()
+                disp_nm = loc.makeup_name(mid, self.effective_item_lang(), str(mk_info.get("name") or mid))
+                msg = t_ui("manual.msg_saved_status", name=disp_nm)
             self._write_makeups_files(ap, account_items)
             self.makeup_store.reload(force=True)
             self._push_stats()
@@ -4696,7 +5332,7 @@ class Nikki5App:
         return _acc_create(name=name, region=region)
 
     def switch_account(self, account_id: str) -> dict[str, Any]:
-        if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self._updating or self.capture.is_running():
             return {"ok": False, "error": t_ui("err.busy_switch_account")}
         res = _acc_switch(account_id)
         if not res.get("ok"):
@@ -4717,7 +5353,7 @@ class Nikki5App:
         return _acc_rename(account_id, name)
 
     def delete_account(self, account_id: str) -> dict[str, Any]:
-        if self.busy or self.makeup_busy or self._updating or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self._updating or self.capture.is_running():
             return {"ok": False, "error": t_ui("err.busy_delete_account")}
         res = _acc_delete(account_id)
         if not res.get("ok"):
@@ -4734,7 +5370,7 @@ class Nikki5App:
         os.startfile(str(d))
 
     def preview_cleanup_old_makeup_captures(self) -> dict[str, Any]:
-        if self.makeup_capture.is_running() or self.makeup_busy:
+        if self.capture.is_running() or self.makeup_busy:
             return {"can_clean": False, "message": self._ui_text("当前有妆容录入或匹配任务正在进行，请完成后再清理。", "目前有妝容錄入或匹配任務正在進行，請完成後再清理。", "Makeup capture or matching is running. Please wait until it finishes.", "メイクのスキャン/照合が実行中です。完了後に整理してください。")}
         cap_dir = get_account_paths().captures_makeup_dir
         if not cap_dir.exists():
@@ -4745,7 +5381,7 @@ class Nikki5App:
         return {"can_clean": True, "latest": dirs[-1].name, "old_count": len(dirs) - 1}
 
     def execute_cleanup_old_makeup_captures(self) -> dict[str, Any]:
-        if self.makeup_capture.is_running() or self.makeup_busy:
+        if self.capture.is_running() or self.makeup_busy:
             return {"ok": False, "message": t_ui("err.clean_mk_busy")}
         cap_dir = get_account_paths().captures_makeup_dir
         if not cap_dir.exists():
@@ -4824,7 +5460,7 @@ class Nikki5App:
         return d
 
     def get_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
-        return self.store.get_unmatched_detail(uid)
+        return self.store.get_unmatched_detail(uid, item_lang=self.effective_item_lang())
 
     def toggle_ball(self) -> bool:
         ball = self.overlay.ball
@@ -4890,21 +5526,52 @@ class Nikki5App:
                 pass
 
     def _format_stream_sub(self) -> str:
+        if self._active_capture_kind == "makeup":
+            if self._stream_makeup_matcher is None:
+                return ""
+            if self._active_capture_incremental:
+                return self._ui_text(
+                    "单区更新录入 · 妆容逐页比对中...",
+                    "單區更新錄入 · 妝容逐頁比對中...",
+                    "Single update · Comparing makeup pages...",
+                    "単区差分更新 · メイク逐次照合中...",
+                )
+            if self._mk_stream_sub == 0:
+                return self._ui_text("单区录入 · 预热妆容库...", "單區錄入 · 預熱妝容庫...", "Single capture · Warming up makeup...", "単区スキャン · メイク準備中...")
+            return self._ui_text(
+                f"妆容匹配中 · 已完成 {self._mk_stream_done}/{self._mk_stream_sub}",
+                f"妝容匹配中 · 已完成 {self._mk_stream_done}/{self._mk_stream_sub}",
+                f"Makeup match · {self._mk_stream_done}/{self._mk_stream_sub} done",
+                f"メイク照合 · {self._mk_stream_done}/{self._mk_stream_sub} 完了",
+            )
         if self._stream_matcher is None:
             return ""
+        if self._active_capture_incremental:
+            return self._ui_text(
+                "单区更新录入 · 服装逐页比对中...",
+                "單區更新錄入 · 服裝逐頁比對中...",
+                "Single update · Comparing wardrobe pages...",
+                "単区差分更新 · 衣装逐次照合中...",
+            )
         if self._stream_submitted == 0:
             return self._ui_text(
-                "三线并发 · 正在后台预热总库...",
-                "三線並發 · 正在背景預熱總庫...",
-                "Pipeline · Warming up catalog...",
-                "並列処理 · 図鑑キャッシュ準備中...",
+                "单区录入 · 后台预热服装总库...",
+                "單區錄入 · 背景預熱服裝總庫...",
+                "Single capture · Warming up catalog...",
+                "単区スキャン · 図鑑キャッシュ準備中...",
             )
         return self._ui_text(
-            f"三线并发 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 审查 {self._stream_reviewed_done}",
-            f"三線並發 · 匹配 {self._stream_matched_done}/{self._stream_submitted} · 審查 {self._stream_reviewed_done}",
-            f"Pipeline · Matched {self._stream_matched_done}/{self._stream_submitted} · Reviewed {self._stream_reviewed_done}",
-            f"並列処理 · 照合 {self._stream_matched_done}/{self._stream_submitted} · 確認 {self._stream_reviewed_done}",
+            f"并发匹配 {self._stream_matched_done}/{self._stream_submitted} · 复核 {self._stream_reviewed_done}",
+            f"並發匹配 {self._stream_matched_done}/{self._stream_submitted} · 複核 {self._stream_reviewed_done}",
+            f"Matched {self._stream_matched_done}/{self._stream_submitted} · Reviewed {self._stream_reviewed_done}",
+            f"照合 {self._stream_matched_done}/{self._stream_submitted} · 確認 {self._stream_reviewed_done}",
         )
+
+    def _on_unified_progress(self, pct: float, text: str) -> None:
+        if self._active_capture_kind == "makeup":
+            self.update_makeup_progress(pct, text)
+        else:
+            self.update_progress(pct, text)
 
     def update_progress(self, pct: float, text: str) -> None:
         pct_clamped = max(0.0, min(100.0, float(pct)))
@@ -4920,61 +5587,133 @@ class Nikki5App:
                 lambda _g=gen, _p=pct_clamped, _t=short_title, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
             )
 
-    def _on_session_start(self, session_dir, incremental: bool = False) -> None:
-        self._mini_prog_gen += 1
+    def update_makeup_progress(self, pct: float, text: str) -> None:
+        pct_c = max(0.0, min(100.0, float(pct)))
+        self._last_mk_pct = pct_c
+        self._last_mk_title = text
+        self._push_makeup_progress(pct_c, text)
+        if self.overlay.ball and self._mini_prog_active and (self.capture.is_running() or self._stream_makeup_matcher is not None):
+            gen = self._mini_prog_gen
+            short_t = text if len(text) <= 24 else (text[:23] + "…")
+            sub = self._format_stream_sub()
+            self.overlay.post(
+                lambda _g=gen, _p=pct_c, _t=short_t, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
+
+    def _on_session_start(self, session_dir: Path, kind: str, category: str, incremental: bool = False) -> None:
         gen = self._mini_prog_gen
         self._mini_prog_active = True
-        self._stream_matched_done = 0
-        self._stream_reviewed_done = 0
-        self._stream_submitted = 0
-        sm = StreamingMatcher(
-            session_dir=session_dir,
-            on_folder_matched=lambda md, sub, cn, _g=gen: self._on_stream_folder_matched(md, sub, cn, gen=_g),
-            on_folder_reviewed=lambda rd, sub, cn, st, _g=gen: self._on_stream_folder_reviewed(rd, sub, cn, st, gen=_g),
-            max_workers=4,
-            incremental=incremental,
+        self._active_capture_kind = "makeup" if kind == "makeup" else "cloth"
+        self._active_capture_cat = str(category or "")
+        self._active_capture_incremental = bool(incremental)
+        cat_disp = translate_category_display(
+            f"妆容/{category}" if (kind == "makeup" and category and not category.startswith("妆容/")) else category,
+            self._get_ui_lang(),
         )
-        sm.start()
-        self._stream_matcher = sm
-        self.busy = True
-        mode_tag = (
-            self._ui_text("更新录入 · 后台预热中...", "更新錄入 · 背景預熱中...", "Incremental · Warming up...", "差分更新 · 準備中...")
-            if incremental
-            else self._ui_text("边录边匹配 · 后台预热总库...", "邊錄邊匹配 · 背景預熱總庫...", "Live match · Warming up...", "同時照合 · 準備中...")
-        )
-        init_title = self._ui_text(
-            "准备识别左侧分区图标...",
-            "準備辨識左側分區圖示...",
-            "Preparing to detect sidebar icons...",
-            "左側アイコンの認識を準備中...",
-        )
-        self._last_prog_pct = 1.0
-        self._last_prog_title = init_title
-        self._push_progress(1.0, init_title, True)
+        if kind == "makeup":
+            self._mk_stream_done = 0
+            self._mk_stream_sub = 0
+            sm_mk = StreamingMakeupMatcher(
+                session_dir=session_dir,
+                on_folder_matched=lambda d, s, cn, _g=gen: self._on_makeup_folder_matched(d, s, cn, gen=_g),
+                max_workers=3,
+                incremental=incremental,
+            )
+            sm_mk.start()
+            self._stream_makeup_matcher = sm_mk
+            self.makeup_busy = True
+            mode_tag = (
+                self._ui_text("单区更新录入 · 预热妆容库...", "單區更新錄入 · 預熱妝容庫...", "Single update · Warming up makeup...", "単区差分更新 · メイク準備中...")
+                if incremental
+                else self._ui_text("单区全新录入 · 预热妆容库...", "單區全新錄入 · 預熱妝容庫...", "Single capture · Warming up makeup...", "単区新規スキャン · メイク準備中...")
+            )
+            init_title = self._ui_text(
+                f"已锁定妆容分区：{cat_disp}",
+                f"已鎖定妝容分區：{cat_disp}",
+                f"Locked makeup section: {cat_disp}",
+                f"メイク区分を確定：{cat_disp}",
+            )
+            self._last_mk_pct = 6.0
+            self._last_mk_title = init_title
+            self._push_makeup_progress(6.0, init_title, True)
+        else:
+            self._stream_matched_done = 0
+            self._stream_reviewed_done = 0
+            self._stream_submitted = 0
+            sm = StreamingMatcher(
+                session_dir=session_dir,
+                on_folder_matched=lambda md, sub, cn, _g=gen: self._on_stream_folder_matched(md, sub, cn, gen=_g),
+                on_folder_reviewed=lambda rd, sub, cn, st, _g=gen: self._on_stream_folder_reviewed(rd, sub, cn, st, gen=_g),
+                max_workers=4,
+                incremental=incremental,
+            )
+            sm.start()
+            self._stream_matcher = sm
+            self.busy = True
+            mode_tag = (
+                self._ui_text("单区更新录入 · 预热服装总库...", "單區更新錄入 · 預熱服裝總庫...", "Single update · Warming up catalog...", "単区差分更新 · 図鑑準備中...")
+                if incremental
+                else self._ui_text("单区全新录入 · 预热服装总库...", "單區全新錄入 · 預熱服裝總庫...", "Single capture · Warming up catalog...", "単区新規スキャン · 図鑑準備中...")
+            )
+            init_title = self._ui_text(
+                f"已锁定服装分区：{cat_disp}",
+                f"已鎖定服裝分區：{cat_disp}",
+                f"Locked wardrobe section: {cat_disp}",
+                f"衣装区分を確定：{cat_disp}",
+            )
+            self._last_prog_pct = 6.0
+            self._last_prog_title = init_title
+            self._push_progress(6.0, init_title, True)
         if self.overlay.ball:
-            def _begin(_g=gen, _t=init_title, _m=mode_tag) -> None:
-                self.overlay.ball.begin_mini_progress(_g)
-                self.overlay.ball.update_mini_progress(1.0, _t, _m, gen=_g)
-            self.overlay.post(_begin)
+            short_t = init_title if len(init_title) <= 24 else (init_title[:23] + "…")
+            self.overlay.post(
+                lambda _g=gen, _t=short_t, _m=mode_tag: self.overlay.ball.update_mini_progress(6.0, _t, _m, gen=_g)
+            )
 
-    def _on_incremental_wardrobe_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
-        sm = self._stream_matcher
-        if sm is None:
-            return False
-        return sm.match_page_incremental(img, cat_name, page_path)
+    def _wait_active_stream_ready(self) -> None:
+        if self._active_capture_kind == "makeup":
+            sm = self._stream_makeup_matcher
+            if sm is not None:
+                sm.wait_ready()
+        else:
+            sm = self._stream_matcher
+            if sm is not None:
+                sm.wait_ready()
 
-    def _on_category_done(self, cat_dir, canonical_cat: str, _cat_done: int, _expected: int) -> None:
+    def _active_stream_has_existing(self) -> bool:
+        if self._active_capture_kind == "makeup":
+            sm = self._stream_makeup_matcher
+            return bool(sm.has_existing_data()) if sm is not None else False
         sm = self._stream_matcher
-        if sm is not None:
-            self._stream_submitted += 1
-            sm.submit_folder(cat_dir, known_category=canonical_cat or None)
-            if self.overlay.ball and self._mini_prog_active:
-                gen = self._mini_prog_gen
-                sub_txt = self._format_stream_sub()
-                short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
-                self.overlay.post(
-                    lambda _g=gen, _p=self._last_prog_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
-                )
+        return bool(sm.has_existing_data()) if sm is not None else False
+
+    def _on_incremental_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
+        if self._active_capture_kind == "makeup":
+            sm = self._stream_makeup_matcher
+            return sm.match_page_incremental(img, cat_name, page_path) if sm is not None else False
+        sm = self._stream_matcher
+        return sm.match_page_incremental(img, cat_name, page_path) if sm is not None else False
+
+    def _on_category_done(self, cat_dir: Path, kind: str, canonical_cat: str) -> None:
+        if kind == "makeup":
+            sm = self._stream_makeup_matcher
+            if sm is not None:
+                self._mk_stream_sub += 1
+                sm.submit_folder(cat_dir, known_cat=canonical_cat or None)
+        else:
+            sm = self._stream_matcher
+            if sm is not None:
+                self._stream_submitted += 1
+                sm.submit_folder(cat_dir, known_category=canonical_cat or None)
+        if self.overlay.ball and self._mini_prog_active:
+            gen = self._mini_prog_gen
+            sub_txt = self._format_stream_sub()
+            raw_t = self._last_mk_title if kind == "makeup" else self._last_prog_title
+            raw_p = self._last_mk_pct if kind == "makeup" else self._last_prog_pct
+            short_t = raw_t if len(raw_t) <= 24 else (raw_t[:23] + "…")
+            self.overlay.post(
+                lambda _g=gen, _p=raw_p, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
 
     def _on_stream_folder_matched(self, matched_done: int, submitted: int, cat_name: str, gen: int | None = None) -> None:
         if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
@@ -4983,10 +5722,10 @@ class Nikki5App:
         self._stream_submitted = max(self._stream_submitted, submitted)
         cat_disp = translate_category_display(cat_name, self._get_ui_lang())
         sub_txt = self._ui_text(
-            f"三线并发 · 匹配 {matched_done}/{submitted} · 审查 {self._stream_reviewed_done}（{cat_disp}）",
-            f"三線並發 · 匹配 {matched_done}/{submitted} · 審查 {self._stream_reviewed_done}（{cat_disp}）",
-            f"Pipeline · Match {matched_done}/{submitted} · Review {self._stream_reviewed_done} ({cat_disp})",
-            f"並列処理 · 照合 {matched_done}/{submitted} · 確認 {self._stream_reviewed_done}（{cat_disp}）",
+            f"匹配 {matched_done}/{submitted} · 复核 {self._stream_reviewed_done}（{cat_disp}）",
+            f"匹配 {matched_done}/{submitted} · 複核 {self._stream_reviewed_done}（{cat_disp}）",
+            f"Match {matched_done}/{submitted} · Review {self._stream_reviewed_done} ({cat_disp})",
+            f"照合 {matched_done}/{submitted} · 確認 {self._stream_reviewed_done}（{cat_disp}）",
         )
         if self.overlay.ball and self._mini_prog_active:
             eff_gen = self._mini_prog_gen if gen is None else gen
@@ -5011,16 +5750,35 @@ class Nikki5App:
         )
         cat_disp = translate_category_display(cat_name, self._get_ui_lang())
         sub_txt = self._ui_text(
-            f"三线并发 · 匹配 {self._stream_matched_done}/{submitted} · 审查 {reviewed_done}（{cat_disp} {tail}）",
-            f"三線並發 · 匹配 {self._stream_matched_done}/{submitted} · 審查 {reviewed_done}（{cat_disp} {tail}）",
-            f"Pipeline · Match {self._stream_matched_done}/{submitted} · Review {reviewed_done} ({cat_disp} {tail})",
-            f"並列処理 · 照合 {self._stream_matched_done}/{submitted} · 確認 {reviewed_done}（{cat_disp} {tail}）",
+            f"匹配 {self._stream_matched_done}/{submitted} · 复核 {reviewed_done}（{cat_disp} {tail}）",
+            f"匹配 {self._stream_matched_done}/{submitted} · 複核 {reviewed_done}（{cat_disp} {tail}）",
+            f"Match {self._stream_matched_done}/{submitted} · Review {reviewed_done} ({cat_disp} {tail})",
+            f"照合 {self._stream_matched_done}/{submitted} · 確認 {reviewed_done}（{cat_disp} {tail}）",
         )
         if self.overlay.ball and self._mini_prog_active:
             eff_gen = self._mini_prog_gen if gen is None else gen
             short_t = self._last_prog_title if len(self._last_prog_title) <= 24 else (self._last_prog_title[:23] + "…")
             self.overlay.post(
                 lambda _g=eff_gen, _p=self._last_prog_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
+            )
+
+    def _on_makeup_folder_matched(self, done: int, sub: int, cname: str, gen: int | None = None) -> None:
+        if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
+            return
+        self._mk_stream_done = done
+        self._mk_stream_sub = max(self._mk_stream_sub, sub)
+        cat_disp = translate_category_display(cname, self._get_ui_lang())
+        sub_txt = self._ui_text(
+            f"妆容匹配 {done}/{sub}（{cat_disp}）",
+            f"妝容匹配 {done}/{sub}（{cat_disp}）",
+            f"Makeup match {done}/{sub} ({cat_disp})",
+            f"メイク照合 {done}/{sub}（{cat_disp}）",
+        )
+        if self.overlay.ball and self._mini_prog_active:
+            eff_gen = self._mini_prog_gen if gen is None else gen
+            short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
+            self.overlay.post(
+                lambda _g=eff_gen, _p=self._last_mk_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
             )
 
     def _on_capture_status(self, msg: str) -> None:
@@ -5036,8 +5794,13 @@ class Nikki5App:
             self.overlay.post(lambda: show_toast(self.overlay.root, title, msg))
         self._push_toast(f"{title}：{msg}")
 
-    def _on_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
-        sm = self._stream_matcher
+    def _on_capture_finished(self, interrupted: bool, kind: str, category: str, total_saved: int, msg: str) -> None:
+        eff_kind = "makeup" if (kind == "makeup" or (not kind and self._active_capture_kind == "makeup")) else "cloth"
+        sm_cloth = self._stream_matcher
+        sm_mk = self._stream_makeup_matcher
+        active_sm = sm_mk if eff_kind == "makeup" else sm_cloth
+        had_session = active_sm is not None
+        is_inc_session = bool(self._active_capture_incremental)
         gen = self._mini_prog_gen
         if interrupted:
             self._mini_prog_active = False
@@ -5047,119 +5810,179 @@ class Nikki5App:
             res = None
             err_txt = None
             try:
-                if sm is not None:
+                if active_sm is not None:
                     if interrupted:
-                        sm.cancel()
+                        active_sm.cancel()
                     else:
-                        rem = max(0, self._stream_submitted - self._stream_matched_done)
-                        fin_title = (
-                            self._ui_text(f"录入完毕，收尾匹配最后 {rem} 区...", f"錄入完畢，收尾匹配最後 {rem} 區...", f"Capture done, finishing last {rem} sections...", f"スキャン完了、残り{rem}セクションを照合中...")
-                            if rem > 0
-                            else self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中...")
-                        )
-                        self.update_progress(96.0, fin_title)
+                        if eff_kind == "makeup":
+                            self.update_makeup_progress(
+                                96.0,
+                                self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."),
+                            )
+                        else:
+                            self.update_progress(
+                                96.0,
+                                self._ui_text("正在汇总导出我的衣柜...", "正在彙總匯出我的衣櫃...", "Finalizing and exporting wardrobe...", "ワードローブを集計・出力中..."),
+                            )
                         try:
-                            res = sm.finalize()
+                            res = active_sm.finalize()
                         except Exception as e:
                             err_txt = str(e)
             finally:
                 self._stream_matcher = None
+                self._stream_makeup_matcher = None
                 self.busy = False
+                self.makeup_busy = False
                 if self._mini_prog_gen == gen:
                     self._mini_prog_active = False
                 if self.overlay.ball:
                     self.overlay.post(lambda _g=gen: self.overlay.ball.hide_mini_progress(gen=_g))
                     self.overlay.post(lambda _g=gen: self.overlay.ball.schedule_hide_mini_progress(5000, gen=_g))
 
+            # 首屏识区失败或预期分区不匹配（未进入会话）：CaptureController 已弹窗提示，这里只做收尾展示
+            if not had_session:
+                self._push_progress(0.0, msg, False)
+                self._push_stats()
+                self.show_main()
+                return
+
+            cat_disp = translate_category_display(
+                f"妆容/{category}" if (eff_kind == "makeup" and category and not category.startswith("妆容/")) else category,
+                self._get_ui_lang(),
+            )
+            low_match = False
+
             if res is not None:
-                low_match = False
-                if res.get("incremental"):
-                    nb = res.get("newly_added_base_count", 0)
-                    nv = res.get("newly_added_variants_count", 0)
-                    tot = res["base_plus_glow_count"]
-                    final_msg = (
-                        self._ui_text(
-                            f"更新录入已中断并完成合并！本次新增原件 {nb} 件（含形态 +{nv}） → 当前共 {tot} 件",
-                            f"更新錄入已中斷並完成合併！本次新增原件 {nb} 件（含形態 +{nv}） → 目前共 {tot} 件",
-                            f"Incremental capture stopped & merged! +{nb} items (+{nv} variants) → {tot} total",
-                            f"差分スキャンを中断して統合しました！+{nb}件（形態+{nv}）→ 合計{tot}件",
-                        )
-                        if interrupted
-                        else self._ui_text(
-                            f"更新录入与增量匹配全部完成！本次新增原件 {nb} 件（含形态 +{nv}） → 当前共 {tot} 件",
-                            f"更新錄入與增量匹配全部完成！本次新增原件 {nb} 件（含形態 +{nv}） → 目前共 {tot} 件",
-                            f"Incremental capture & matching complete! +{nb} items (+{nv} variants) → {tot} total",
-                            f"差分スキャンと照合が完了しました！+{nb}件（形態+{nv}）→ 合計{tot}件",
-                        )
+                # 正常完录后更新该账号的单区分区清单
+                try:
+                    ap_chk = get_account_paths()
+                    sec_count = (
+                        int(res.get("newly_added_count", 0) or res.get("matched_makeups_count", 0))
+                        if eff_kind == "makeup"
+                        else int(res.get("raw_crop_matches_count", 0) or res.get("matched_clothes_count", 0))
                     )
-                else:
-                    mc = res["matched_clothes_count"]
-                    gc = res["glowed_up_count"]
-                    tot = res["base_plus_glow_count"]
-                    um = res["unmatched_count"]
-                    final_msg = (
-                        self._ui_text(
-                            f"录入已中断并完成残留区匹配！共 {cat_count} 区 / {total_saved} 屏 → 原件 {mc} + 焕新 {gc} = 共 {tot} 件（未匹配 {um} 张）",
-                            f"錄入已中斷並完成殘留區匹配！共 {cat_count} 區 / {total_saved} 屏 → 原件 {mc} + 煥新 {gc} = 共 {tot} 件（未匹配 {um} 張）",
-                            f"Capture stopped & matched! {cat_count} sections / {total_saved} screens → {mc} base + {gc} glow = {tot} ({um} unmatched)",
-                            f"スキャンを中断して照合完了！{cat_count}区間/{total_saved}画面 → 原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
+                    if category:
+                        update_checklist_section(
+                            ap_chk.record_checklist_json,
+                            category,
+                            count=sec_count,
+                            mode="incremental" if is_inc_session else "full",
+                            kind=eff_kind,
                         )
-                        if interrupted
-                        else self._ui_text(
-                            f"录入与并发匹配全部完成！共 {cat_count} 区 / {total_saved} 屏 → 原件 {mc} + 焕新 {gc} = 共 {tot} 件（未匹配 {um} 张）",
-                            f"錄入與並發匹配全部完成！共 {cat_count} 區 / {total_saved} 屏 → 原件 {mc} + 煥新 {gc} = 共 {tot} 件（未匹配 {um} 張）",
-                            f"Capture & matching complete! {cat_count} sections / {total_saved} screens → {mc} base + {gc} glow = {tot} ({um} unmatched)",
-                            f"スキャンと照合が完了！{cat_count}区間/{total_saved}画面 → 原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
-                        )
-                    )
-                    scanned = int(res.get("total_cards_scanned", 0) or 0)
-                    raw_hits = int(res.get("raw_crop_matches_count", 0) or 0)
-                    low_match = scanned == 0 or (scanned >= 10 and raw_hits * 100 < scanned * 10)
-                    if low_match:
+                except Exception:
+                    pass
+
+                if eff_kind == "makeup":
+                    tot = res.get("matched_makeups_count", 0)
+                    um = res.get("unmatched_count", 0)
+                    if res.get("incremental"):
+                        na = res.get("newly_added_count", 0)
                         final_msg = self._ui_text(
-                            f"录入已结束，但识别结果过少（扫描 {scanned} 张，命中 {raw_hits} 张）。请检查游戏页面、框选区域、窗口遮挡、HDR/亮度和管理员权限后再重试。",
-                            f"錄入已結束，但辨識結果過少（掃描 {scanned} 張，命中 {raw_hits} 張）。請檢查遊戲頁面、框選區域、視窗遮擋、HDR/亮度與管理員權限後重試。",
-                            f"Capture finished, but too few items were recognized ({raw_hits}/{scanned}). Check the wardrobe page, capture area, occlusion, HDR/brightness, and administrator permission before retrying.",
-                            f"取り込みは終了しましたが、認識結果が少なすぎます（{raw_hits}/{scanned}）。衣装画面、範囲選択、遮蔽、HDR/明るさ、管理者権限を確認して再試行してください。",
+                            f"单区妆容更新完成（{cat_disp}）！新增 {na} 件 → 当前共 {tot} 件（未匹配 {um} 张）",
+                            f"單區妝容更新完成（{cat_disp}）！新增 {na} 件 → 目前共 {tot} 件（未匹配 {um} 張）",
+                            f"Makeup update complete ({cat_disp}): +{na} → {tot} total ({um} unmatched)",
+                            f"メイク差分スキャン完了（{cat_disp}）：+{na}件 → 合計{tot}件（未照合{um}枚）",
                         )
-                        title = self._ui_text("识别结果过少，请检查后重试", "辨識結果過少，請檢查後重試", "Too few results; check and retry", "認識結果が少なすぎます。確認して再試行してください")
-                self._push_progress(100.0, final_msg, False)
-                self.store.reload(force=True)
-                self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
-                if interrupted:
-                    title = self._ui_text("录入已中断（已自动匹配残留数据）", "錄入已中斷（已自動匹配殘留資料）", "Capture Interrupted (Matched)", "スキャン中断（照合済み）")
-                elif low_match:
-                    title = self._ui_text("识别结果过少，请检查后重试", "辨識結果過少，請檢查後重試", "Too few results; check and retry", "認識結果が少なすぎます。確認して再試行してください")
+                    else:
+                        final_msg = self._ui_text(
+                            f"单区妆容录入完成（{cat_disp}，{total_saved} 屏）！当前共 {tot} 件妆容（未匹配 {um} 张）",
+                            f"單區妝容錄入完成（{cat_disp}，{total_saved} 屏）！目前共 {tot} 件妝容（未匹配 {um} 張）",
+                            f"Makeup capture complete ({cat_disp}, {total_saved} screens): {tot} items ({um} unmatched)",
+                            f"メイクスキャン完了（{cat_disp}・{total_saved}画面）：合計{tot}件（未照合{um}枚）",
+                        )
+                    self._push_makeup_progress(100.0, final_msg, False)
+                    self.makeup_store.reload(force=True)
+                    self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
+                    title = self._ui_text("单区妆容录入完成！", "單區妝容錄入完成！", "Makeup Capture Complete!", "メイクスキャン完了！")
+                    toast_msg = final_msg
                 else:
-                    title = self._ui_text("录入与匹配全部完成！", "錄入與匹配全部完成！", "Capture & Match Complete!", "スキャンと照合が完了！")
-                toast_msg = final_msg
+                    if res.get("incremental"):
+                        nb = res.get("newly_added_base_count", 0)
+                        nv = res.get("newly_added_variants_count", 0)
+                        tot = res["base_plus_glow_count"]
+                        um = res["unmatched_count"]
+                        final_msg = self._ui_text(
+                            f"单区更新录入完成（{cat_disp}）！新增原件 {nb} 件（含形态 +{nv}） → 当前共 {tot} 件（未匹配 {um} 张）",
+                            f"單區更新錄入完成（{cat_disp}）！新增原件 {nb} 件（含形態 +{nv}） → 目前共 {tot} 件（未匹配 {um} 張）",
+                            f"Single update complete ({cat_disp}): +{nb} items (+{nv} variants) → {tot} total ({um} unmatched)",
+                            f"単区差分更新完了（{cat_disp}）：+{nb}件（形態+{nv}）→ 合計{tot}件（未照合{um}枚）",
+                        )
+                    else:
+                        mc = res["matched_clothes_count"]
+                        gc = res["glowed_up_count"]
+                        tot = res["base_plus_glow_count"]
+                        um = res["unmatched_count"]
+                        final_msg = self._ui_text(
+                            f"单区录入与匹配完成（{cat_disp}，{total_saved} 屏）！原件 {mc} + 焕新 {gc} = 共 {tot} 件（未匹配 {um} 张）",
+                            f"單區錄入與匹配完成（{cat_disp}，{total_saved} 屏）！原件 {mc} + 煥新 {gc} = 共 {tot} 件（未匹配 {um} 張）",
+                            f"Capture & match complete ({cat_disp}, {total_saved} screens): {mc} base + {gc} glow = {tot} ({um} unmatched)",
+                            f"単区スキャン完了（{cat_disp}・{total_saved}画面）：原件{mc}+煥新{gc}={tot}件（未照合{um}枚）",
+                        )
+                        scanned = int(res.get("total_cards_scanned", 0) or 0)
+                        raw_hits = int(res.get("raw_crop_matches_count", 0) or 0)
+                        low_match = scanned == 0 or (scanned >= 10 and raw_hits * 100 < scanned * 10)
+                        if low_match:
+                            final_msg = self._ui_text(
+                                f"录入已结束，但识别结果过少（扫描 {scanned} 张，命中 {raw_hits} 张）。请检查游戏页面、框选区域、窗口遮挡、HDR/亮度和管理员权限后再重试。",
+                                f"錄入已結束，但辨識結果過少（掃描 {scanned} 張，命中 {raw_hits} 張）。請檢查遊戲頁面、框選區域、視窗遮擋、HDR/亮度與管理員權限後重試。",
+                                f"Capture finished, but too few items were recognized ({raw_hits}/{scanned}). Check the wardrobe page, capture area, occlusion, HDR/brightness, and administrator permission before retrying.",
+                                f"取り込みは終了しましたが、認識結果が少なすぎます（{raw_hits}/{scanned}）。衣装画面、範囲選択、遮蔽、HDR/明るさ、管理者権限を確認して再試行してください。",
+                            )
+                    self._push_progress(100.0, final_msg, False)
+                    self.store.reload(force=True)
+                    self._eval_js('window.__nikki_reload_gallery && window.__nikki_reload_gallery("my");')
+                    title = (
+                        self._ui_text("识别结果过少，请检查后重试", "辨識結果過少，請檢查後重試", "Too few results; check and retry", "認識結果が少なすぎます。確認して再試行してください")
+                        if low_match
+                        else self._ui_text("单区录入与匹配完成！", "單區錄入與匹配完成！", "Capture & Match Complete!", "単区スキャン・照合完了！")
+                    )
+                    toast_msg = final_msg
+                self._eval_js('window.__nikki_reload_checklist && window.__nikki_reload_checklist();')
+                self._eval_js('window.__nikki_reload_compendium && window.__nikki_reload_compendium();')
             else:
                 if interrupted:
-                    toast_msg = self._ui_text(
-                        "录入已中断，本次结果未写入，衣柜保持原样。",
-                        "錄入已中斷，本次結果未寫入，衣櫃保持原樣。",
-                        "Capture interrupted. No changes were written; your wardrobe remains unchanged.",
-                        "スキャンを中断しました。結果は保存されず、ワードローブは変更されていません。",
-                    )
-                    title = self._ui_text("录入已中断（衣柜未改动）", "錄入已中斷（衣櫃未改動）", "Capture Interrupted (Unchanged)", "スキャン中断（変更なし）")
+                    if eff_kind == "makeup":
+                        title = self._ui_text("录入已中断（妆容未改动）", "錄入已中斷（妝容未改動）", "Capture Interrupted (Unchanged)", "スキャン中断（変更なし）")
+                        toast_msg = self._ui_text(
+                            "录入已中断，本次结果未写入，现有妆容保持原样。",
+                            "錄入已中斷，本次結果未寫入，現有妝容保持原樣。",
+                            "Capture interrupted. No changes were written; your makeup collection remains unchanged.",
+                            "スキャンを中断しました。結果は保存されず、既存のメイクは変更されていません。",
+                        )
+                    else:
+                        title = self._ui_text("录入已中断（衣柜未改动）", "錄入已中斷（衣櫃未改動）", "Capture Interrupted (Unchanged)", "スキャン中断（変更なし）")
+                        toast_msg = self._ui_text(
+                            "录入已中断，本次结果未写入，衣柜保持原样。",
+                            "錄入已中斷，本次結果未寫入，衣櫃保持原樣。",
+                            "Capture interrupted. No changes were written; your wardrobe remains unchanged.",
+                            "スキャンを中断しました。結果は保存されず、ワードローブは変更されていません。",
+                        )
                 else:
                     toast_msg = (
-                        self._ui_text(f"{msg}\n（后台匹配失败：{err_txt}，衣柜保持原样）", f"{msg}\n（背景匹配失敗：{err_txt}，衣櫃保持原樣）", f"{msg}\n(Matching failed: {err_txt}. Wardrobe remains unchanged.)", f"{msg}\n（照合に失敗：{err_txt}。ワードローブは変更されていません）")
+                        self._ui_text(
+                            f"{msg}\n（后台匹配失败：{err_txt}，原有记录保持原样）",
+                            f"{msg}\n（背景匹配失敗：{err_txt}，原有記錄保持原樣）",
+                            f"{msg}\n(Matching failed: {err_txt}. Existing collection remains unchanged.)",
+                            f"{msg}\n（照合に失敗：{err_txt}。既存データは変更されていません）",
+                        )
                         if err_txt
                         else msg
                     )
-                    title = self._ui_text("衣柜录入完成！", "衣櫃錄入完成！", "Wardrobe Capture Complete!", "ワードローブスキャン完了！")
-                self._push_progress(0.0 if interrupted else self._last_prog_pct, toast_msg, False)
+                    title = self._ui_text("录入结束", "錄入結束", "Capture Finished", "スキャン終了")
+                if eff_kind == "makeup":
+                    self._push_makeup_progress(0.0 if interrupted else self._last_mk_pct, toast_msg, False)
+                else:
+                    self._push_progress(0.0 if interrupted else self._last_prog_pct, toast_msg, False)
 
             self._push_stats()
-            target_nav = "wardrobe" if res is not None else "home"
+            target_nav = ("makeup" if eff_kind == "makeup" else "wardrobe") if res is not None else "home"
             self._eval_js(f'window.__nikki_on_nav && window.__nikki_on_nav("{target_nav}");')
             self.show_main()
             self._on_notify(title, toast_msg)
 
         threading.Thread(target=_finalize_job, daemon=True).start()
 
-    def start_record_flow(self) -> None:
+    def start_record_flow(self, expected_section: str = "") -> None:
         if not has_active_account():
             self.show_main()
             self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
@@ -5173,7 +5996,7 @@ class Nikki5App:
                 ),
             )
             return
-        if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
+        if self.capture.is_running() or self.busy or self.makeup_busy or self._probing_region:
             self._on_notify(
                 self._ui_text("提示", "提示", "Notice", "お知らせ"),
                 self._ui_text(
@@ -5184,6 +6007,7 @@ class Nikki5App:
                 ),
             )
             return
+        exp_clean = str(expected_section or "").strip()
         was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
         if self.overlay.ball:
             def _prep_ball() -> None:
@@ -5199,27 +6023,111 @@ class Nikki5App:
                 apply_noactivate_topmost(self.overlay.ball.win, colorkey_rgb=(1, 2, 3))
 
         def _after_box(area: list[int]) -> None:
-            _restore_ball()
-            def _confirm() -> None:
+            self._probing_region = True
+
+            def _confirm(selected_section: str) -> None:
+                self._probing_region = False
+                if self.overlay.ball:
+                    self.overlay.ball.set_probing_state(False)
+                sec_clean = str(selected_section or "").strip()
+                if not sec_clean:
+                    return
                 if self.window is not None:
                     try:
                         self.window.hide()
                     except Exception:
                         pass
                 is_inc = self.app_settings.get("record_mode") == "incremental"
-                is_single = self.app_settings.get("record_scope") == "single"
-                self.capture.start_capture(
+                is_mk = sec_clean.startswith("妆容/")
+                self._active_capture_kind = "makeup" if is_mk else "cloth"
+                self._active_capture_cat = sec_clean.split("/", 1)[1] if is_mk else sec_clean
+                self._active_capture_incremental = bool(is_inc)
+                self._mini_prog_gen += 1
+                gen = self._mini_prog_gen
+                self._mini_prog_active = True
+                cat_disp = translate_category_display(sec_clean, self._get_ui_lang())
+                lock_txt = t_ui("ball_cap.cap_single_locked", lang=self._get_ui_lang(), cat=cat_disp)
+                mode_lbl = (
+                    self._ui_text("单区更新录入", "單區更新錄入", "Single Incremental", "単区差分更新")
+                    if is_inc
+                    else self._ui_text("单区全新录入", "單區全新錄入", "Single Full Capture", "単区新規スキャン")
+                )
+                if self.overlay.ball:
+                    self.overlay.post(
+                        lambda _g=gen, _t=lock_txt, _m=mode_lbl: (
+                            self.overlay.ball.begin_mini_progress(_g),
+                            self.overlay.ball.update_mini_progress(4.0, _t, _m, gen=_g),
+                        )
+                    )
+                self.capture.start_single_capture(
                     area=area,
                     incremental=is_inc,
-                    page_check_cb=self._on_incremental_wardrobe_page if is_inc else None,
-                    single_region=is_single,
+                    expected_section=exp_clean,
+                    confirmed_section=sec_clean,
+                    detect_region_cb=detect_single_region_from_image,
+                    page_check_cb=self._on_incremental_page if is_inc else None,
+                    wait_ready_cb=self._wait_active_stream_ready,
+                    has_existing_cb=self._active_stream_has_existing,
                 )
 
             def _cancel() -> None:
+                self._probing_region = False
+                if self.overlay.ball:
+                    self.overlay.ball.set_probing_state(False)
+                    self.overlay.ball.set_status(t_ui("ball_cap.ready", lang=self._get_ui_lang()))
                 self.update_progress(0.0, self._ui_text("已取消录入。", "已取消錄入。", "Capture cancelled.", "取込をキャンセルしました。"))
 
+            def _grab_and_probe() -> None:
+                # 趁框选遮罩刚关闭且悬浮星暂隐，立即截取干净首屏做识区，绝不被遮挡
+                probe_img = None
+                try:
+                    from PIL import ImageGrab as _IG
+                    probe_img = _IG.grab(bbox=tuple(area), all_screens=True)
+                except Exception:
+                    probe_img = None
+                _restore_ball()
+                if self.overlay.ball:
+                    self.overlay.ball.set_probing_state(True)
+                    self.overlay.ball.set_status(t_ui("ball_cap.cap_detect_region", lang=self._get_ui_lang()))
+
+                def _probe_worker() -> None:
+                    probe: dict[str, Any] = {"ok": False, "reason": "grab_failed"}
+                    if probe_img is not None:
+                        try:
+                            probe = detect_single_region_from_image(probe_img)
+                        except Exception as exc:
+                            probe = {"ok": False, "reason": "error", "error": str(exc)}
+                    det_ok = bool(probe and probe.get("ok"))
+                    det_sec = str(probe.get("section_key") or "") if det_ok else ""
+                    guess_sec = ""
+                    if not det_ok and probe and probe.get("best_guess_category"):
+                        g_cat = str(probe.get("best_guess_category") or "")
+                        guess_sec = f"妆容/{g_cat}" if probe.get("best_guess_kind") == "makeup" else g_cat
+
+                    def _show_dlg() -> None:
+                        if self.overlay.root is None:
+                            _cancel()
+                            return
+                        CaptureConfirmDialog(
+                            self.overlay.root,
+                            on_confirm=_confirm,
+                            on_cancel=_cancel,
+                            detected_section=det_sec,
+                            detected_ok=det_ok,
+                            guess_section=guess_sec,
+                            lang=self._get_ui_lang(),
+                        )
+
+                    self.overlay.post(_show_dlg)
+
+                threading.Thread(target=_probe_worker, daemon=True).start()
+
             if self.overlay.root is not None:
-                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel, lang=self._get_ui_lang())
+                # 等待 120ms 让 Windows DWM 彻底清除框选半透明层后再抓图识区
+                self.overlay.root.after(120, _grab_and_probe)
+            else:
+                _restore_ball()
+                _cancel()
 
         def _on_sel_cancel() -> None:
             _restore_ball()
@@ -5237,7 +6145,7 @@ class Nikki5App:
         self.overlay.post(_launch_selector)
 
     def start_match(self) -> None:
-        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self.capture.is_running():
             self._on_notify(self._ui_text("提示", "提示", "Notice", "お知らせ"), self._ui_text("当前已有录入或匹配任务在运行，请稍候...", "目前已有錄入或匹配任務在執行，請稍候...", "A capture or match task is already running...", "スキャンまたは照合タスクが実行中です..."))
             return
         self.busy = True
@@ -5273,273 +6181,8 @@ class Nikki5App:
 
         threading.Thread(target=job, daemon=True).start()
 
-    # ==================== 独立妆容录入与高精匹配回调 ====================
-    def _format_mk_stream_sub(self) -> str:
-        if self._stream_makeup_matcher is None:
-            return ""
-        if self._mk_stream_sub == 0:
-            return self._ui_text("妆容边录边匹配 · 预热 48×48 妆容库...", "妝容邊錄邊匹配 · 預熱 48×48 妝容庫...", "Makeup live match · Warming up...", "メイク同時照合 · 準備中...")
-        return self._ui_text(
-            f"妆容边录边匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 区",
-            f"妝容邊錄邊匹配 · 已匹配 {self._mk_stream_done}/{self._mk_stream_sub} 區",
-            f"Makeup live match · {self._mk_stream_done}/{self._mk_stream_sub} done",
-            f"メイク同時照合 · {self._mk_stream_done}/{self._mk_stream_sub} 完了",
-        )
-
-    def update_makeup_progress(self, pct: float, text: str) -> None:
-        pct_c = max(0.0, min(100.0, float(pct)))
-        self._last_mk_pct = pct_c
-        self._last_mk_title = text
-        self._push_makeup_progress(pct_c, text)
-        if self.overlay.ball and self._mini_prog_active and (self.makeup_capture.is_running() or self._stream_makeup_matcher is not None):
-            gen = self._mini_prog_gen
-            short_t = text if len(text) <= 24 else (text[:23] + "…")
-            sub = self._format_mk_stream_sub()
-            self.overlay.post(
-                lambda _g=gen, _p=pct_c, _t=short_t, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
-            )
-
-    def _on_makeup_session_start(self, session_dir, incremental: bool = False) -> None:
-        self._mini_prog_gen += 1
-        gen = self._mini_prog_gen
-        self._mini_prog_active = True
-        self._mk_stream_done = 0
-        self._mk_stream_sub = 0
-        sm = StreamingMakeupMatcher(
-            session_dir=session_dir,
-            on_folder_matched=lambda d, s, cn, _g=gen: self._on_makeup_folder_matched(d, s, cn, gen=_g),
-            max_workers=3,
-            incremental=incremental,
-        )
-        sm.start()
-        self._stream_makeup_matcher = sm
-        self.makeup_busy = True
-        mode_tag = (
-            self._ui_text("妆容更新录入 · 预热 48×48 库...", "妝容更新錄入 · 預熱 48×48 庫...", "Makeup update · Warming up...", "メイク差分更新 · 準備中...")
-            if incremental
-            else self._ui_text("妆容边录边匹配 · 预热 48×48 库...", "妝容邊錄邊匹配 · 預熱 48×48 庫...", "Makeup live match · Warming up...", "メイク同時照合 · 準備中...")
-        )
-        mk_init_push = self._ui_text("正在定位左侧「妆容」分区...", "正在定位左側「妝容」分區...", "Locating Makeup sidebar tab...", "左側の「メイク」区分を検出中...")
-        mk_init_short = self._ui_text("定位左侧妆容分区...", "定位左側妝容分區...", "Locating Makeup tab...", "メイク区分を検出中...")
-        self._last_mk_pct = 2.0
-        self._last_mk_title = mk_init_short
-        self._push_makeup_progress(2.0, mk_init_push, True)
-        if self.overlay.ball:
-            def _begin_mk(_g=gen, _t=mk_init_short, _m=mode_tag) -> None:
-                self.overlay.ball.begin_mini_progress(_g)
-                self.overlay.ball.update_mini_progress(2.0, _t, _m, gen=_g)
-            self.overlay.post(_begin_mk)
-
-    def _on_incremental_makeup_page(self, img, cat_name: str, _page: int, page_path: Path) -> bool:
-        sm = self._stream_makeup_matcher
-        if sm is None:
-            return False
-        return sm.match_page_incremental(img, cat_name, page_path)
-
-    def _on_makeup_category_done(self, cat_dir, _canonical: str, _done: int, _exp: int) -> None:
-        sm = self._stream_makeup_matcher
-        if sm is not None:
-            self._mk_stream_sub += 1
-            sm.submit_folder(cat_dir, known_cat=None)
-            if self.overlay.ball and self._mini_prog_active:
-                gen = self._mini_prog_gen
-                sub_txt = self._format_mk_stream_sub()
-                short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
-                self.overlay.post(
-                    lambda _g=gen, _p=self._last_mk_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
-                )
-
-    def _on_makeup_folder_matched(self, done: int, sub: int, cname: str, gen: int | None = None) -> None:
-        if gen is not None and (not self._mini_prog_active or gen != self._mini_prog_gen):
-            return
-        self._mk_stream_done = done
-        self._mk_stream_sub = max(self._mk_stream_sub, sub)
-        cat_disp = translate_category_display(cname, self._get_ui_lang())
-        sub_txt = self._ui_text(
-            f"妆容边录边匹配 · 已匹配 {done}/{sub} 区（{cat_disp}）",
-            f"妝容邊錄邊匹配 · 已匹配 {done}/{sub} 區（{cat_disp}）",
-            f"Makeup live match · {done}/{sub} done ({cat_disp})",
-            f"メイク同時照合 · {done}/{sub} 完了（{cat_disp}）",
-        )
-        if self.overlay.ball and self._mini_prog_active:
-            eff_gen = self._mini_prog_gen if gen is None else gen
-            short_t = self._last_mk_title if len(self._last_mk_title) <= 24 else (self._last_mk_title[:23] + "…")
-            self.overlay.post(
-                lambda _g=eff_gen, _p=self._last_mk_pct, _t=short_t, _s=sub_txt: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
-            )
-
-    def _on_makeup_capture_finished(self, interrupted: bool, cat_count: int, total_saved: int, msg: str) -> None:
-        sm = self._stream_makeup_matcher
-        gen = self._mini_prog_gen
-        if interrupted:
-            self._mini_prog_active = False
-
-        def _fin() -> None:
-            set_active_ui_lang((self.app_settings or {}).get("ui_language"))
-            res = None
-            err_txt = None
-            try:
-                if sm is not None:
-                    if interrupted:
-                        sm.cancel()
-                    else:
-                        self.update_makeup_progress(96.0, self._ui_text("正在汇总导出我的妆容...", "正在彙總匯出我的妝容...", "Finalizing and exporting makeup...", "メイクデータを集計・出力中..."))
-                        try:
-                            res = sm.finalize()
-                        except Exception as e:
-                            err_txt = str(e)
-            finally:
-                self._stream_makeup_matcher = None
-                self.makeup_busy = False
-                if self._mini_prog_gen == gen:
-                    self._mini_prog_active = False
-                if self.overlay.ball:
-                    self.overlay.post(lambda _g=gen: self.overlay.ball.hide_mini_progress(gen=_g))
-                    self.overlay.post(lambda _g=gen: self.overlay.ball.schedule_hide_mini_progress(5000, gen=_g))
-            if res is not None:
-                if res.get("incremental"):
-                    na = res.get("newly_added_count", 0)
-                    tot = res["matched_makeups_count"]
-                    final_msg = (
-                        self._ui_text(
-                            f"妆容更新录入已中断并合并！本次新增 {na} 件 → 当前共 {tot} 件",
-                            f"妝容更新錄入已中斷並合併！本次新增 {na} 件 → 目前共 {tot} 件",
-                            f"Makeup update stopped & merged! +{na} → {tot} total",
-                            f"メイク差分スキャンを中断・統合！+{na}件 → 合計{tot}件",
-                        )
-                        if interrupted
-                        else self._ui_text(
-                            f"妆容更新录入与增量匹配完成！本次新增 {na} 件 → 当前共 {tot} 件",
-                            f"妝容更新錄入與增量匹配完成！本次新增 {na} 件 → 目前共 {tot} 件",
-                            f"Makeup update & matching complete! +{na} → {tot} total",
-                            f"メイク差分スキャンと照合完了！+{na}件 → 合計{tot}件",
-                        )
-                    )
-                else:
-                    tot = res["matched_makeups_count"]
-                    um = res["unmatched_count"]
-                    final_msg = (
-                        self._ui_text(
-                            f"妆容录入已中断并完成残留匹配！共 {tot} 件妆容（未匹配 {um} 张）",
-                            f"妝容錄入已中斷並完成殘留匹配！共 {tot} 件妝容（未匹配 {um} 張）",
-                            f"Makeup capture stopped & matched! {tot} items ({um} unmatched)",
-                            f"メイクスキャン中断・照合完了！{tot}件（未照合{um}枚）",
-                        )
-                        if interrupted
-                        else self._ui_text(
-                            f"妆容录入与高精匹配完成！共 {tot} 件妆容（未匹配 {um} 张）",
-                            f"妝容錄入與高精匹配完成！共 {tot} 件妝容（未匹配 {um} 張）",
-                            f"Makeup capture & matching complete! {tot} items ({um} unmatched)",
-                            f"メイクスキャンと照合完了！{tot}件（未照合{um}枚）",
-                        )
-                    )
-                self._push_makeup_progress(100.0, final_msg, False)
-                self.makeup_store.reload(force=True)
-                self._eval_js('window.__nikki_reload_makeup && window.__nikki_reload_makeup("my");')
-                title = (
-                    self._ui_text("妆容录入已中断", "妝容錄入已中斷", "Makeup Capture Interrupted", "メイクスキャン中断")
-                    if interrupted
-                    else self._ui_text("妆容录入与匹配完成！", "妝容錄入與匹配完成！", "Makeup Capture & Match Complete!", "メイクスキャン・照合完了！")
-                )
-                toast_msg = final_msg
-            else:
-                if interrupted:
-                    title = self._ui_text("妆容录入已中断（妆容未改动）", "妝容錄入已中斷（妝容未改動）", "Makeup Capture Interrupted (Unchanged)", "メイクスキャン中断（変更なし）")
-                    toast_msg = self._ui_text(
-                        "妆容录入已中断，本次结果未写入，现有妆容保持原样。",
-                        "妝容錄入已中斷，本次結果未寫入，現有妝容保持原樣。",
-                        "Makeup capture interrupted. No changes were written; existing makeup remains unchanged.",
-                        "メイクスキャンを中断しました。結果は保存されず、既存のメイクは変更されていません。",
-                    )
-                else:
-                    title = self._ui_text("妆容录入完成", "妝容錄入完成", "Makeup Capture Complete", "メイクスキャン完了")
-                    toast_msg = (
-                        self._ui_text(f"{msg}\n（匹配失败：{err_txt}，现有妆容保持原样）", f"{msg}\n（匹配失敗：{err_txt}，現有妝容保持原樣）", f"{msg}\n(Match failed: {err_txt}. Existing makeup remains unchanged.)", f"{msg}\n（照合失敗：{err_txt}。既存のメイクは変更されていません）")
-                        if err_txt
-                        else msg
-                    )
-                self._push_makeup_progress(0.0 if interrupted else self._last_mk_pct, toast_msg, False)
-            self._push_stats()
-            target_nav = "makeup" if res is not None else "home"
-            self._eval_js(f'window.__nikki_on_nav && window.__nikki_on_nav("{target_nav}");')
-            self.show_main()
-            self._on_notify(title, toast_msg)
-
-        threading.Thread(target=_fin, daemon=True).start()
-
-    def start_makeup_record_flow(self) -> None:
-        if not has_active_account():
-            self.show_main()
-            self._eval_js('window.__nikki_on_nav && window.__nikki_on_nav("home");')
-            self._on_notify(
-                self._ui_text("请先创建账号", "請先建立帳號", "Account Required", "アカウントが必要です"),
-                self._ui_text(
-                    "请先在「首页」创建一个账号并选择所属区服后再开始录入。",
-                    "請先在「首頁」建立一個帳號並選擇所屬區服後再開始錄入。",
-                    "Please create an account and select a server on Home before starting capture.",
-                    "ホームでアカウントを作成し、サーバーを選択してから取込を開始してください。",
-                ),
-            )
-            return
-        if self.capture.is_running() or self.makeup_capture.is_running() or self.busy or self.makeup_busy:
-            self._on_notify(
-                self._ui_text("提示", "提示", "Notice", "お知らせ"),
-                self._ui_text(
-                    "当前已有录入或匹配任务在运行，请稍候。",
-                    "目前已有錄入或匹配任務在執行，請稍候。",
-                    "A capture or match task is already running. Please wait.",
-                    "現在スキャンまたは照合タスクが実行中です。しばらくお待ちください。",
-                ),
-            )
-            return
-        was_ball_visible = bool(self.overlay.ball and self.overlay.ball.visible)
-        if self.overlay.ball:
-            def _prep() -> None:
-                self.overlay.ball.close_panel()
-                if was_ball_visible:
-                    self.overlay.ball.win.withdraw()
-            self.overlay.post(_prep)
-
-        def _restore() -> None:
-            if was_ball_visible and self.overlay.ball:
-                self.overlay.ball.win.deiconify()
-                apply_noactivate_topmost(self.overlay.ball.win, colorkey_rgb=(1, 2, 3))
-
-        def _after_box(area: list[int]) -> None:
-            _restore()
-            def _confirm() -> None:
-                if self.window is not None:
-                    try:
-                        self.window.hide()
-                    except Exception:
-                        pass
-                is_inc = self.app_settings.get("record_mode") == "incremental"
-                is_single = self.app_settings.get("record_scope") == "single"
-                self.makeup_capture.start_makeup_capture(
-                    area=area,
-                    incremental=is_inc,
-                    page_check_cb=self._on_incremental_makeup_page if is_inc else None,
-                    single_region=is_single,
-                )
-
-            def _cancel() -> None:
-                self.update_makeup_progress(0.0, self._ui_text("已取消妆容录入。", "已取消妝容錄入。", "Makeup capture cancelled.", "メイク取込をキャンセルしました。"))
-
-            if self.overlay.root is not None:
-                CaptureConfirmDialog(self.overlay.root, on_confirm=_confirm, on_cancel=_cancel, lang=self._get_ui_lang())
-
-        def _on_cancel() -> None:
-            _restore()
-            self.update_makeup_progress(0.0, self._ui_text("已取消框选。", "已取消框選。", "Selection cancelled.", "範囲選択をキャンセルしました。"))
-
-        def _launch() -> None:
-            if self.overlay.root is not None:
-                RegionSelectorOverlay(master=self.overlay.root, on_selected=_after_box, on_cancel=_on_cancel, lang=self._get_ui_lang())
-
-        self.overlay.post(_launch)
-
     def start_makeup_match(self) -> None:
-        if self.busy or self.makeup_busy or self.capture.is_running() or self.makeup_capture.is_running():
+        if self.busy or self.makeup_busy or self.capture.is_running():
             self._on_notify(self._ui_text("提示", "提示", "Notice", "お知らせ"), self._ui_text("当前已有录入或匹配任务在运行，请稍候...", "目前已有錄入或匹配任務在執行，請稍候...", "A capture or match task is already running...", "スキャンまたは照合タスクが実行中です..."))
             return
         self.makeup_busy = True

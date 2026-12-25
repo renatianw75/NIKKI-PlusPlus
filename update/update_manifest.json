@@ -1,58 +1,58 @@
 {
-  "app_version": "1.2.13",
-  "data_version": "3.0.4",
-  "notes": "v1.2.13 更新事项：\n1. 全面收口四语架构（简体中文 / 繁體中文 / English / 日本語），杜绝串语言：前端、后端、悬浮球、录入弹窗统一读取 `src/ui/i18n/*.json`（1067 键 100% 对齐），移除 `_BALL_I18N` 重复词典与非中文回退简中的逻辑；修正空值键（如英文分页单位）无法覆盖默认中文的问题。\n2. 修复全套平替推荐、妆容平替与搭配码展示的语言串台：分区名、平替部件名、原部件名、套装名与状态标签全部按当前界面语言与部件语言动态本地化（优先保留用户自定义命名）。\n3. 清理用户数据中的语言后缀：保存自定义搭配与复制副本不再将「（自定义）」「（副本）」拼进标题存储，改由显示层按当前语言动态渲染；旧记录读取时自动剥离迁移，用户自拟标题原样保留。\n4. 新增 `new/tools/check_i18n.py` 防回归校验脚本，覆盖语言包键一致性、英文包零中文、HTML/JS/Python 源码串台扫描。\n",
+  "app_version": "1.3.0",
+  "data_version": "3.0.5",
+  "notes": "v1.3.0 更新事项：\n1. 录入识别匹配全面修复：新增 128px 跨家族精排、低分间隙闸门、孤立焕新/进化防误造原件拦截与手动删除记忆保护，未匹配界面新增 Top 5 候选一键归属，并支持按焕新/进化变体名搜索。\n2. 取消全区录入，升级统一单区自动识区录入：移除侧边栏滑动导航，服装与妆容合并为悬浮球唯一「单区录入」按键及下方「全新 / 更新」切换，开录自动识别当前分区。\n3. 更新录入全面排查与优化：修复单区更新识别键错位、过冲回滚未即时早停、预热期间误判中断及跨会话未匹配重复累加等问题，新增妆容单页早停与统一单区增量复核。\n4. 新增「图鉴」功能：在侧边栏妆容室下方上线套装图鉴，支持竖版全身立绘与原色/焕新/进化形态切换展示，详情页按「服装部件」与「配套妆容」清晰分区呈现并同步收集进度。\n5. 暗色及非默认主题 UI 检查修复：修复暗色模式下未匹配手动指定界面发白看不清的问题，统一排查并修正 4 套主题下的硬编码亮色背景与低对比度标签文字。\n",
   "notes_i18n": {
-    "zh": "v1.2.13 更新事项：\n1. 全面收口四语架构（简体中文 / 繁體中文 / English / 日本語），杜绝串语言：前端、后端、悬浮球、录入弹窗统一读取 `src/ui/i18n/*.json`（1067 键 100% 对齐），移除 `_BALL_I18N` 重复词典与非中文回退简中的逻辑；修正空值键（如英文分页单位）无法覆盖默认中文的问题。\n2. 修复全套平替推荐、妆容平替与搭配码展示的语言串台：分区名、平替部件名、原部件名、套装名与状态标签全部按当前界面语言与部件语言动态本地化（优先保留用户自定义命名）。\n3. 清理用户数据中的语言后缀：保存自定义搭配与复制副本不再将「（自定义）」「（副本）」拼进标题存储，改由显示层按当前语言动态渲染；旧记录读取时自动剥离迁移，用户自拟标题原样保留。\n4. 新增 `new/tools/check_i18n.py` 防回归校验脚本，覆盖语言包键一致性、英文包零中文、HTML/JS/Python 源码串台扫描。\n",
-    "tw": "v1.2.13 更新事項：\n1. 全面收口四語架構（简体中文 / 繁體中文 / English / 日本語），杜絕串語言：前端、後端、懸浮球、錄入彈窗統一讀取 `src/ui/i18n/*.json`（1067 鍵 100% 對齊），移除 `_BALL_I18N` 重複字典與非中文回退簡中的邏輯；修正空值鍵（如英文分頁單位）無法覆蓋預設中文的問題。\n2. 修復全套平替推薦、妝容平替與搭配碼展示的語言串台：分區名、平替部件名、原部件名、套裝名與狀態標籤全部依目前介面語言與部件語言動態本地化（優先保留使用者自訂命名）。\n3. 清理使用者資料中的語言後綴：儲存自訂搭配與複製副本不再將「（自訂）」「（副本）」拼進標題儲存，改由顯示層依目前語言動態渲染；舊紀錄讀取時自動剝離遷移，使用者自擬標題原樣保留。\n4. 新增 `new/tools/check_i18n.py` 防回歸校驗腳本，覆蓋語言包鍵一致性、英文包零中文、HTML/JS/Python 原始碼串台掃描。\n",
-    "en": "v1.2.13 Release Notes:\n1. Consolidated the 4-language i18n architecture (zh / tw / en / ja) to eliminate mixed-language leaks: frontend, backend, floating ball, and capture dialogs now share `src/ui/i18n/*.json` as a single source of truth (1,067 keys with 100% parity). Removed duplicate `_BALL_I18N`, eliminated non-zh fallback to Simplified Chinese, and fixed empty-string keys (e.g., English pagination unit) so they properly clear HTML defaults.\n2. Fixed mixed-language display in Full-Outfit substitutes, makeup substitutes, and outfit codes: category labels, substitute item names, target names, set names, and badges now dynamically follow the active UI language and item language (while always honoring user custom names).\n3. Stopped storing localized suffixes in user data: saving custom outfits or duplicating records no longer bakes \"(Custom)\" / \"(Copy)\" into titles; suffixes are rendered dynamically in the active UI language. Legacy saved titles are migrated automatically while preserving user-chosen names.\n4. Added `new/tools/check_i18n.py` anti-regression audit covering JSON key parity, zero CJK in `en.json`, and HTML/JS/Python leak checks.\n",
-    "ja": "v1.2.13 アップデート内容：\n1. 4言語アーキテクチャ（简体中文 / 繁體中文 / English / 日本語）を一本化し、言語の混在を解消：フロントエンド・バックエンド・フローティングボール・取込ダイアログが `src/ui/i18n/*.json`（1,067キー・完全一致）を単一ソースとして参照するよう統合。重複する `_BALL_I18N` と非中国語から簡体字へのフォールバックを削除し、空文字キー（英語ページ送り単位など）がHTMLの既定値を上書きできない不具合も修正しました。\n2. フルセット代替・メイク代替・コーデコード表示の言語混在を修正：カテゴリ名・代替パーツ名・元パーツ名・セット名・バッジを現在のUI言語およびパーツ言語に応じて動的にローカライズ（ユーザー設定のカスタム名は常に優先）。\n3. ユーザーデータ内の言語依存サフィックスを廃止：カスタムコーデ保存や複製時に「（カスタム）」「（コピー）」等をタイトルへ埋め込まず、表示時に現在の言語で付与するよう変更。既存データも読み込み時に自動移行され、ユーザー自身のタイトルは保持されます。\n4. 再発防止監査スクリプト `new/tools/check_i18n.py` を追加（キー整合性・英語パック内のCJKゼロ・HTML/JS/Python混在検出）。\n"
+    "zh": "v1.3.0 更新事项：\n1. 录入识别匹配全面修复：新增 128px 跨家族精排、低分间隙闸门、孤立焕新/进化防误造原件拦截与手动删除记忆保护，未匹配界面新增 Top 5 候选一键归属，并支持按焕新/进化变体名搜索。\n2. 取消全区录入，升级统一单区自动识区录入：移除侧边栏滑动导航，服装与妆容合并为悬浮球唯一「单区录入」按键及下方「全新 / 更新」切换，开录自动识别当前分区。\n3. 更新录入全面排查与优化：修复单区更新识别键错位、过冲回滚未即时早停、预热期间误判中断及跨会话未匹配重复累加等问题，新增妆容单页早停与统一单区增量复核。\n4. 新增「图鉴」功能：在侧边栏妆容室下方上线套装图鉴，支持竖版全身立绘与原色/焕新/进化形态切换展示，详情页按「服装部件」与「配套妆容」清晰分区呈现并同步收集进度。\n5. 暗色及非默认主题 UI 检查修复：修复暗色模式下未匹配手动指定界面发白看不清的问题，统一排查并修正 4 套主题下的硬编码亮色背景与低对比度标签文字。\n",
+    "tw": "v1.3.0 更新事項：\n1. 錄入辨識匹配全面修復：新增 128px 跨家族精排、低分間隙閘門、孤立煥新/進化防誤造原件攔截與手動刪除記憶保護，未匹配介面新增 Top 5 候選一鍵歸屬，並支援以煥新/進化變體名搜尋。\n2. 取消全區錄入，升級統一單區自動識區錄入：移除側邊欄滑動導覽，服裝與妝容合併為懸浮球唯一「單區錄入」按鍵及下方「全新 / 更新」切換，開錄自動辨識目前分區。\n3. 更新錄入全面排查與最佳化：修復單區更新辨識鍵錯位、過衝回滾未即時早停、預熱期間誤判中斷及跨會話未匹配重複累加等問題，新增妝容單頁早停與統一單區增量複核。\n4. 新增「圖鑑」功能：在側邊欄妝容室下方上線套裝圖鑑，支援直式全身立繪與原色/煥新/進化形態切換展示，詳情頁依「服裝部件」與「配套妝容」清晰分區呈現並同步收集進度。\n5. 暗色及非預設主題 UI 檢查修復：修復暗色模式下未匹配手動指定介面泛白看不清的問題，統一排查並修正 4 套主題下的硬編碼亮色背景與低對比度標籤文字。\n",
+    "en": "v1.3.0 Release Notes:\n1. Upgraded Recognition & False-Positive Fixes: Added 128px cross-family reranking, ambiguous-score gap gating, orphan glow-up/evolution protection (no auto-created base items), per-account manual-removal memory, Top 5 one-click unmatched candidates, and variant-name search.\n2. Removed Global Capture for Unified Single-Section Auto-Detect: Removed sidebar auto-scrolling and merged clothing & makeup capture into one floating-ball button with a Full/Update toggle below, and automatic section detection on frame 1.\n3. Comprehensive Update-Mode Hardening: Fixed single-section incremental key mismatches, overshoot-rollback early-stop bugs, pre-warm false interrupts, cross-session unmatched duplicates, and single-page makeup early-stop handling.\n4. New Suit Compendium: Added a Compendium tab below Makeup displaying full-body outfit portraits with Base/Glow-up/Evo switching, plus suit detail views separated cleanly into Clothing Pieces and Associated Makeup.\n5. Dark & Non-Default Theme UI Audit: Fixed the washed-out white-on-white manual unmatched picker in dark themes and audited all 4 themes to replace hardcoded light surfaces and low-contrast badges.\n",
+    "ja": "v1.3.0 アップデート内容：\n1. 認識・照合エンジンの抜本改善：128px クロスファミリー再評価、低スコア差ゲート、原件未所持のグレードアップ/進化誤登録防止、手動削除記憶を追加。未照合画面に上位5候補のワンクリック割当と派生名検索を実装しました。\n2. 全区分スキャンを廃止し統一単区自動判別へ刷新：サイドバー自動操作を撤廃し、衣装・メイクをフローティングボールの単一ボタン＋新規/差分切替に統合。開始時に現在の区分を自動判別します。\n3. 差分更新モードの全面点検・最適化：単区更新時の区分キー不整合、戻しスクロール時の早停漏れ、準備中の誤中断、セッション間の未照合重複を修正し、メイク1ページ早停と単区統合レビューに対応しました。\n4. 新機能「図鑑」を追加：サイドバーのメイク室の下にセット図鑑を新設。全身立ち絵と原色/グレードアップ/進化切替に対応し、詳細画面で「衣装パーツ」と「付属メイク」を分けて収集状況を表示します。\n5. ダーク・非標準テーマ UI の全面点検修正：ダークテーマで未照合の手動指定パネルが白飛びして見えにくい不具合を解消し、全4テーマの固定明色背景や低コントラスト表記を修正しました。\n"
   },
   "package_url": "https://up.120655.xyz/full.zip",
-  "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d",
+  "sha256": "da827bb2ff5ea8289b1e18194f857f873ef69c1585ebd34abc68213f6fd5da80",
   "fallback_urls": [
     {
       "url": "https://dl.120655.xyz/NIKKI++_Windows_latest.zip",
-      "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d"
+      "sha256": "da827bb2ff5ea8289b1e18194f857f873ef69c1585ebd34abc68213f6fd5da80"
     },
     {
-      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/NIKKI++_v1.2.13_Windows.zip",
-      "sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d"
+      "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.3.0/NIKKI++_v1.3.0_Windows.zip",
+      "sha256": "da827bb2ff5ea8289b1e18194f857f873ef69c1585ebd34abc68213f6fd5da80"
     }
   ],
   "wincheng": {
-    "version": "1.2.13",
+    "version": "1.3.0",
     "url": "https://up.120655.xyz/wincheng.zip",
-    "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9",
+    "sha256": "4de36094b64a05b452cc4029bbf9889d0ebc1641c63906ba9dcdd5f8596bf682",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/wincheng.zip",
-        "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9"
+        "sha256": "4de36094b64a05b452cc4029bbf9889d0ebc1641c63906ba9dcdd5f8596bf682"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/wincheng.zip",
-        "sha256": "91632ba3da5a62c6cab1c2a507c15e958a24a732f39481a0444d20798d1ccee9"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.3.0/wincheng.zip",
+        "sha256": "4de36094b64a05b452cc4029bbf9889d0ebc1641c63906ba9dcdd5f8596bf682"
       }
     ]
   },
   "winshu": {
-    "version": "3.0.4",
+    "version": "3.0.5",
     "url": "https://up.120655.xyz/winshu.zip",
-    "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41",
+    "sha256": "230ae0051b0bcb419564091356f2f14f47634290ad600fbe5455edd266292b29",
     "fallback_urls": [
       {
         "url": "https://dl.120655.xyz/winshu.zip",
-        "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
+        "sha256": "230ae0051b0bcb419564091356f2f14f47634290ad600fbe5455edd266292b29"
       },
       {
-        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.2.13/winshu.zip",
-        "sha256": "5df60427ed73af5e74402d78fea591c22fadf362d71b572030cc717886be9f41"
+        "url": "https://github.com/renatianw75/NIKKI-PlusPlus/releases/download/v1.3.0/winshu.zip",
+        "sha256": "230ae0051b0bcb419564091356f2f14f47634290ad600fbe5455edd266292b29"
       }
     ]
   },
-  "version": "1.2.13",
-  "latest_version": "1.2.13",
-  "latest_data_version": "3.0.4",
-  "full_sha256": "f1363746068d1b5679fe55e537fe64af7e509cd1d8b6524d7380a42d8cd6352d",
-  "updated_at": "2026-12-23T14:37:03+00:00"
+  "version": "1.3.0",
+  "latest_version": "1.3.0",
+  "latest_data_version": "3.0.5",
+  "full_sha256": "da827bb2ff5ea8289b1e18194f857f873ef69c1585ebd34abc68213f6fd5da80",
+  "updated_at": "2026-12-25T09:02:26+00:00"
 }
