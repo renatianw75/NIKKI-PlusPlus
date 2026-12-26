@@ -13,6 +13,7 @@ from __future__ import annotations
 import concurrent.futures
 import csv
 import json
+import logging
 import os
 import shutil
 import threading
@@ -23,13 +24,21 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from .fingerprints import (
+    OwnedFingerprintIndex,
+    get_assigned_base_ids,
+    load_fingerprints,
+    upsert_fingerprints,
+)
 from .matcher import (
     BG_DARK_RGB,
     BG_GOLD_RGB,
     _grad_mag,
     _has_hover_info_badge,
+    _score_candidates_native_lab,
     _shift_card,
     detect_3_columns_from_image,
+    get_tier_config,
     slice_cards_from_page,
 )
 from .accounts import get_account_paths
@@ -45,10 +54,18 @@ from .paths import (
     UNMATCHED_MAKEUPS_DIR,
     UNMATCHED_MAKEUPS_JSON,
 )
+from .sequence_align import QualitySequenceAligner, make_makeup_sort_key
+
+logger = logging.getLogger(__name__)
 
 MAKEUP_CATS = ["底妆", "眉妆", "睫毛", "美瞳", "唇妆"]
 MSZ = 48
 MAKEUP_CACHE_VERSION = 1
+
+# CAL 集 598 妆容困难样本拟合的动态原生分辨率全色域 Lab 五线索权重与统一仿射校准：
+# [res_ncc, edge_ncc, shape_dice, lab_pix_sim, lab_chr_sim]
+_W_NATIVE_MAKEUP = np.array([0.3447, 0.2320, 0.1720, 0.1429, 0.1084], dtype=np.float32)
+_AFFINE_NATIVE_MAKEUP = (0.7476, 0.3180)
 
 # 48×48 妆容精排掩码：完整屏蔽顶部星级、右侧角标、左下角标，聚焦妆容主体
 _MM = np.ones((MSZ, MSZ), dtype=bool)
@@ -68,6 +85,42 @@ _MM_NOINFO_3 = np.repeat(_MM_NOINFO[:, :, None], 3, axis=2)
 _MM_NOINFO_F = _MM_NOINFO.astype(np.float32)
 
 _MX_LIN = np.linspace(0.0, 1.0, MSZ, dtype=np.float32).reshape(1, 1, MSZ, 1)
+
+
+def evaluate_makeup_gates(
+    best_score: float,
+    second_score: float,
+    threshold: float | None = None,
+) -> tuple[bool, str]:
+    """妆容独立档位准入闸门（与服装大件/饰品分离，含近乎平局保护与差距闸）。"""
+    tcfg = get_tier_config("makeup")
+    eff_thr = max(float(threshold), tcfg["threshold"]) if threshold is not None else tcfg["threshold"]
+    gap = float(best_score) - float(second_score)
+    if gap < tcfg["tie_gap_min"]:
+        return False, "ambiguous"
+    if best_score < tcfg["gap_hi"] and gap < tcfg["gap_min"]:
+        return False, "ambiguous"
+    if best_score >= eff_thr or (best_score >= tcfg["rescue_score"] and gap >= tcfg["rescue_gap"]):
+        return True, ""
+    return False, "low_score"
+
+
+def _read_makeup_session_sort_mode(session_dir: Path | None) -> str:
+    if session_dir is None:
+        return "other"
+    meta_p = Path(session_dir) / "session_meta.json"
+    if not meta_p.is_file():
+        return "other"
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        if isinstance(meta, dict):
+            if meta.get("incremental"):
+                return "other"
+            sm = str(meta.get("sort_mode") or "other").strip().lower()
+            return sm if sm in ("quality", "time", "other") else "other"
+    except Exception:
+        pass
+    return "other"
 
 
 def _card_to_48(cell_rgb: Image.Image) -> np.ndarray:
@@ -238,6 +291,9 @@ def _match_one_makeup_card_detailed(
     sub_gids: np.ndarray | None,
     ids: list[str],
     by_id: dict[str, dict[str, Any]],
+    *,
+    crop_img: Image.Image | None = None,
+    enable_native: bool = True,
 ) -> tuple[int, float, float, list[dict[str, Any]]]:
     has_info = _has_info_48(c48)
     qe = _grad_mag(c48.mean(axis=2))[_MM]
@@ -246,7 +302,7 @@ def _match_one_makeup_card_detailed(
     qe_vec = (qe / qen).astype(np.float32) if qen > 1e-5 else np.zeros_like(qe, dtype=np.float32)
 
     s_rough = 0.65 * np.maximum(sub_dark @ qv, sub_gold @ qv) + 0.35 * (sub_edge @ qe_vec)
-    k = min(32, len(s_rough))
+    k = min(64, len(s_rough))
     top_loc = np.argpartition(s_rough, -k)[-k:]
     refined = _rerank_makeup_4cue(c48, sub_rgb[top_loc], sub_alpha[top_loc], has_info=has_info)
 
@@ -274,6 +330,55 @@ def _match_one_makeup_card_detailed(
             second_score = float(best_arr[o2[1]]) if len(o2) > 1 else second_score
 
     ranked_locs = sorted(score_by_loc.items(), key=lambda kv: kv[1], reverse=True)
+    tcfg = get_tier_config("makeup")
+
+    # 低分或低分差妆容卡触发动态原生分辨率全色域 CIE Lab Top-5 精排（高分差卡直接快速过）
+    if (
+        enable_native
+        and crop_img is not None
+        and len(ranked_locs) > 0
+        and (best_score < tcfg["trigger_native_score"] or (best_score - second_score) < tcfg["trigger_native_gap"])
+    ):
+        try:
+            top5_locs = ranked_locs[:5]
+            mid_to_gid: dict[str, int] = {}
+            cand_mids: list[str] = []
+            fb_scores: dict[str, float] = {}
+            for loc_i, sc_i in top5_locs:
+                gid_i = int(sub_gids[loc_i]) if sub_gids is not None else loc_i
+                mid_i = ids[gid_i]
+                if mid_i not in mid_to_gid:
+                    mid_to_gid[mid_i] = gid_i
+                    cand_mids.append(mid_i)
+                    fb_scores[mid_i] = float(sc_i)
+            nat_map = _score_candidates_native_lab(
+                crop_img,
+                cand_mids,
+                has_info=has_info,
+                pack="makeups",
+                weights=_W_NATIVE_MAKEUP,
+                affine=_AFFINE_NATIVE_MAKEUP,
+                fallback_scores=fb_scores,
+            )
+            if nat_map:
+                nat_ord = sorted(nat_map.items(), key=lambda kv: kv[1], reverse=True)
+                best_mid_n, best_sc_n = nat_ord[0]
+                sec_sc_n = nat_ord[1][1] if len(nat_ord) > 1 else 0.0
+                cands_n: list[dict[str, Any]] = []
+                for mid_i, sc_i in nat_ord[:5]:
+                    inf_i = by_id.get(mid_i) or {}
+                    cands_n.append(
+                        {
+                            "id": mid_i,
+                            "base_id": mid_i,
+                            "score": round(float(sc_i), 4),
+                            "category": str(inf_i.get("category_name") or ""),
+                        }
+                    )
+                return mid_to_gid[best_mid_n], float(best_sc_n), float(sec_sc_n), cands_n
+        except Exception as exc:
+            logger.warning("Makeup native Lab rerank error (%s); keeping 48px score", exc)
+
     cands: list[dict[str, Any]] = []
     for loc_i, sc_i in ranked_locs[:5]:
         gid_i = int(sub_gids[loc_i]) if sub_gids is not None else loc_i
@@ -405,6 +510,7 @@ def _export_makeup_results(
     protect_empty: bool = False,
     incremental: bool = False,
     existing_items: dict[str, dict[str, Any]] | None = None,
+    session_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     ap = get_account_paths()
     # 只增不减合并：始终保留已有妆容（仅新账号为空基底）
@@ -422,14 +528,22 @@ def _export_makeup_results(
     prev_cnt = len(account_items)
     raw_unmatched: list[dict[str, Any]] = []
     total_scanned = 0
+    accepted_fp_records: list[dict[str, Any]] = []
+    seq_logs: list[dict[str, Any]] = []
 
     for fres in folder_results:
         # 全量模式下自动过滤误录的非单品妆容文件夹；增量模式下仅录几张新图不设 6 张门槛
         if not incremental and fres["scanned"] >= 6 and len(fres["matches"]) < max(2, int(fres["scanned"] * 0.12)):
             continue
+        if isinstance(fres.get("seq_align"), dict):
+            seq_logs.append(fres["seq_align"])
         total_scanned += fres["scanned"]
         raw_unmatched.extend(fres["unmatched"])
-        for mid, sc in fres["matches"]:
+        for m_item in fres["matches"]:
+            if len(m_item) >= 3:
+                mid, sc, m_crop = str(m_item[0]), float(m_item[1]), m_item[2]
+            else:
+                mid, sc, m_crop = str(m_item[0]), float(m_item[1]), None
             info = by_id.get(mid)
             if not info:
                 continue
@@ -441,6 +555,16 @@ def _export_makeup_results(
                 account_items[mid] = entry
             else:
                 prev["max_score"] = max(prev["max_score"], round(sc, 4))
+            if m_crop is not None:
+                accepted_fp_records.append(
+                    {
+                        "base_id": mid,
+                        "matched_form_id": mid,
+                        "form_ids": [mid],
+                        "crop": m_crop,
+                        "source": "auto",
+                    }
+                )
 
     ap = get_account_paths()
     result_list = sorted(
@@ -450,8 +574,28 @@ def _export_makeup_results(
     if protect_empty and not result_list and ap.my_makeups_json.exists():
         return None
 
+    matched_ids = set(account_items.keys())
+    # v1.3.1: 保存自动录入的妆容卡片图片指纹，并构建已拥有件指纹抑制索引（只做抑制，绝不凭指纹加件）
+    if accepted_fp_records:
+        try:
+            upsert_fingerprints(
+                ap.card_fingerprints_json,
+                "makeup",
+                accepted_fp_records,
+                form_ids_by_base={mid: [mid] for mid in matched_ids},
+            )
+        except Exception as exc:
+            logger.warning("Failed to upsert makeup card fingerprints: %s", exc)
+    fp_data = load_fingerprints(ap.card_fingerprints_json)
+    owned_fp_index = OwnedFingerprintIndex(
+        fp_data.get("makeup") or [],
+        owned_form_ids=matched_ids,
+        owned_base_ids=matched_ids,
+    )
+
     unmatched_records: list[dict[str, Any]] = []
-    u_vecs: list[np.ndarray] = []
+    # v1.3.1: 向量列表与记录列表严格等长对齐（缺失/损坏裁剪图补 None，杜绝索引错位）
+    u_vecs: list[np.ndarray | None] = []
     ap.unmatched_makeups_dir.mkdir(parents=True, exist_ok=True)
     # 始终保留旧未匹配并加载旧裁剪图向量做跨会话去重，避免同区重录/更新录入叠重复条
     if ap.unmatched_makeups_json.is_file():
@@ -462,6 +606,7 @@ def _export_makeup_results(
                 if not isinstance(it, dict):
                     continue
                 unmatched_records.append(it)
+                vec_item: np.ndarray | None = None
                 fn_old = str(it.get("file") or "")
                 fp_old = safe_child_file(ap.unmatched_makeups_dir, fn_old) if fn_old else None
                 if fp_old and fp_old.is_file():
@@ -472,13 +617,13 @@ def _export_makeup_results(
                         v_o = v_o - v_o.mean()
                         vn_o = float(np.linalg.norm(v_o))
                         if vn_o > 1e-5:
-                            u_vecs.append((v_o / vn_o).astype(np.float32))
+                            vec_item = (v_o / vn_o).astype(np.float32)
                     except Exception:
-                        pass
+                        vec_item = None
+                u_vecs.append(vec_item)
         except Exception:
             pass
 
-    matched_ids = set(account_items.keys())
     import re as _re_uid
     max_uid = 0
     for it in unmatched_records:
@@ -492,21 +637,40 @@ def _export_makeup_results(
                 if m:
                     max_uid = max(max_uid, int(m.group(1)))
     next_uid = max_uid + 1
+    mk_gap_win = max(get_tier_config("makeup")["gap_min"], 0.035)
     for urec in raw_unmatched:
         reason_u = str(urec.get("reason") or "low_score")
-        if reason_u == "low_score" and urec["best_guess_id"] in matched_ids and urec["best_score"] >= 0.56:
+        bg_id = str(urec.get("best_guess_id") or "")
+        bg_sc = float(urec.get("best_score") or 0.0)
+        if reason_u == "low_score" and bg_id in matched_ids and bg_sc >= 0.56:
             continue
-        qv = urec["q_vec"]
-        if u_vecs:
-            sims = np.asarray(u_vecs) @ qv
+        # v1.3.1 任务一第 4 点：ambiguous 且分差内候选全部已拥有 -> 剔除
+        if reason_u == "ambiguous":
+            cands_chk = urec.get("candidates") or []
+            gap_ids = [
+                str(c["id"])
+                for c in cands_chk
+                if isinstance(c, dict) and c.get("id") and (bg_sc - float(c.get("score") or 0.0)) <= mk_gap_win + 1e-6
+            ]
+            if gap_ids and all(gid_c in matched_ids for gid_c in gap_ids):
+                continue
+        # v1.3.1 任务一第 3 点：新未匹配落盘前查个人图片指纹，与已拥有件高度相似直接抑制（绝不加件）
+        if reason_u != "manually_removed" and owned_fp_index.find_matching_owned(urec.get("crop")) is not None:
+            continue
+
+        qv = urec.get("q_vec")
+        valid_pairs = [(idx_v, v_v) for idx_v, v_v in enumerate(u_vecs) if v_v is not None]
+        if qv is not None and valid_pairs:
+            valid_idxs = [p[0] for p in valid_pairs]
+            sims = np.asarray([p[1] for p in valid_pairs]) @ qv
             max_s = float(sims.max())
             if max_s >= 0.92:
                 continue
             if max_s >= 0.86:
-                bi = int(np.argmax(sims))
-                if bi < len(unmatched_records) and str(unmatched_records[bi].get("best_guess_id") or "") == str(urec.get("best_guess_id") or ""):
+                bi_orig = valid_idxs[int(np.argmax(sims))]
+                if str(unmatched_records[bi_orig].get("best_guess_id") or "") == bg_id:
                     continue
-        u_vecs.append(qv)
+        u_vecs.append(qv if isinstance(qv, np.ndarray) else None)
         uid = next_uid
         next_uid += 1
         fname = f"makeup_unmatched_{uid:04d}.png"
@@ -517,9 +681,9 @@ def _export_makeup_results(
         _os_c.replace(tmp_crop, dst_crop)
         cands_u = urec.get("candidates") or [
             {
-                "id": str(urec["best_guess_id"]),
-                "base_id": str(urec["best_guess_id"]),
-                "score": round(float(urec["best_score"]), 4),
+                "id": bg_id,
+                "base_id": bg_id,
+                "score": round(bg_sc, 4),
                 "category": str(urec["best_guess_category"]),
             }
         ]
@@ -532,11 +696,22 @@ def _export_makeup_results(
                 "source_page": urec["source_page"],
                 "reason": reason_u,
                 "candidates": cands_u[:5],
-                "best_guess_id": urec["best_guess_id"],
+                "best_guess_id": bg_id,
                 "best_guess_category": urec["best_guess_category"],
-                "best_score": urec["best_score"],
+                "best_score": round(bg_sc, 4),
             }
         )
+
+    if session_dir is not None and seq_logs:
+        try:
+            from .io_utils import atomic_write_json as _awj_seq
+            _awj_seq(
+                Path(session_dir) / "seq_align_log.json",
+                {"session": session_name, "kind": "makeup", "sections": seq_logs},
+                make_backup=False,
+            )
+        except Exception:
+            pass
 
     by_cat: dict[str, int] = {}
     for x in result_list:
@@ -587,9 +762,10 @@ def _export_makeup_results(
 
 def run_makeup_match(
     capture_dir: str | Path | None = None,
-    threshold: float = 0.62,
+    threshold: float = 0.64,
     rebuild_cache: bool = False,
     progress_cb: Callable[[float, str], None] | None = None,
+    sort_mode: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.time()
     if not MAKEUP_CATALOG_JSON.exists():
@@ -608,7 +784,11 @@ def run_makeup_match(
         cat_masks.setdefault(by_id[iid]["category_name"], []).append(idx)
     cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cat_masks.items()}
 
+    ap = get_account_paths()
     cap_dir = Path(capture_dir) if capture_dir else find_latest_makeup_capture_dir()
+    eff_sort = str(sort_mode).strip().lower() if sort_mode is not None else _read_makeup_session_sort_mode(cap_dir)
+    seq_enabled = eff_sort == "quality"
+    assigned_mk_ids = get_assigned_base_ids(ap.card_fingerprints_json, "makeup")
     col_spans = detect_makeup_session_columns(cap_dir)
     subdirs = sorted([d for d in cap_dir.iterdir() if d.is_dir()])
     tasks = []
@@ -640,7 +820,13 @@ def run_makeup_match(
         else:
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
-        matches: list[tuple[str, float]] = []
+        aligner = QualitySequenceAligner(
+            section=det_cat or cat_label,
+            enabled=seq_enabled,
+            sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, by_id),
+            assigned_base_ids=assigned_mk_ids,
+        )
+        matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
         prev_vecs: list[np.ndarray] = []
         scanned = 0
@@ -661,26 +847,32 @@ def run_makeup_match(
                 if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                     continue
                 bg, bs, sec, cands = _match_one_makeup_card_detailed(
-                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, ids, by_id
+                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, ids, by_id, crop_img=crop
                 )
-                gap_val = float(bs) - float(sec)
-                if bs < 0.80 and gap_val < 0.03:
-                    passed, reason = False, "ambiguous"
-                else:
-                    rescue = (bs >= 0.56 and gap_val >= 0.055)
-                    if bs >= threshold or rescue:
-                        passed, reason = True, ""
-                    else:
-                        passed, reason = False, "low_score"
+                passed, reason = evaluate_makeup_gates(bs, sec, threshold=threshold)
                 mid = ids[bg]
                 inf = by_id[mid]
                 if passed:
-                    matches.append((mid, bs))
+                    seq_res = aligner.evaluate_match(mid, bs, sec, cands, page=p.name)
+                    if seq_res["reject"]:
+                        unmatched.append(
+                            {
+                                "crop": crop, "q_vec": qv, "source_folder": cat_label,
+                                "detected_category": det_cat or cat_label, "source_page": p.name,
+                                "reason": "order_conflict",
+                                "candidates": seq_res["candidates"][:5],
+                                "best_guess_id": mid, "best_guess_name": inf["name"],
+                                "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                            }
+                        )
+                    else:
+                        matches.append((mid, bs, crop))
+                        aligner.observe_accepted(mid, bs, sec, advance_allowed=seq_res["advance_allowed"])
                 else:
                     # 严格单区：跨区仅作未匹配候选提示，绝不写入收藏
                     if s_gids is not None and bs < threshold:
                         fbg, fbs, _fsec, fcands = _match_one_makeup_card_detailed(
-                            c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None, ids, by_id
+                            c48, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha, None, ids, by_id, enable_native=False
                         )
                         if fbs > bs + 0.03 and fcands:
                             top_x = dict(fcands[0])
@@ -689,6 +881,8 @@ def run_makeup_match(
                                 existing_cids = {str(c.get("id")) for c in cands}
                                 if str(top_x.get("id")) not in existing_cids:
                                     cands = (cands[:4] + [top_x])[:5]
+                    if aligner.active:
+                        cands = aligner.rerank_candidates(cands)
                     unmatched.append(
                         {
                             "crop": crop, "q_vec": qv, "source_folder": cat_label,
@@ -706,12 +900,19 @@ def run_makeup_match(
                     pct = 15.0 + 80.0 * (done_pages / total_pages)
                     progress_cb(pct, t_ui("match.mk_matching_cat", cat=det_cat or cat_label, cur=done_pages, total=total_pages))
 
-        return {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+        return {
+            "scanned": scanned,
+            "matches": matches,
+            "unmatched": unmatched,
+            "seq_align": aligner.finalize_summary(),
+        }
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(2, os.cpu_count() or 2))) as ex:
         fres = list(ex.map(_run_folder, tasks))
 
-    summary = _export_makeup_results(cap_dir.name, fres, by_id, time.time() - t0, protect_empty=False)
+    summary = _export_makeup_results(
+        cap_dir.name, fres, by_id, time.time() - t0, protect_empty=False, session_dir=cap_dir
+    )
     if progress_cb and summary:
         progress_cb(100.0, t_ui("match.mk_done", cnt=summary["matched_makeups_count"], um=summary["unmatched_count"]))
     return summary or {}
@@ -724,15 +925,17 @@ class StreamingMakeupMatcher:
         self,
         session_dir: Path,
         on_folder_matched: Callable[[int, int, str], None] | None = None,
-        threshold: float = 0.62,
+        threshold: float = 0.64,
         max_workers: int = 3,
         incremental: bool = False,
+        sort_mode: str = "other",
     ) -> None:
         self.session_dir = Path(session_dir)
         self.on_folder_matched = on_folder_matched
         self.threshold = threshold
         self.max_workers = max_workers
         self.incremental = bool(incremental)
+        self.sort_mode = str(sort_mode or "other").strip().lower()
         self._ready = threading.Event()
         self._err: Exception | None = None
         self._lock = threading.Lock()
@@ -748,6 +951,7 @@ class StreamingMakeupMatcher:
         self._cat_masks_np: dict[str, np.ndarray] = {}
         self._existing_makeups: dict[str, dict[str, Any]] = {}
         self._existing_ids: frozenset[str] = frozenset()
+        self._assigned_mk_ids: frozenset[str] = frozenset()
         self._inc_page_results: list[dict[str, Any]] = []
         self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
 
@@ -768,6 +972,7 @@ class StreamingMakeupMatcher:
                     cm.setdefault(self._by_id[iid]["category_name"], []).append(i)
                 self._cat_masks_np = {k: np.array(v, dtype=np.int64) for k, v in cm.items()}
                 ap_init = get_account_paths()
+                self._assigned_mk_ids = frozenset(get_assigned_base_ids(ap_init.card_fingerprints_json, "makeup"))
                 if ap_init.my_makeups_json.is_file():
                     try:
                         prev_data = json.loads(ap_init.my_makeups_json.read_text(encoding="utf-8"))
@@ -841,7 +1046,14 @@ class StreamingMakeupMatcher:
                 self._f_dark, self._f_gold, self._f_edge, self._all_rgb, self._all_alpha, None
             )
 
-        matches: list[tuple[str, float]] = []
+        seq_enabled = (not self.incremental) and (self.sort_mode == "quality")
+        aligner = QualitySequenceAligner(
+            section=det or folder.name,
+            enabled=seq_enabled,
+            sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, self._by_id),
+            assigned_base_ids=self._assigned_mk_ids,
+        )
+        matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
         prev_vecs: list[np.ndarray] = []
         scanned = 0
@@ -865,28 +1077,37 @@ class StreamingMakeupMatcher:
                 if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                     continue
                 bg, bs, sec, cands_m = _match_one_makeup_card_detailed(
-                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+                    c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id, crop_img=crop
                 )
                 p1_scores.append(float(bs))
                 if bs >= 0.72:
                     p1_hi += 1
                 mid = self._ids[bg]
                 inf = self._by_id[mid]
-                gap_m = float(bs) - float(sec)
-                if bs < 0.80 and gap_m < 0.03:
-                    mk_passed, mk_reason = False, "ambiguous"
-                elif bs >= self.threshold or (bs >= 0.56 and gap_m >= 0.055):
-                    mk_passed, mk_reason = True, ""
-                else:
-                    mk_passed, mk_reason = False, "low_score"
+                mk_passed, mk_reason = evaluate_makeup_gates(bs, sec, threshold=self.threshold)
                 if mk_passed:
-                    matches.append((mid, bs))
+                    seq_res = aligner.evaluate_match(mid, bs, sec, cands_m, page=p.name)
+                    if seq_res["reject"]:
+                        unmatched.append(
+                            {
+                                "crop": crop, "q_vec": qv, "source_folder": folder.name,
+                                "detected_category": det or folder.name, "source_page": p.name,
+                                "reason": "order_conflict", "candidates": seq_res["candidates"][:5],
+                                "best_guess_id": mid,
+                                "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                            }
+                        )
+                    else:
+                        matches.append((mid, bs, crop))
+                        aligner.observe_accepted(mid, bs, sec, advance_allowed=seq_res["advance_allowed"])
                 else:
+                    if aligner.active:
+                        cands_m = aligner.rerank_candidates(cands_m)
                     unmatched.append(
                         {
                             "crop": crop, "q_vec": qv, "source_folder": folder.name,
                             "detected_category": det or folder.name, "source_page": p.name,
-                            "reason": mk_reason, "candidates": cands_m,
+                            "reason": mk_reason, "candidates": cands_m[:5],
                             "best_guess_id": mid,
                             "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                         }
@@ -907,6 +1128,12 @@ class StreamingMakeupMatcher:
                     s_gids = sub_idx
                     matches.clear()
                     unmatched.clear()
+                    aligner = QualitySequenceAligner(
+                        section=det,
+                        enabled=seq_enabled,
+                        sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, self._by_id),
+                        assigned_base_ids=self._assigned_mk_ids,
+                    )
                     for crop in crops:
                         c48 = _card_to_48(crop)
                         qv = c48[_MM_3]
@@ -914,25 +1141,34 @@ class StreamingMakeupMatcher:
                         qvn = float(np.linalg.norm(qv))
                         qv = (qv / qvn).astype(np.float32) if qvn > 1e-5 else np.zeros_like(qv, dtype=np.float32)
                         bg, bs, sec, cands_r = _match_one_makeup_card_detailed(
-                            c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+                            c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id, crop_img=crop
                         )
                         mid = self._ids[bg]
                         inf = self._by_id[mid]
-                        gap_r = float(bs) - float(sec)
-                        if bs < 0.80 and gap_r < 0.03:
-                            rp_ok, rp_rsn = False, "ambiguous"
-                        elif bs >= self.threshold or (bs >= 0.56 and gap_r >= 0.055):
-                            rp_ok, rp_rsn = True, ""
-                        else:
-                            rp_ok, rp_rsn = False, "low_score"
+                        rp_ok, rp_rsn = evaluate_makeup_gates(bs, sec, threshold=self.threshold)
                         if rp_ok:
-                            matches.append((mid, bs))
+                            seq_res = aligner.evaluate_match(mid, bs, sec, cands_r, page=p.name)
+                            if seq_res["reject"]:
+                                unmatched.append(
+                                    {
+                                        "crop": crop, "q_vec": qv, "source_folder": folder.name,
+                                        "detected_category": det, "source_page": p.name,
+                                        "reason": "order_conflict", "candidates": seq_res["candidates"][:5],
+                                        "best_guess_id": mid,
+                                        "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
+                                    }
+                                )
+                            else:
+                                matches.append((mid, bs, crop))
+                                aligner.observe_accepted(mid, bs, sec, advance_allowed=seq_res["advance_allowed"])
                         else:
+                            if aligner.active:
+                                cands_r = aligner.rerank_candidates(cands_r)
                             unmatched.append(
                                 {
                                     "crop": crop, "q_vec": qv, "source_folder": folder.name,
                                     "detected_category": det, "source_page": p.name,
-                                    "reason": rp_rsn, "candidates": cands_r,
+                                    "reason": rp_rsn, "candidates": cands_r[:5],
                                     "best_guess_id": mid,
                                     "best_guess_category": inf["category_name"], "best_score": round(bs, 4),
                                 }
@@ -944,7 +1180,12 @@ class StreamingMakeupMatcher:
             mc, sc = self.matched, self.submitted
         if self.on_folder_matched:
             self.on_folder_matched(mc, sc, det or folder.name)
-        return {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+        return {
+            "scanned": scanned,
+            "matches": matches,
+            "unmatched": unmatched,
+            "seq_align": aligner.finalize_summary(),
+        }
 
     def match_page_incremental(self, img: Image.Image, cat_name: str, page_path: Path) -> bool:
         """更新录入专用：每截一屏立即匹配，若命中已有妆容则返回 True 指示切换下一区。"""
@@ -979,7 +1220,7 @@ class StreamingMakeupMatcher:
         prev_mat = np.vstack(prev_vecs) if prev_vecs else None
         cur_vecs: list[np.ndarray] = []
 
-        matches: list[tuple[str, float]] = []
+        matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
@@ -1027,17 +1268,11 @@ class StreamingMakeupMatcher:
             if prev_mat is not None and float((prev_mat @ qv).max()) >= 0.985:
                 continue
             bg, bs, sec, cands_m = _match_one_makeup_card_detailed(
-                c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id
+                c48, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids, self._ids, self._by_id, crop_img=crop
             )
             mid = self._ids[bg]
             inf = self._by_id[mid]
-            gap_m = float(bs) - float(sec)
-            if bs < 0.80 and gap_m < 0.03:
-                mk_passed, mk_reason = False, "ambiguous"
-            elif bs >= self.threshold or (bs >= 0.56 and gap_m >= 0.055):
-                mk_passed, mk_reason = True, ""
-            else:
-                mk_passed, mk_reason = False, "low_score"
+            mk_passed, mk_reason = evaluate_makeup_gates(bs, sec, threshold=self.threshold)
             if mk_passed:
                 if mid in self._existing_ids:
                     card_owned_flags.append(True)
@@ -1047,7 +1282,7 @@ class StreamingMakeupMatcher:
                         mid_owned_hits.add(mid)
                     continue
                 card_owned_flags.append(False)
-                matches.append((mid, bs))
+                matches.append((mid, bs, crop))
             else:
                 card_owned_flags.append(False)
                 unmatched.append(
@@ -1118,11 +1353,12 @@ class StreamingMakeupMatcher:
             protect_empty=True,
             incremental=self.incremental,
             existing_items=self._existing_makeups,
+            session_dir=self.session_dir,
         )
 
 
 def rematch_unmatched_makeups(
-    threshold: float = 0.62,
+    threshold: float = 0.64,
     log_cb: Callable[[str], None] = print,
 ) -> dict[str, Any]:
     """仅针对当前账号未匹配妆容区域的截图重新执行一次匹配，命中项自动并入我的妆容并从未匹配区移除。"""
@@ -1168,6 +1404,8 @@ def rematch_unmatched_makeups(
 
     remaining_items: list[dict[str, Any]] = []
     newly_matched = 0
+    matched_fp_records: list[dict[str, Any]] = []
+    rem_crops_by_idx: list[tuple[dict[str, Any], Image.Image | None, Path | None]] = []
 
     for u in unmatched_items:
         if not isinstance(u, dict):
@@ -1176,14 +1414,14 @@ def rematch_unmatched_makeups(
         from .io_utils import safe_child_file
         crop_path = safe_child_file(ap.unmatched_makeups_dir, fname) if fname else None
         if not crop_path or not crop_path.is_file():
-            remaining_items.append(u)
+            rem_crops_by_idx.append((u, None, crop_path))
             continue
 
         try:
             with Image.open(crop_path) as im:
                 crop = im.convert("RGB")
         except Exception:
-            remaining_items.append(u)
+            rem_crops_by_idx.append((u, None, crop_path))
             continue
 
         c48 = _card_to_48(crop)
@@ -1206,6 +1444,7 @@ def rematch_unmatched_makeups(
                 sub_gids,
                 ids,
                 by_id,
+                crop_img=crop,
             )
         else:
             best_global, best_score, sec_sc, cands_m = _match_one_makeup_card_detailed(
@@ -1219,17 +1458,12 @@ def rematch_unmatched_makeups(
                 None,
                 ids,
                 by_id,
+                crop_img=crop,
             )
 
         mid = ids[best_global]
         info = by_id.get(mid)
-        gap_m = float(best_score) - float(sec_sc)
-        if best_score < 0.80 and gap_m < 0.03:
-            mk_passed, mk_reason = False, "ambiguous"
-        elif best_score >= threshold:
-            mk_passed, mk_reason = True, ""
-        else:
-            mk_passed, mk_reason = False, "low_score"
+        mk_passed, mk_reason = evaluate_makeup_gates(best_score, sec_sc, threshold=threshold)
         if mk_passed and info:
             prev = account_items.get(mid)
             if prev is None:
@@ -1239,6 +1473,9 @@ def rematch_unmatched_makeups(
                 account_items[mid] = entry
             else:
                 prev["max_score"] = max(float(prev.get("max_score") or 0.0), round(best_score, 4))
+            matched_fp_records.append(
+                {"base_id": mid, "matched_form_id": mid, "form_ids": [mid], "crop": crop, "source": "auto"}
+            )
             newly_matched += 1
             try:
                 crop_path.unlink(missing_ok=True)
@@ -1247,7 +1484,7 @@ def rematch_unmatched_makeups(
         else:
             if sub_gids is not None and best_score < threshold:
                 _fbg, fbs, _fsec, fcands = _match_one_makeup_card_detailed(
-                    c48, qv, dark_vecs, gold_vecs, edge_vecs, all_rgb, all_alpha, None, ids, by_id
+                    c48, qv, dark_vecs, gold_vecs, edge_vecs, all_rgb, all_alpha, None, ids, by_id, enable_native=False
                 )
                 if fbs > best_score + 0.03 and fcands:
                     top_x = dict(fcands[0])
@@ -1263,7 +1500,50 @@ def rematch_unmatched_makeups(
             updated_u.pop("best_guess_name", None)
             updated_u["best_guess_category"] = info.get("category_name", "") if info else ""
             updated_u["best_score"] = round(best_score, 4)
-            remaining_items.append(updated_u)
+            rem_crops_by_idx.append((updated_u, crop, crop_path))
+
+    owned_mk_ids = set(account_items.keys())
+    if matched_fp_records:
+        try:
+            upsert_fingerprints(
+                ap.card_fingerprints_json,
+                "makeup",
+                matched_fp_records,
+                form_ids_by_base={m: [m] for m in owned_mk_ids},
+            )
+        except Exception:
+            pass
+
+    fp_data = load_fingerprints(ap.card_fingerprints_json)
+    owned_fp_idx = OwnedFingerprintIndex(
+        fp_data.get("makeup") or [],
+        owned_form_ids=owned_mk_ids,
+        owned_base_ids=owned_mk_ids,
+    )
+    mk_gap_win = max(get_tier_config("makeup")["gap_min"], 0.035)
+    for ru, rc, rpath in rem_crops_by_idx:
+        rsn = str(ru.get("reason") or "low_score")
+        bsc = float(ru.get("best_score") or 0.0)
+        drop_it = False
+        if rsn == "ambiguous":
+            gids = [
+                str(c["id"])
+                for c in (ru.get("candidates") or [])
+                if isinstance(c, dict) and c.get("id") and (bsc - float(c.get("score") or 0.0)) <= mk_gap_win + 1e-6
+            ]
+            if gids and all(g in owned_mk_ids for g in gids):
+                drop_it = True
+        if not drop_it and rsn != "manually_removed" and rc is not None:
+            if owned_fp_idx.find_matching_owned(rc) is not None:
+                drop_it = True
+        if drop_it:
+            if rpath is not None:
+                try:
+                    rpath.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            continue
+        remaining_items.append(ru)
 
     if newly_matched > 0:
         result_list = sorted(

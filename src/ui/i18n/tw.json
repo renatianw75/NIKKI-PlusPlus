@@ -1171,5 +1171,18 @@
   "service.no_license": "找不到 LICENSE 檔案",
   "service.third_party_title": "第三方資料來源與版權聲明（THIRD_PARTY_NOTICES.md）",
   "service.loading_third_party": "正在載入第三方聲明…",
-  "service.no_third_party": "找不到 THIRD_PARTY_NOTICES.md 檔案"
+  "service.no_third_party": "找不到 THIRD_PARTY_NOTICES.md 檔案",
+  "code_helper.dye_areas": "區域 {areas}",
+  "code_helper.dye_swatch_parens": "{label}（{area}）",
+  "oc.dye_role_hair_main": "主髮色",
+  "oc.dye_role_hair_sub": "漸層副色",
+  "oc.dye_role_fx": "特效調色",
+  "oc.dye_role_ext": "擴充區{ftag}",
+  "unmatched.reason_short_order": "順序衝突",
+  "unmatched.reason_desc_order": "原因：品質排序下該候選項與目前序列位置衝突且視覺分差不足，已依順序重排候選供確認。",
+  "ball_cap.confirm_sort_label": "遊戲排序",
+  "ball_cap.sort_quality": "品質",
+  "ball_cap.sort_time": "取得時間",
+  "ball_cap.sort_other": "等級/不確定",
+  "ball_cap.confirm_sort_hint": "僅確認選擇「品質」時啟用序列對齊校驗；其他或不確定則關閉。"
 }

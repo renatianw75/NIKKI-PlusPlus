@@ -26,5 +26,6 @@ exports/
 **/data/warehouse.json
 **/data/unmatched.json
 **/data/unmatched_makeups.json
+**/data/card_fingerprints.json
 **/assets/custom_*
 *.lnk

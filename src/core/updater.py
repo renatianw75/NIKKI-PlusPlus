@@ -33,7 +33,7 @@ from typing import Any, Callable
 from .i18n import t_ui
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -291,6 +291,7 @@ PERSONAL_RELATIVE_FILES: tuple[str, ...] = (
     "data/account_prefs.json",
     "data/manual_overrides.json",
     "data/record_checklist.json",
+    "data/card_fingerprints.json",
     "app_settings.json",
     "appearance_config.json",
     "recorder_config.json",
@@ -802,6 +803,7 @@ def _collect_personal_files(base_dir: Path) -> list[tuple[str, Path]]:
         "account_prefs.json",
         "manual_overrides.json",
         "record_checklist.json",
+        "card_fingerprints.json",
     }
     if accounts_dir.is_dir():
         for acc_p in sorted(accounts_dir.iterdir()):
@@ -830,6 +832,7 @@ ACCOUNT_PERSONAL_FILES: tuple[str, ...] = (
     "account_prefs.json",
     "manual_overrides.json",
     "record_checklist.json",
+    "card_fingerprints.json",
 )
 _ACCOUNT_PERSONAL_SET: frozenset[str] = frozenset(ACCOUNT_PERSONAL_FILES)
 
@@ -866,6 +869,7 @@ def _collect_account_files(account_id: str | None = None) -> tuple[dict[str, Any
         ("account_prefs.json", ap.account_prefs_json),
         ("manual_overrides.json", ap.manual_overrides_json),
         ("record_checklist.json", ap.record_checklist_json),
+        ("card_fingerprints.json", ap.card_fingerprints_json),
     ]
     found = [(fn, p) for fn, p in mapping if p.is_file()]
     return acc, found
@@ -951,6 +955,7 @@ def _is_allowed_personal_member(norm_rel: str) -> bool:
             "account_prefs.json",
             "manual_overrides.json",
             "record_checklist.json",
+            "card_fingerprints.json",
         }:
             return True
     if norm_rel.startswith("assets/custom_") and "/" not in norm_rel[len("assets/"):]:
@@ -1096,6 +1101,7 @@ def import_personal_data(zip_path: Path, base_dir: Path | None = None) -> dict[s
         "account_prefs.json": ap.account_prefs_json,
         "manual_overrides.json": ap.manual_overrides_json,
         "record_checklist.json": ap.record_checklist_json,
+        "card_fingerprints.json": ap.card_fingerprints_json,
     }
 
     restored: list[str] = []
