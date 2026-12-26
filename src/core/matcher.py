@@ -162,9 +162,9 @@ MANUAL_OVERRIDE_THRESHOLD = 0.90
 
 def get_category_tier(category: str = "") -> str:
     cat = str(category or "").strip()
-    if cat.startswith("饰品"):
+    if cat.startswith("饰品") or cat.lower() == "accessory":
         return "accessory"
-    if cat in ("底妆", "眉妆", "睫毛", "美瞳", "唇妆") or cat.startswith("妆容"):
+    if cat in ("底妆", "眉妆", "睫毛", "美瞳", "唇妆") or cat.startswith("妆容") or cat.lower() == "makeup":
         return "makeup"
     return "large"
 
@@ -1571,7 +1571,7 @@ def match_single_card_detailed(
                                 if ids[gid] == fn_top_iid:
                                     fi = idx_in_fam
                                     break
-                            top_fam_sc = max(top_fam_sc, fn_top_sc)
+                            top_fam_sc = fn_top_sc
                             fam_second = fn_sec_sc
                             base_score = fn_base_sc
                             used_native = True
@@ -1579,7 +1579,7 @@ def match_single_card_detailed(
                     pass
             if top_fam_sc >= best_score - 0.015:
                 best_global = int(fam_arr[fi])
-                best_score = max(best_score, top_fam_sc)
+                best_score = top_fam_sc
             for idx_in_fam, gid in enumerate(fam_gids):
                 cand_score_map[gid] = max(cand_score_map.get(gid, -1.0), float(fam_scores[idx_in_fam]))
 
@@ -1948,6 +1948,8 @@ def _read_session_sort_mode(session_dir: Path | None) -> str:
     try:
         meta = json.loads(meta_p.read_text(encoding="utf-8"))
         if isinstance(meta, dict):
+            if meta.get("incremental"):
+                return "other"
             sm = str(meta.get("sort_mode") or "other").strip().lower()
             return sm if sm in ("quality", "time", "other") else "other"
     except Exception:

@@ -114,6 +114,8 @@ def _read_makeup_session_sort_mode(session_dir: Path | None) -> str:
     try:
         meta = json.loads(meta_p.read_text(encoding="utf-8"))
         if isinstance(meta, dict):
+            if meta.get("incremental"):
+                return "other"
             sm = str(meta.get("sort_mode") or "other").strip().lower()
             return sm if sm in ("quality", "time", "other") else "other"
     except Exception:
