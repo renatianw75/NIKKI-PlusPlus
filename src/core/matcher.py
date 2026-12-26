@@ -205,7 +205,8 @@ def _get_native_masks(sz: int) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray
 
 _RGBA_NATIVE_LOCK = threading.Lock()
 _RGBA_NATIVE_CACHE: OrderedDict[tuple[str, str, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = OrderedDict()
-_RGBA_NATIVE_MAX = 384
+# 128 条上限：256px RGBA 单条约 0.6MB（另含 Lab/掩码数组），128 条约百 MB 量级，低内存机器更稳；384 条曾达两三百 MB。
+_RGBA_NATIVE_MAX = 128
 _RGBA_NATIVE_MISSING_LOGGED: set[tuple[str, str]] = set()
 
 
@@ -1423,7 +1424,7 @@ def match_single_card_detailed(
                 bid for bid, _ in sorted(fam_best_s1.items(), key=lambda kv: kv[1], reverse=True)[:5]
             ]
 
-            # 2. 收集 Top 5 家族代表形态（每家族原色保底 + 粗排最高变体，最多 3 个/家族，共 <=15 个）
+            # 2. 收集 Top 5 家族代表形态（每家族原色保底 + 粗排最高变体，最多 5 个/家族，共 <=25 个）
             id_to_gid_local: dict[str, int] = {}
             cand_iids_nat: list[str] = []
             fallback_s1: dict[str, float] = {}
@@ -1431,10 +1432,10 @@ def match_single_card_detailed(
             for bid in top5_fams:
                 fgids = family_map.get(bid) or []
                 fgids_by_sc = sorted(fgids, key=lambda g: cand_score_map.get(g, -1.0), reverse=True)
-                picked_f: list[int] = list(fgids_by_sc[:3])
+                picked_f: list[int] = list(fgids_by_sc[:5])
                 for g in fgids:
                     if ids[g] == bid and g not in picked_f:
-                        if len(picked_f) >= 3:
+                        if len(picked_f) >= 5:
                             picked_f[-1] = g
                         else:
                             picked_f.append(g)
@@ -3633,6 +3634,8 @@ class StreamingMatcher:
 
         page_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         page_unmatched: list[dict[str, Any]] = []
+        page_owned_fp: list[dict[str, Any]] = []
+        _owned_fp_seen: set[str] = set()
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
         card_owned_flags: list[bool] = []
@@ -3751,6 +3754,12 @@ class StreamingMatcher:
                 )
                 if not ambiguous_new_variant:
                     card_owned_flags.append(True)
+                    # 增量补指纹：已拥有件顺手存图片指纹（每形态每页至多一条，upsert 去重）
+                    if chosen_iid not in _owned_fp_seen:
+                        _owned_fp_seen.add(chosen_iid)
+                        page_owned_fp.append(
+                            {"base_id": base_id, "matched_form_id": chosen_iid, "crop": crop, "source": "auto"}
+                        )
                     if best_score >= 0.72:
                         strong_owned_hits.add(chosen_iid)
                     elif best_score >= 0.64:
@@ -3794,6 +3803,7 @@ class StreamingMatcher:
                     "scanned": scanned,
                     "matches": page_matches,
                     "unmatched": page_unmatched,
+                    "owned_fp_records": page_owned_fp,
                 }
             )
         return hit_existing
@@ -3853,12 +3863,14 @@ class StreamingMatcher:
                         "scanned": int(pg_res.get("scanned") or 0),
                         "matches": list(pg_res.get("matches") or []),
                         "unmatched": list(pg_res.get("unmatched") or []),
+                        "owned_fp_records": list(pg_res.get("owned_fp_records") or []),
                     }
                 else:
                     grp["pages"] += int(pg_res.get("pages") or 1)
                     grp["scanned"] += int(pg_res.get("scanned") or 0)
                     grp["matches"].extend(pg_res.get("matches") or [])
                     grp["unmatched"].extend(pg_res.get("unmatched") or [])
+                    grp.setdefault("owned_fp_records", []).extend(pg_res.get("owned_fp_records") or [])
             for grp_fres in grouped_inc.values():
                 out_inc, rstats = _review_and_repair_folder_result(
                     grp_fres,
@@ -3921,6 +3933,8 @@ class StreamingMatcher:
             fp_records_out=accepted_fp_records,
         )
 
+        for _grp in folder_results:
+            accepted_fp_records.extend(_grp.get("owned_fp_records") or [])
         _reconcile_wardrobe_invariants(account_items, self._clothes_by_id, matched_icon_ids)
         if prev_evo_by_id or prev_glow_by_id:
             for bid, entry in account_items.items():

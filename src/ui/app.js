@@ -6987,7 +6987,7 @@
           state.service.changelogHistory = String(res.changelog_history || '');
           state.service.license = String(res.license || '');
           state.service.thirdPartyNotices = String(res.third_party_notices || '');
-          state.service.appVersion = String(res.app_version || '1.3.1');
+          state.service.appVersion = String(res.app_version || '');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -7479,7 +7479,7 @@
         switchNav('home');
       }
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.3.1';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');

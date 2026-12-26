@@ -5,8 +5,8 @@ NIKKI++ 品质排序序列对齐模块 (core/sequence_align.py)
 - 品质排序完整键为：星级降序、同星级基础件 ID 升序，即 (-rarity, int(base_id))；
 - 同基础件的原色 / 焕新 / 进化形态共享相同排序键，相邻排布且不推进锚点；
 - 开录前仅在明确确认为「品质」排序时启用；确认不了或选择获取时间/等级时整体关闭，绝不猜测；
-- 每分区开头不加约束（避开新件置顶段），录到连续 16 张符合排序规矩的识别卡后才激活；
-  若整区凑不齐连续 16 张合规，整区不启用并记日志；
+- 每分区开头不加约束（避开新件置顶段），录到连续 12 张符合排序规矩的识别卡后才激活；
+  若整区凑不齐连续 12 张合规，整区不启用并记日志；
 - 软约束而非硬黑名单：顺序冲突时对落后于锚点的候选施加校准罚分并重排；
   冲突 + 低分差 → 进未匹配（候选按顺序约束重排）；
   冲突 + 高分差 → 不拒绝、不推进锚点、记冲突日志；
@@ -20,7 +20,7 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 # 默认参数（由 tools/eval_matcher.py & 回放实验拟合标定，支持参数显式覆盖）
-DEFAULT_WARMUP_RUN_LEN = 16
+DEFAULT_WARMUP_RUN_LEN = 12
 DEFAULT_PENALTY_SAME_RARITY = 0.12
 DEFAULT_PENALTY_HIGHER_RARITY = 0.18
 DEFAULT_HIGH_CONF_SCORE = 0.80
@@ -177,7 +177,7 @@ class QualitySequenceAligner:
     ) -> dict[str, Any]:
         """
         在基础三道闸视觉识别之后执行顺序约束判定：
-        - 未启用或仍在 16 张预热期：不约束，原样返回；
+        - 未启用或仍在 12 张预热期：不约束，原样返回；
         - 激活后若视觉 Top1 与当前锚点冲突：
             * 冲突 + 高分差（或手动 assign 最高置信件）→ 不拒绝、不推进锚点、记冲突日志；
             * 冲突 + 低分差 → 拒收进未匹配（reason='order_conflict'），候选按顺序约束重排，记冲突日志；
@@ -283,7 +283,7 @@ class QualitySequenceAligner:
     ) -> None:
         """
         记录一张通过视觉闸门被接受的卡片，用于预热计数与锚点推进：
-        - 预热期：连续 16 张符合品质排序规矩后启用约束，避开开头 4~5 件新件置顶段；
+        - 预热期：连续 12 张符合品质排序规矩后启用约束，避开开头 4~5 件新件置顶段；
         - 激活期：仅高置信卡或手动 assign 确认过的件推进锚点，同基础件的原色/焕新/进化不推进锚点。
         """
         if not self.enabled:
@@ -325,15 +325,13 @@ class QualitySequenceAligner:
             if self._warmup_streak > self._max_streak:
                 self._max_streak = self._warmup_streak
 
-            if self._warmup_streak >= self.warmup_run_len:
+            # 锚点只能由高置信卡（score>=0.80 且 gap>=0.05 或 assign 件）设定；
+            # 12 张内无高置信则推迟激活继续等，绝不回退用第 12 张低置信卡当锚点。
+            if self._warmup_streak >= self.warmup_run_len and self._warmup_anchor_key is not None:
                 self.active = True
                 self.stats["activated"] = 1
-                if self._warmup_anchor_key is not None:
-                    self.anchor_key = self._warmup_anchor_key
-                    self.anchor_base_id = self._warmup_anchor_base
-                else:
-                    self.anchor_key = self._warmup_prev_key
-                    self.anchor_base_id = self._warmup_prev_base
+                self.anchor_key = self._warmup_anchor_key
+                self.anchor_base_id = self._warmup_anchor_base
                 logger.info(
                     "seq_align activated: section=%s after_accepted=%d streak=%d anchor_id=%s",
                     self.section,
@@ -360,7 +358,7 @@ class QualitySequenceAligner:
             self.stats["anchor_advances"] += 1
 
     def finalize_summary(self) -> dict[str, Any]:
-        """分区结束时输出可复盘摘要；若启用但未满 16 张连续合规，记日志说明整区未启用。"""
+        """分区结束时输出可复盘摘要；若启用但未满 12 张连续合规，记日志说明整区未启用。"""
         if self.enabled and not self.active:
             logger.info(
                 "seq_align not activated (disabled for section): section=%s max_streak=%d/%d accepted=%d",

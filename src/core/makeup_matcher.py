@@ -42,6 +42,7 @@ from .matcher import (
     slice_cards_from_page,
 )
 from .accounts import get_account_paths
+from .overrides import load_manual_overrides, match_override_entry, release_override_on_accept
 from .i18n import t_ui
 from .image_pack import list_image_stems, open_pil_image
 from .paths import (
@@ -526,6 +527,8 @@ def _export_makeup_results(
             if isinstance(item, dict) and item.get("id"):
                 account_items[str(item["id"])] = dict(item)
     prev_cnt = len(account_items)
+    mk_override_entries = load_manual_overrides(ap.manual_overrides_json).get("entries") or []
+    mk_released: set[str] = set()
     raw_unmatched: list[dict[str, Any]] = []
     total_scanned = 0
     accepted_fp_records: list[dict[str, Any]] = []
@@ -539,6 +542,7 @@ def _export_makeup_results(
             seq_logs.append(fres["seq_align"])
         total_scanned += fres["scanned"]
         raw_unmatched.extend(fres["unmatched"])
+        accepted_fp_records.extend(fres.get("owned_fp_records") or [])
         for m_item in fres["matches"]:
             if len(m_item) >= 3:
                 mid, sc, m_crop = str(m_item[0]), float(m_item[1]), m_item[2]
@@ -548,6 +552,26 @@ def _export_makeup_results(
             if not info:
                 continue
             prev = account_items.get(mid)
+            # 手动修正记忆闸（与服装一致阈值 0.90）：手动删过的妆容低分重扫进未匹配待确认，不自动复活
+            if prev is None and match_override_entry(mk_override_entries, mid, kind="makeup") is not None:
+                if sc >= 0.90:
+                    mk_released.add(mid)
+                else:
+                    raw_unmatched.append(
+                        {
+                            "crop": m_crop,
+                            "q_vec": None,
+                            "source_folder": str(fres.get("cat_label") or fres.get("detected_cat") or ""),
+                            "detected_category": str(info.get("category_name") or ""),
+                            "source_page": "",
+                            "reason": "manually_removed",
+                            "candidates": [{"id": mid, "base_id": mid, "score": round(sc, 4), "category": str(info.get("category_name") or "")}],
+                            "best_guess_id": mid,
+                            "best_guess_category": str(info.get("category_name") or ""),
+                            "best_score": round(sc, 4),
+                        }
+                    ) if m_crop is not None else None
+                    continue
             if prev is None:
                 entry = dict(info)
                 entry["owned"] = True
@@ -575,6 +599,8 @@ def _export_makeup_results(
         return None
 
     matched_ids = set(account_items.keys())
+    for _rel_mid in mk_released:
+        release_override_on_accept(ap.manual_overrides_json, _rel_mid, kind="makeup")
     # v1.3.1: 保存自动录入的妆容卡片图片指纹，并构建已拥有件指纹抑制索引（只做抑制，绝不凭指纹加件）
     if accepted_fp_records:
         try:
@@ -1222,6 +1248,8 @@ class StreamingMakeupMatcher:
 
         matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
+        owned_fp_records: list[dict[str, Any]] = []
+        _owned_fp_seen: set[str] = set()
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
         card_owned_flags: list[bool] = []
@@ -1276,6 +1304,11 @@ class StreamingMakeupMatcher:
             if mk_passed:
                 if mid in self._existing_ids:
                     card_owned_flags.append(True)
+                    if mid not in _owned_fp_seen:
+                        _owned_fp_seen.add(mid)
+                        owned_fp_records.append(
+                            {"base_id": mid, "matched_form_id": mid, "form_ids": [mid], "crop": crop, "source": "auto"}
+                        )
                     if bs >= 0.72:
                         strong_owned_hits.add(mid)
                     elif bs >= 0.64:
@@ -1306,7 +1339,7 @@ class StreamingMakeupMatcher:
         self._inc_prev_vecs[cat_name] = cur_vecs
         with self._lock:
             self._inc_page_results.append(
-                {"scanned": scanned, "matches": matches, "unmatched": unmatched}
+                {"scanned": scanned, "matches": matches, "unmatched": unmatched, "owned_fp_records": owned_fp_records}
             )
         return hit_existing
 

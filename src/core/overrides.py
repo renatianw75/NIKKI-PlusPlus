@@ -87,8 +87,10 @@ def load_manual_overrides(path: Path) -> dict[str, Any]:
                 sc_rem = round(float(e.get("score_at_removal", 0.0) or 0.0), 4)
             except (TypeError, ValueError):
                 sc_rem = 0.0
+            kind = "makeup" if str(e.get("kind") or "").strip() == "makeup" else "cloth"
             cleaned.append(
                 {
+                    "kind": kind,
                     "base_id": bid,
                     "form_id": fid,
                     "scope": scope,
@@ -223,18 +225,61 @@ def sync_overrides_from_manual_edit(
     return data
 
 
+def sync_makeup_override_from_manual_edit(
+    path: Path,
+    makeup_id: str,
+    prev_entry: dict[str, Any] | None,
+    new_owned: bool,
+) -> dict[str, Any]:
+    """妆容手动删除/勾回时同步待确认名单（与服装 scope=item 同粒度，kind=makeup 区分）。"""
+    bid = str(makeup_id or "").strip()
+    if not bid:
+        return load_manual_overrides(path)
+    data = load_manual_overrides(path)
+    entries: list[dict[str, Any]] = list(data["entries"])
+    prev_owned = prev_entry is not None
+    if prev_owned and not new_owned:
+        entries = [
+            e for e in entries
+            if not (e["base_id"] == bid and str(e.get("kind") or "") == "makeup")
+        ]
+        entries.append(
+            {
+                "kind": "makeup",
+                "base_id": bid,
+                "form_id": None,
+                "scope": "item",
+                "evo_stage": 0,
+                "removed_at": _now_iso(),
+                "score_at_removal": round(float(prev_entry.get("max_score", 0.0) or 0.0), 4) if prev_entry else 0.0,
+            }
+        )
+    elif new_owned:
+        entries = [
+            e for e in entries
+            if not (e["base_id"] == bid and str(e.get("kind") or "") == "makeup" and e.get("scope") == "item")
+        ]
+    data["entries"] = entries
+    save_manual_overrides(path, data)
+    return data
+
+
 def match_override_entry(
     entries: list[dict[str, Any]],
     base_id: str,
     is_glow: bool = False,
     evo_stage: int = 0,
+    kind: str = "cloth",
 ) -> dict[str, Any] | None:
-    """检查目标部件/形态是否命中待确认名单，返回命中的记录或 None。"""
+    """检查目标部件/形态是否命中待确认名单，返回命中的记录或 None。旧记录无 kind 字段按服装处理。"""
     bid = str(base_id or "").strip()
     if not bid or not entries:
         return None
+    want_kind = "makeup" if kind == "makeup" else "cloth"
     for e in entries:
         if e.get("base_id") != bid:
+            continue
+        if ("makeup" if str(e.get("kind") or "") == "makeup" else "cloth") != want_kind:
             continue
         scope = e.get("scope")
         if scope == "item":
@@ -252,6 +297,7 @@ def release_override_on_accept(
     *,
     glowed_up: bool = False,
     evolution_stage: int = 0,
+    kind: str = "cloth",
 ) -> bool:
     """高分自动接受 / 原件形态成对认到 / 未匹配手动指定候选时，解除对应待确认记录。"""
     bid = str(base_id or "").strip()
@@ -262,8 +308,12 @@ def release_override_on_accept(
     if before == 0:
         return False
     kept: list[dict[str, Any]] = []
+    want_kind = "makeup" if kind == "makeup" else "cloth"
     for e in data["entries"]:
         if e.get("base_id") != bid:
+            kept.append(e)
+            continue
+        if ("makeup" if str(e.get("kind") or "") == "makeup" else "cloth") != want_kind:
             kept.append(e)
             continue
         scope = e.get("scope")
