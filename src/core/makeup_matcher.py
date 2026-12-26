@@ -55,7 +55,7 @@ from .paths import (
     UNMATCHED_MAKEUPS_DIR,
     UNMATCHED_MAKEUPS_JSON,
 )
-from .sequence_align import QualitySequenceAligner, make_makeup_sort_key
+from .sequence_align import MAKEUP_WARMUP_RUN_LEN, QualitySequenceAligner, make_makeup_sort_key
 
 logger = logging.getLogger(__name__)
 
@@ -854,6 +854,7 @@ def run_makeup_match(
             enabled=seq_enabled,
             sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, by_id),
             assigned_base_ids=assigned_mk_ids,
+            warmup_run_len=MAKEUP_WARMUP_RUN_LEN,
         )
         matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
@@ -1082,6 +1083,7 @@ class StreamingMakeupMatcher:
             enabled=seq_enabled,
             sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, self._by_id),
             assigned_base_ids=self._assigned_mk_ids,
+            warmup_run_len=MAKEUP_WARMUP_RUN_LEN,
         )
         matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
@@ -1163,6 +1165,7 @@ class StreamingMakeupMatcher:
                         enabled=seq_enabled,
                         sort_key_fn=lambda mid_k: make_makeup_sort_key(mid_k, self._by_id),
                         assigned_base_ids=self._assigned_mk_ids,
+                        warmup_run_len=MAKEUP_WARMUP_RUN_LEN,
                     )
                     for crop in crops:
                         c48 = _card_to_48(crop)
