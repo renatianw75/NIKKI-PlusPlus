@@ -1,0 +1,57 @@
+# nikki++ wincheng 云端打包流水线
+#
+# 【给 AI 的说明，先读这段】
+# 这条流水线只在用户明确说「走流水线打包 / 云端打包」时才用。
+# 用户没说时，默认仍是本地打包，不要因为仓库里有这个文件就改走云端，
+# 也不要自行触发、自行改它。触发方式只有手动 Run workflow，没有自动触发。
+#
+# 作用：在 GitHub 的 Windows 机器上打 wincheng（exe + ui + service + assets，
+# 不带 _internal，遵守 RELEASE_RULES.md），压缩成 wincheng.zip 并上传为
+# Actions 产物（保留 7 天），供 Muse 拉取审查、核哈希后再走 S3 传 R2。
+# 它不发版、不改更新清单、不动 winshu 与完整包（数据不在本体仓库）。
+name: build-wincheng
+
+on:
+  workflow_dispatch:   # 仅手动触发，无 tag/push 自动触发
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pillow numpy pywebview
+        # 依赖与版本以本地打包环境为准，首次测试构建后对产物清单修正并锁版本。
+
+      - name: PyInstaller 打包
+        run: >
+          pyinstaller --noconfirm --windowed --name "NIKKI++"
+          --icon src/assets/app_icon.ico
+          src/app.py
+        # 参数以本地 AI 本机打包命令为准，首次测试构建后对齐。
+
+      - name: 组装并压缩 wincheng（不带 _internal）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force wincheng | Out-Null
+          Copy-Item "dist/NIKKI++/NIKKI++.exe" wincheng/
+          Copy-Item -Recurse src/ui wincheng/ui
+          Copy-Item -Recurse src/service wincheng/service
+          Copy-Item -Recurse src/assets wincheng/assets
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md wincheng/
+          Compress-Archive -Path wincheng/* -DestinationPath wincheng.zip
+          Get-FileHash wincheng.zip -Algorithm SHA256
+
+      - name: 上传产物（供拉取审查，不直接发版）
+        uses: actions/upload-artifact@v4
+        with:
+          name: wincheng
+          path: wincheng.zip
+          retention-days: 7
