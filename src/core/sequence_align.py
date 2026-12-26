@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 # 默认参数（由 tools/eval_matcher.py & 回放实验拟合标定，支持参数显式覆盖）
 DEFAULT_WARMUP_RUN_LEN = 12
+MAKEUP_WARMUP_RUN_LEN = 6  # 妆容每类件数少（总库约118/类），预热单独降到6
 DEFAULT_PENALTY_SAME_RARITY = 0.12
 DEFAULT_PENALTY_HIGHER_RARITY = 0.18
 DEFAULT_HIGH_CONF_SCORE = 0.80
