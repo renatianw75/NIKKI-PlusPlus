@@ -566,10 +566,10 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                             }
                         )
                     if isinstance(hair_mode, int) and hair_mode > 1:
-                        _add_note(item_id, "双色渐变/挑染模式")
+                        _add_note(item_id, t_ui("oc.dye_note_hair_gradient"))
                     rough = core.get("RoughnessOffset")
                     if isinstance(rough, (int, float)) and abs(float(rough)) > 1e-4:
-                        _add_note(item_id, f"发丝光泽偏移 {float(rough):+.2f}")
+                        _add_note(item_id, t_ui("oc.dye_note_hair_roughness", v=f"{float(rough):+.2f}"))
                 elif ftag == 7:
                     special_by_item[item_id] = True
                     added = _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, t_ui("oc.dye_role_fx"))
@@ -579,13 +579,13 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                     _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, t_ui("oc.dye_role_ext", ftag=ftag))
                     tex_id = core.get("TextureID") or core.get("texture_id")
                     if tex_id is not None and str(tex_id) != "0":
-                        _add_note(item_id, f"织纹图案 #{tex_id}")
+                        _add_note(item_id, t_ui("oc.dye_note_texture", id=tex_id))
                     tiling = core.get("Tiling") or core.get("tiling")
                     if isinstance(tiling, (int, float)) and abs(float(tiling) - 1.0) > 1e-3:
-                        _add_note(item_id, f"图案缩放 {float(tiling):.2f}")
+                        _add_note(item_id, t_ui("oc.dye_note_tiling", v=f"{float(tiling):.2f}"))
                     rough = core.get("RoughnessOffset")
                     if isinstance(rough, (int, float)) and abs(float(rough)) > 1e-4:
-                        _add_note(item_id, f"光泽偏移 {float(rough):+.2f}")
+                        _add_note(item_id, t_ui("oc.dye_note_roughness", v=f"{float(rough):+.2f}"))
 
     # 2. 兼容历史 clothes[].diy 格式
     clothes_list = root.get("clothes") or (data.get("clothes") if isinstance(data, dict) else None)

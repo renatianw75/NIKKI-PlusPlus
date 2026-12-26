@@ -136,6 +136,7 @@ from core.overrides import (
     load_manual_overrides,
     release_override_on_accept,
     remove_override_entry,
+    sync_makeup_override_from_manual_edit,
     sync_overrides_from_manual_edit,
     update_checklist_section,
 )
@@ -4374,6 +4375,7 @@ class Nikki5App:
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
                 account_items[mid] = entry
+                sync_makeup_override_from_manual_edit(ap.manual_overrides_json, mid, None, True)
                 if target_fp_b64:
                     try:
                         upsert_fingerprints(
@@ -5358,8 +5360,10 @@ class Nikki5App:
                 return {"ok": False, "error": t_ui("err.mk_not_in_catalog")}
             ap = get_account_paths()
             account_items = self._load_makeups_dict(ap)
+            prev_mk_entry = account_items.get(mid)
             if not owned:
                 account_items.pop(mid, None)
+                sync_makeup_override_from_manual_edit(ap.manual_overrides_json, mid, prev_mk_entry, False)
                 prune_fingerprints_for_item(ap.card_fingerprints_json, "makeup", mid, None)
                 loc = get_item_locale_manager()
                 disp_nm = loc.makeup_name(mid, self.effective_item_lang(), str(mk_info.get("name") or mid))
@@ -5369,6 +5373,7 @@ class Nikki5App:
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
                 account_items[mid] = entry
+                sync_makeup_override_from_manual_edit(ap.manual_overrides_json, mid, prev_mk_entry, True)
                 loc = get_item_locale_manager()
                 disp_nm = loc.makeup_name(mid, self.effective_item_lang(), str(mk_info.get("name") or mid))
                 msg = t_ui("manual.msg_saved_status", name=disp_nm)
