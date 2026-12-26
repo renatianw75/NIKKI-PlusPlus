@@ -1171,5 +1171,18 @@
   "service.no_license": "LICENSE ファイルが見つかりません",
   "service.third_party_title": "サードパーティ通知・クレジット（THIRD_PARTY_NOTICES.md）",
   "service.loading_third_party": "サードパーティ通知を読み込み中…",
-  "service.no_third_party": "THIRD_PARTY_NOTICES.md ファイルが見つかりません"
+  "service.no_third_party": "THIRD_PARTY_NOTICES.md ファイルが見つかりません",
+  "code_helper.dye_areas": "エリア {areas}",
+  "code_helper.dye_swatch_parens": "{label}（{area}）",
+  "oc.dye_role_hair_main": "メイン髪色",
+  "oc.dye_role_hair_sub": "グラデ副色",
+  "oc.dye_role_fx": "エフェクト色",
+  "oc.dye_role_ext": "拡張{ftag}",
+  "unmatched.reason_short_order": "並び順不一致",
+  "unmatched.reason_desc_order": "理由：レアリティ順の並びと一致せずスコア差も小さいため保留しました。並び順に沿って候補を並べ替えています。",
+  "ball_cap.confirm_sort_label": "ゲーム内並び順",
+  "ball_cap.sort_quality": "レアリティ",
+  "ball_cap.sort_time": "入手順",
+  "ball_cap.sort_other": "レベル/不明",
+  "ball_cap.confirm_sort_hint": "「レアリティ」確認時のみ並び順チェックを有効化します（その他・不明では無効）。"
 }

@@ -1171,5 +1171,18 @@
   "service.no_license": "未找到 LICENSE 文件",
   "service.third_party_title": "第三方数据来源与版权声明（THIRD_PARTY_NOTICES.md）",
   "service.loading_third_party": "正在加载第三方声明…",
-  "service.no_third_party": "未找到 THIRD_PARTY_NOTICES.md 文件"
+  "service.no_third_party": "未找到 THIRD_PARTY_NOTICES.md 文件",
+  "code_helper.dye_areas": "区域 {areas}",
+  "code_helper.dye_swatch_parens": "{label}（{area}）",
+  "oc.dye_role_hair_main": "主发色",
+  "oc.dye_role_hair_sub": "渐变副色",
+  "oc.dye_role_fx": "特效调色",
+  "oc.dye_role_ext": "扩展区{ftag}",
+  "unmatched.reason_short_order": "顺序冲突",
+  "unmatched.reason_desc_order": "原因：品质排序下该候选项与当前序列位置冲突且视觉分差不足，已按顺序重排候选供确认。",
+  "ball_cap.confirm_sort_label": "游戏排序",
+  "ball_cap.sort_quality": "品质",
+  "ball_cap.sort_time": "获取时间",
+  "ball_cap.sort_other": "等级/不确定",
+  "ball_cap.confirm_sort_hint": "仅确认选择「品质」时启用序列对齐校验；其他或不确定则关闭。"
 }

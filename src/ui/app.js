@@ -1628,6 +1628,7 @@
     if (r === 'ambiguous') return t('unmatched.reason_short_ambiguous');
     if (r === 'orphan_variant') return t('unmatched.reason_short_orphan');
     if (r === 'manually_removed') return t('unmatched.reason_short_override');
+    if (r === 'order_conflict') return t('unmatched.reason_short_order');
     return t('unmatched.reason_short_low');
   }
 
@@ -1636,6 +1637,7 @@
     if (r === 'ambiguous') return t('unmatched.reason_desc_ambiguous');
     if (r === 'orphan_variant') return t('unmatched.reason_desc_orphan');
     if (r === 'manually_removed') return t('unmatched.reason_desc_override');
+    if (r === 'order_conflict') return t('unmatched.reason_desc_order');
     return t('unmatched.reason_desc_low');
   }
 
@@ -3830,12 +3832,19 @@
           ? `<span class="hover-dye-tier ${g.unlocked === true ? 'is-ok' : (g.unlocked === false ? 'is-lock' : '')}">${escapeHtml(g.tier_label)}</span>`
           : '';
         const swatchesHtml = (g.swatches || []).map((sw) => {
-          const slotTxt = sw.slot !== null && sw.slot !== undefined ? `${escapeHtml(t('code_helper.slot_num', { n: sw.slot }))}` : t('code_helper.customized');
+          const slotTxt = sw.slot !== null && sw.slot !== undefined ? String(t('code_helper.slot_num', { n: sw.slot })) : t('code_helper.customized');
           const rolePrefix = sw.role ? `${sw.role} ` : '';
+          const areasArr = Array.isArray(sw.areas) ? sw.areas : [];
+          const areaTxt = areasArr.length
+            ? t('code_helper.dye_areas', { areas: areasArr.join('/') })
+            : String(sw.area_text || '');
+          const swatchLabel = areaTxt
+            ? t('code_helper.dye_swatch_parens', { label: `${rolePrefix}${slotTxt}`, area: areaTxt })
+            : `${rolePrefix}${slotTxt}`;
           return `
             <span class="hover-swatch-item">
               <i class="hover-swatch-dot" style="background:${safeHexColor(sw.hex)};"></i>
-              <span>${escapeHtml(rolePrefix)}${escapeHtml(slotTxt)}（${escapeHtml(sw.area_text)}）</span>
+              <span class="hover-swatch-text">${escapeHtml(swatchLabel)}</span>
             </span>
           `;
         }).join('');
@@ -6978,7 +6987,7 @@
           state.service.changelogHistory = String(res.changelog_history || '');
           state.service.license = String(res.license || '');
           state.service.thirdPartyNotices = String(res.third_party_notices || '');
-          state.service.appVersion = String(res.app_version || '1.3.0');
+          state.service.appVersion = String(res.app_version || '1.3.1');
           state.service.contacts = Array.isArray(res.contacts) ? res.contacts : [];
           loaded = true;
         }
@@ -7470,7 +7479,7 @@
         switchNav('home');
       }
       await loadUpdateStatus(false, false);
-      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.3.0';
+      const curVer = (state.updateStatus && state.updateStatus.app_version) || state.service.appVersion || '1.3.1';
       const pendingSteps = [];
       if (!(appSettings && appSettings.ack_privacy_notice_forever)) {
         pendingSteps.push('privacy_notice');

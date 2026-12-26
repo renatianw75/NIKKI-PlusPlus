@@ -1,3 +1,7 @@
+v1.3.1 Release Notes:
+1. Capture & Matching Improvements: Improved recognition accuracy for clothing and makeup, and refined unmatched item deduplication so already confirmed items stop reappearing.
+2. Dyeing Display Improvements: Fixed dyeing area numbering in outfit codes and now display all areas using the same color in full, making dyeing schemes easier to recreate.
+
 v1.3.0 Release Notes:
 1. Upgraded Recognition & False-Positive Fixes: Added 128px cross-family reranking, ambiguous-score gap gating, orphan glow-up/evolution protection (no auto-created base items), per-account manual-removal memory, Top 5 one-click unmatched candidates, and variant-name search.
 2. Removed Global Capture for Unified Single-Section Auto-Detect: Removed sidebar auto-scrolling and merged clothing & makeup capture into one floating-ball button with a Full/Update toggle below, and automatic section detection on frame 1.

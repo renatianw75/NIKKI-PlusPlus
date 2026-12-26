@@ -120,6 +120,13 @@ from core.matcher import (
     rematch_unmatched,
     run_match,
 )
+from core.fingerprints import (
+    decode_crop_file,
+    encode_card_fingerprint,
+    is_same_card_fingerprint,
+    prune_fingerprints_for_item,
+    upsert_fingerprints,
+)
 from core.overrides import (
     ALL_SECTIONS_ORDER,
     CLOTH_SECTIONS_ORDER,
@@ -4227,6 +4234,17 @@ class Nikki5App:
             if not target:
                 return {"ok": False, "error": t_ui("err.unmatched_missing")}
 
+            fname = str(target.get("file") or "")
+            target_path = safe_child_file(ap.unmatched_dir, fname) if fname else None
+            target_dec = decode_crop_file(target_path)
+            target_fp_b64: str | None = None
+            if action == "assign" and target_path is not None and target_path.is_file():
+                try:
+                    with Image.open(target_path) as im_fp:
+                        target_fp_b64 = encode_card_fingerprint(im_fp.convert("RGB"))
+                except Exception:
+                    target_fp_b64 = None
+
             self.store.reload(force=True)
             account_items = self._load_wardrobe_dict(ap)
             loc = get_item_locale_manager()
@@ -4238,9 +4256,11 @@ class Nikki5App:
                 if not base_cloth:
                     return {"ok": False, "error": t_ui("err.cloth_not_in_catalog")}
                 prev_it = account_items.get(cid)
-                glow = bool(payload.get("glowed_up", False)) or (bool(prev_it.get("glowed_up")) if prev_it else False)
+                req_glow = bool(payload.get("glowed_up", False))
+                req_evo = int(payload.get("evolution_stage", 0) or 0)
+                glow = req_glow or (bool(prev_it.get("glowed_up")) if prev_it else False)
                 evo = max(
-                    int(payload.get("evolution_stage", 0) or 0),
+                    req_evo,
                     int(prev_it.get("evolution_stage", 0) or 0) if prev_it else 0,
                 )
                 account_items[cid] = self._normalize_cloth_entry(base_cloth, prev_it, glow, evo)
@@ -4248,13 +4268,58 @@ class Nikki5App:
                 release_override_on_accept(
                     ap.manual_overrides_json, cid, glowed_up=glow, evolution_stage=evo
                 )
+                # v1.3.1: 保存手动 assign 图片指纹与部件形态 ID 全集的对应
+                if target_fp_b64:
+                    assigned_form_id = cid
+                    if req_glow and isinstance(base_cloth.get("glow_up"), dict) and base_cloth["glow_up"].get("id"):
+                        assigned_form_id = str(base_cloth["glow_up"]["id"])
+                    elif req_evo > 0:
+                        for ev in base_cloth.get("evolutions") or []:
+                            if isinstance(ev, dict) and int(ev.get("stage", 0) or 0) == req_evo and ev.get("id"):
+                                assigned_form_id = str(ev["id"])
+                                break
+                    try:
+                        upsert_fingerprints(
+                            ap.card_fingerprints_json,
+                            "cloth",
+                            [
+                                {
+                                    "base_id": cid,
+                                    "matched_form_id": assigned_form_id,
+                                    "form_ids": list(account_items[cid].get("owned_icon_ids") or [cid]),
+                                    "img32": target_fp_b64,
+                                    "source": "assign",
+                                }
+                            ],
+                            form_ids_by_base={cid: list(account_items[cid].get("owned_icon_ids") or [cid])},
+                        )
+                    except Exception:
+                        pass
                 disp_nm = loc.item_name(cid, lang, str(base_cloth.get("name") or cid))
                 msg = t_ui("unmatched.msg_assigned", name=disp_nm)
 
-            rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
-            fname = str(target.get("file") or "")
-            if fname:
-                safe_unlink_under(ap.unmatched_dir, fname)
+            # 按图片指纹连带清同图重复副本（只按图像相似删，绝不按 best_guess 相同整批删）
+            rem_items: list[dict[str, Any]] = []
+            files_to_unlink: list[str] = []
+            for x in u_items:
+                if not isinstance(x, dict):
+                    continue
+                x_uid = str(x.get("id") or "")
+                x_fname = str(x.get("file") or "")
+                if x_uid == uid:
+                    if x_fname:
+                        files_to_unlink.append(x_fname)
+                    continue
+                if target_dec is not None and x_fname:
+                    x_path = safe_child_file(ap.unmatched_dir, x_fname)
+                    x_dec = decode_crop_file(x_path)
+                    if x_dec is not None and is_same_card_fingerprint(target_dec, x_dec, allow_shift=True):
+                        files_to_unlink.append(x_fname)
+                        continue
+                rem_items.append(x)
+
+            for rf in files_to_unlink:
+                safe_unlink_under(ap.unmatched_dir, rf)
             tmp_u = ap.unmatched_json.with_suffix(".tmp")
             tmp_u.write_text(
                 json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
@@ -4284,6 +4349,17 @@ class Nikki5App:
             if not target:
                 return {"ok": False, "error": t_ui("err.unmatched_missing")}
 
+            fname = str(target.get("file") or "")
+            target_path = safe_child_file(ap.unmatched_makeups_dir, fname) if fname else None
+            target_dec = decode_crop_file(target_path)
+            target_fp_b64: str | None = None
+            if action == "assign" and target_path is not None and target_path.is_file():
+                try:
+                    with Image.open(target_path) as im_fp:
+                        target_fp_b64 = encode_card_fingerprint(im_fp.convert("RGB"))
+                except Exception:
+                    target_fp_b64 = None
+
             self.makeup_store.reload(force=True)
             account_items = self._load_makeups_dict(ap)
             loc = get_item_locale_manager()
@@ -4298,13 +4374,47 @@ class Nikki5App:
                 entry["owned"] = True
                 entry["max_score"] = float(entry.get("max_score", 0.0) or 0.0)
                 account_items[mid] = entry
+                if target_fp_b64:
+                    try:
+                        upsert_fingerprints(
+                            ap.card_fingerprints_json,
+                            "makeup",
+                            [
+                                {
+                                    "base_id": mid,
+                                    "matched_form_id": mid,
+                                    "form_ids": [mid],
+                                    "img32": target_fp_b64,
+                                    "source": "assign",
+                                }
+                            ],
+                        )
+                    except Exception:
+                        pass
                 disp_nm = loc.makeup_name(mid, lang, str(mk_info.get("name") or mid))
                 msg = t_ui("unmatched.msg_assigned", name=disp_nm)
 
-            rem_items = [x for x in u_items if not (isinstance(x, dict) and str(x.get("id")) == uid)]
-            fname = str(target.get("file") or "")
-            if fname:
-                safe_unlink_under(ap.unmatched_makeups_dir, fname)
+            rem_items: list[dict[str, Any]] = []
+            files_to_unlink: list[str] = []
+            for x in u_items:
+                if not isinstance(x, dict):
+                    continue
+                x_uid = str(x.get("id") or "")
+                x_fname = str(x.get("file") or "")
+                if x_uid == uid:
+                    if x_fname:
+                        files_to_unlink.append(x_fname)
+                    continue
+                if target_dec is not None and x_fname:
+                    x_path = safe_child_file(ap.unmatched_makeups_dir, x_fname)
+                    x_dec = decode_crop_file(x_path)
+                    if x_dec is not None and is_same_card_fingerprint(target_dec, x_dec, allow_shift=True):
+                        files_to_unlink.append(x_fname)
+                        continue
+                rem_items.append(x)
+
+            for rf in files_to_unlink:
+                safe_unlink_under(ap.unmatched_makeups_dir, rf)
             tmp_u = ap.unmatched_makeups_json.with_suffix(".tmp")
             tmp_u.write_text(
                 json.dumps({"capture_session": prev_session, "count": len(rem_items), "items": rem_items}, ensure_ascii=False, indent=2),
@@ -4697,6 +4807,7 @@ class Nikki5App:
                         sync_overrides_from_manual_edit(
                             ap.manual_overrides_json, base_cloth, prev_it, False, False, 0
                         )
+                        prune_fingerprints_for_item(ap.card_fingerprints_json, "cloth", cid, None)
                         changed += 1
                 else:
                     glow = bool(p.get("glowed_up", False)) and bool(
@@ -4709,6 +4820,12 @@ class Nikki5App:
                     )
                     sync_overrides_from_manual_edit(
                         ap.manual_overrides_json, base_cloth, prev_it, True, glow, evo
+                    )
+                    prune_fingerprints_for_item(
+                        ap.card_fingerprints_json,
+                        "cloth",
+                        cid,
+                        account_items[cid].get("owned_icon_ids") or [cid],
                     )
                     changed += 1
             self._write_wardrobe_files(ap, account_items)
@@ -4745,6 +4862,7 @@ class Nikki5App:
                 sync_overrides_from_manual_edit(
                     ap.manual_overrides_json, base_cloth, prev_entry, False, False, 0
                 )
+                prune_fingerprints_for_item(ap.card_fingerprints_json, "cloth", cid, None)
                 msg = t_ui("manual.msg_set_unowned", name=disp_nm)
             else:
                 account_items[cid] = self._normalize_cloth_entry(
@@ -4752,6 +4870,12 @@ class Nikki5App:
                 )
                 sync_overrides_from_manual_edit(
                     ap.manual_overrides_json, base_cloth, prev_entry, True, glowed_up, evo_stage
+                )
+                prune_fingerprints_for_item(
+                    ap.card_fingerprints_json,
+                    "cloth",
+                    cid,
+                    account_items[cid].get("owned_icon_ids") or [cid],
                 )
                 msg = t_ui("manual.msg_saved_status", name=disp_nm)
             self._write_wardrobe_files(ap, account_items)
@@ -5236,6 +5360,7 @@ class Nikki5App:
             account_items = self._load_makeups_dict(ap)
             if not owned:
                 account_items.pop(mid, None)
+                prune_fingerprints_for_item(ap.card_fingerprints_json, "makeup", mid, None)
                 loc = get_item_locale_manager()
                 disp_nm = loc.makeup_name(mid, self.effective_item_lang(), str(mk_info.get("name") or mid))
                 msg = t_ui("manual.msg_set_unowned", name=disp_nm)
@@ -5600,12 +5725,20 @@ class Nikki5App:
                 lambda _g=gen, _p=pct_c, _t=short_t, _s=sub: self.overlay.ball.update_mini_progress(_p, _t, _s, gen=_g)
             )
 
-    def _on_session_start(self, session_dir: Path, kind: str, category: str, incremental: bool = False) -> None:
+    def _on_session_start(
+        self,
+        session_dir: Path,
+        kind: str,
+        category: str,
+        incremental: bool = False,
+        sort_mode: str = "other",
+    ) -> None:
         gen = self._mini_prog_gen
         self._mini_prog_active = True
         self._active_capture_kind = "makeup" if kind == "makeup" else "cloth"
         self._active_capture_cat = str(category or "")
         self._active_capture_incremental = bool(incremental)
+        eff_sort = str(sort_mode or "other").strip().lower() or "other"
         cat_disp = translate_category_display(
             f"妆容/{category}" if (kind == "makeup" and category and not category.startswith("妆容/")) else category,
             self._get_ui_lang(),
@@ -5618,6 +5751,7 @@ class Nikki5App:
                 on_folder_matched=lambda d, s, cn, _g=gen: self._on_makeup_folder_matched(d, s, cn, gen=_g),
                 max_workers=3,
                 incremental=incremental,
+                sort_mode=eff_sort,
             )
             sm_mk.start()
             self._stream_makeup_matcher = sm_mk
@@ -5646,6 +5780,7 @@ class Nikki5App:
                 on_folder_reviewed=lambda rd, sub, cn, st, _g=gen: self._on_stream_folder_reviewed(rd, sub, cn, st, gen=_g),
                 max_workers=4,
                 incremental=incremental,
+                sort_mode=eff_sort,
             )
             sm.start()
             self._stream_matcher = sm
@@ -6025,7 +6160,7 @@ class Nikki5App:
         def _after_box(area: list[int]) -> None:
             self._probing_region = True
 
-            def _confirm(selected_section: str) -> None:
+            def _confirm(selected_section: str, sort_mode: str = "other") -> None:
                 self._probing_region = False
                 if self.overlay.ball:
                     self.overlay.ball.set_probing_state(False)
@@ -6038,6 +6173,7 @@ class Nikki5App:
                     except Exception:
                         pass
                 is_inc = self.app_settings.get("record_mode") == "incremental"
+                eff_sort = str(sort_mode or "other").strip().lower() or "other"
                 is_mk = sec_clean.startswith("妆容/")
                 self._active_capture_kind = "makeup" if is_mk else "cloth"
                 self._active_capture_cat = sec_clean.split("/", 1)[1] if is_mk else sec_clean
@@ -6064,6 +6200,7 @@ class Nikki5App:
                     incremental=is_inc,
                     expected_section=exp_clean,
                     confirmed_section=sec_clean,
+                    sort_mode=eff_sort,
                     detect_region_cb=detect_single_region_from_image,
                     page_check_cb=self._on_incremental_page if is_inc else None,
                     wait_ready_cb=self._wait_active_stream_ready,
@@ -6116,6 +6253,7 @@ class Nikki5App:
                             detected_ok=det_ok,
                             guess_section=guess_sec,
                             lang=self._get_ui_lang(),
+                            incremental=(self.app_settings.get("record_mode") == "incremental"),
                         )
 
                     self.overlay.post(_show_dlg)

@@ -74,6 +74,7 @@ ACCOUNTS_DIR = DATA_DIR / "accounts"
 ACCOUNT_PREFS_JSON = DATA_DIR / "account_prefs.json"
 MANUAL_OVERRIDES_JSON = DATA_DIR / "manual_overrides.json"
 RECORD_CHECKLIST_JSON = DATA_DIR / "record_checklist.json"
+CARD_FINGERPRINTS_JSON = DATA_DIR / "card_fingerprints.json"
 
 # 服务页面本地可编辑内容目录（教程图片、隐私政策、注意事项、联系方式）
 SERVICE_DIR = ROOT_DIR / "service"

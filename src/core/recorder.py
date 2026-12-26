@@ -500,12 +500,13 @@ class CaptureConfirmDialog(tk.Toplevel):
     def __init__(
         self,
         master: tk.Tk,
-        on_confirm: Callable[[str], None],
+        on_confirm: Callable[..., None],
         on_cancel: Callable[[], None],
         detected_section: str = "",
         detected_ok: bool = False,
         guess_section: str = "",
         lang: str = "zh",
+        incremental: bool = False,
     ) -> None:
         super().__init__(master)
         pal = _ACTIVE_OVERLAY_THEME
@@ -517,6 +518,9 @@ class CaptureConfirmDialog(tk.Toplevel):
         self._detected_key = str(detected_section or "").strip() if self._detected_ok else ""
         self._guess_key = str(guess_section or "").strip()
         self._selected_key = self._detected_key
+        # 默认绝不猜「品质」：更新录入默认获取时间，全新录入默认其他/不确定，必须用户明确点选「品质」才启用序列对齐
+        self._sort_mode = "time" if incremental else "other"
+        self._sort_btns: dict[str, tk.Button] = {}
         self._dropdown_win: tk.Toplevel | None = None
 
         self.overrideredirect(True)
@@ -613,6 +617,47 @@ class CaptureConfirmDialog(tk.Toplevel):
         for w in (self._dd_box, self._dd_val_lbl, self._dd_arrow_lbl):
             w.bind("<Button-1>", self._toggle_dropdown)
 
+        # 游戏排序方式确认行（v1.3.1：仅明确选「品质」时启用序列对齐，不猜）
+        sort_row = tk.Frame(body, bg=pal["bg"])
+        sort_row.pack(fill="x", pady=(0, 6))
+        sort_cap = tk.Label(
+            sort_row,
+            text=_ball_tr(self.lang, "confirm_sort_label"),
+            font=("Microsoft YaHei UI", 9),
+            fg=pal["muted"],
+            bg=pal["bg"],
+            anchor="w",
+        )
+        sort_cap.pack(side="left", padx=(0, 10))
+        sort_btn_box = tk.Frame(sort_row, bg=pal["bg"])
+        sort_btn_box.pack(side="left", fill="x", expand=True)
+        for idx_s, (s_val, s_key) in enumerate(
+            (("quality", "sort_quality"), ("time", "sort_time"), ("other", "sort_other"))
+        ):
+            sb = tk.Button(
+                sort_btn_box,
+                text=_ball_tr(self.lang, s_key),
+                font=("Microsoft YaHei UI", 8),
+                relief="flat",
+                cursor="hand2",
+                padx=8,
+                pady=4,
+                command=lambda _v=s_val: self._select_sort_mode(_v),
+            )
+            sb.pack(side="left", expand=True, fill="x", padx=(0 if idx_s == 0 else 4, 0))
+            self._sort_btns[s_val] = sb
+
+        sort_hint_lbl = tk.Label(
+            body,
+            text=_ball_tr(self.lang, "confirm_sort_hint"),
+            font=("Microsoft YaHei UI", 8),
+            fg=pal["muted"],
+            bg=pal["bg"],
+            justify="center",
+            wraplength=370,
+        )
+        sort_hint_lbl.pack(fill="x", pady=(0, 6))
+
         hint_lbl = tk.Label(
             body,
             text=_ball_tr(self.lang, "confirm_section_hint"),
@@ -624,7 +669,7 @@ class CaptureConfirmDialog(tk.Toplevel):
         )
         hint_lbl.pack(fill="x")
 
-        for bg_w in (hdr, hdr_lbl, body, self._prompt_lbl, sel_row, sel_cap, hint_lbl):
+        for bg_w in (hdr, hdr_lbl, body, self._prompt_lbl, sel_row, sel_cap, sort_row, sort_cap, sort_hint_lbl, hint_lbl):
             bg_w.bind("<Button-1>", lambda _e: self._close_dropdown())
 
         btn_row = tk.Frame(self, bg=pal["bg"])
@@ -665,7 +710,7 @@ class CaptureConfirmDialog(tk.Toplevel):
         self._refresh_view()
 
         self.update_idletasks()
-        req_w = max(self.winfo_reqwidth(), 410)
+        req_w = max(self.winfo_reqwidth(), 420)
         req_h = self.winfo_reqheight()
         sw = master.winfo_screenwidth()
         sh = master.winfo_screenheight()
@@ -676,8 +721,26 @@ class CaptureConfirmDialog(tk.Toplevel):
         self.lift()
         self.focus_force()
 
+    def _select_sort_mode(self, mode: str) -> None:
+        self._sort_mode = mode if mode in ("quality", "time", "other") else "other"
+        self._close_dropdown()
+        self._refresh_sort_buttons()
+
+    def _refresh_sort_buttons(self) -> None:
+        pal = self._pal
+        for s_val, sb in self._sort_btns.items():
+            is_sel = s_val == self._sort_mode
+            sb.configure(
+                bg=pal["accent"] if is_sel else pal["btn_sec_bg"],
+                fg="#FFFFFF" if is_sel else pal["btn_sec_fg"],
+                activebackground=pal["accent_hover"] if is_sel else pal["btn_sec_hover"],
+                activeforeground="#FFFFFF" if is_sel else pal["btn_sec_fg"],
+                font=("Microsoft YaHei UI", 8, "bold" if is_sel else "normal"),
+            )
+
     def _refresh_view(self) -> None:
         pal = self._pal
+        self._refresh_sort_buttons()
         if self._selected_key:
             disp = short_section_display(self._selected_key, self.lang)
             if self._detected_ok and self._selected_key == self._detected_key:
@@ -815,10 +878,14 @@ class CaptureConfirmDialog(tk.Toplevel):
         if not self._selected_key:
             return
         chosen = self._selected_key
+        chosen_sort = self._sort_mode
         self._close_dropdown()
         self.destroy()
         self.update_idletasks()
-        self.on_confirm(chosen)
+        try:
+            self.on_confirm(chosen, chosen_sort)
+        except TypeError:
+            self.on_confirm(chosen)
 
     def _do_cancel(self) -> None:
         self._close_dropdown()
@@ -1930,18 +1997,22 @@ class CaptureController:
         incremental: bool = False,
         expected_section: str = "",
         confirmed_section: str = "",
+        sort_mode: str = "other",
         detect_region_cb: Callable[[Image.Image], dict[str, Any]] | None = None,
         page_check_cb: Callable[[Image.Image, str, int, Path], bool] | None = None,
         wait_ready_cb: Callable[[], None] | None = None,
         has_existing_cb: Callable[[], bool] | None = None,
     ) -> None:
-        """统一强制单区录入（自动识别当前是服装哪一区还是妆容哪一子区，不做侧栏滑动导航）。"""
+        """统一强制单区自动识区录入（自动识别当前是服装哪一区还是妆容哪一子区，不做侧栏滑动导航）。"""
         if self.is_running():
             return
         self.stop_event.clear()
         self.user_interrupted = False
         self._expected_pos = None
         self._session_scroll_steps = None
+        eff_sort_mode = str(sort_mode or "other").strip().lower()
+        if eff_sort_mode not in ("quality", "time", "other"):
+            eff_sort_mode = "other"
         self.state_cb(True)
 
         def job() -> None:
@@ -2020,12 +2091,12 @@ class CaptureController:
                         detected_cat = conf_clean
                         detected_section_key = conf_clean
                     _dbg(
-                        f"bbox={bbox} inc={incremental} confirmed={conf_clean!r} "
+                        f"bbox={bbox} inc={incremental} sort={eff_sort_mode} confirmed={conf_clean!r} "
                         f"kind={detected_kind} cat={detected_cat}"
                     )
                 else:
                     probe = detect_region_cb(first_panel) if detect_region_cb else {"ok": False, "reason": "no_detector"}
-                    _dbg(f"bbox={bbox} inc={incremental} expected={expected_section!r} probe={probe}")
+                    _dbg(f"bbox={bbox} inc={incremental} sort={eff_sort_mode} expected={expected_section!r} probe={probe}")
 
                     if not probe or not probe.get("ok"):
                         fail_msg = self._tr("cap_detect_fail_body")
@@ -2059,8 +2130,26 @@ class CaptureController:
                 ap = get_account_paths()
                 root_cap_dir = ap.captures_makeup_dir if detected_kind == "makeup" else ap.captures_dir
                 session_dir = self._create_fresh_session_dir(root_cap_dir)
+                try:
+                    from .io_utils import atomic_write_json
+                    atomic_write_json(
+                        session_dir / "session_meta.json",
+                        {
+                            "sort_mode": eff_sort_mode,
+                            "incremental": bool(incremental),
+                            "kind": detected_kind,
+                            "category": detected_cat,
+                            "section_key": detected_section_key,
+                        },
+                        make_backup=False,
+                    )
+                except Exception:
+                    pass
                 if self.session_start_cb:
-                    self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental))
+                    try:
+                        self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental), eff_sort_mode)
+                    except TypeError:
+                        self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental))
 
                 # 4. 更新录入预热同步：在开启鼠标接管监听之前等待匹配引擎就绪，杜绝预热期间误判中断
                 eff_page_cb = page_check_cb if incremental else None

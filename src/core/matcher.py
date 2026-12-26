@@ -16,6 +16,14 @@ import numpy as np
 from PIL import Image
 
 from .accounts import get_account_paths
+from .fingerprints import (
+    OwnedFingerprintIndex,
+    encode_card_fingerprint,
+    get_assigned_base_ids,
+    load_fingerprints,
+    srgb_to_lab,
+    upsert_fingerprints,
+)
 from .i18n import t_ui
 from .image_pack import list_image_stems, open_pil_image
 from .overrides import (
@@ -23,6 +31,7 @@ from .overrides import (
     match_override_entry,
     release_override_on_accept,
 )
+from .sequence_align import QualitySequenceAligner, make_cloth_sort_key
 
 logger = logging.getLogger(__name__)
 from .paths import (
@@ -97,109 +106,204 @@ _RGBA64_LOCK = threading.Lock()
 _RGBA64_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 _RGBA64_MAX = 512
 
-# ==================== 128×128 跨家族精排兜底（CAL 校准集拟合权重） ====================
+# ==================== 动态原生分辨率全色域 CIE Lab 跨家族精排（v1.3.1 CAL 校准参数） ====================
+# CAL 集（941 困难卡 + 169 易混淆对 + 袜子/发型/饰品）五线索拟合权重：
+# [res_ncc, edge_ncc, shape_dice, lab_pix_sim, lab_chr_sim]
+_W_NATIVE_CLOTH = np.array([0.4532, 0.2146, 0.1037, 0.1357, 0.0928], dtype=np.float32)
+# 阶段 2 -> 阶段 1 统一标尺仿射校准（正样本 + 竞争次优家族均衡拟合，消除人工抬分并保持跨路径可比）
+_AFFINE_NATIVE_CLOTH = (0.6115, 0.4401)
+# 兼容旧符号（eval_matcher / 外部测试可能引用）
 _SZ128 = 128
-_M128 = np.ones((_SZ128, _SZ128), dtype=bool)
-_M128[:24, :] = False
-_M128[-8:, :] = False
-_M128[:, :4] = False
-_M128[:, -4:] = False
-_M128[40:, 96:] = False
-_M128[60:, 92:] = False
-_M128[84:, :36] = False
-_M128_3 = np.repeat(_M128[:, :, None], 3, axis=2)
-_M128_F = _M128.astype(np.float32)
+_W128 = _W_NATIVE_CLOTH
 
-_M128_NOINFO = _M128.copy()
-_M128_NOINFO[:48, :44] = False
-_M128_NOINFO_3 = np.repeat(_M128_NOINFO[:, :, None], 3, axis=2)
-_M128_NOINFO_F = _M128_NOINFO.astype(np.float32)
+# 分品类档位参数（大件 vs 饰品 vs 妆容不共用同一条线，均由 CAL 集拟合标定）
+CATEGORY_TIER_CONFIGS: dict[str, dict[str, float]] = {
+    "large": {
+        "threshold": 0.62,
+        "gap_hi": 0.80,
+        "gap_min": 0.035,
+        "tie_gap_min": 0.008,
+        "rescue_score": 0.56,
+        "rescue_gap": 0.065,
+        "trigger_native_score": 0.80,
+        "trigger_native_gap": 0.050,
+    },
+    "accessory": {
+        "threshold": 0.64,
+        "gap_hi": 0.84,
+        "gap_min": 0.040,
+        "tie_gap_min": 0.008,
+        "rescue_score": 0.58,
+        "rescue_gap": 0.070,
+        "trigger_native_score": 0.82,
+        "trigger_native_gap": 0.055,
+    },
+    "makeup": {
+        "threshold": 0.64,
+        "gap_hi": 0.82,
+        "gap_min": 0.030,
+        "tie_gap_min": 0.008,
+        "rescue_score": 0.58,
+        "rescue_gap": 0.060,
+        "trigger_native_score": 0.82,
+        "trigger_native_gap": 0.045,
+    },
+}
 
-# CAL 集 1,810 困难样本（含 169 易混淆对）五线索拟合权重：
-# [res_ncc, fg_sim, edge_ncc, shape_dice, color_hist]
-_W128 = np.array([0.4113, 0.1819, 0.1510, 0.1871, 0.0688], dtype=np.float32)
-
-# 闸门与 128 触发默认阈值（经 CAL 校准，可作为显式参数覆盖）
-TRIGGER_128_SCORE = 0.80
-TRIGGER_128_GAP = 0.05
-GAP_GATE_HI = 0.80
-GAP_GATE_MIN = 0.035
+# 默认阈值常数（保持与旧接口完全兼容）
+TRIGGER_128_SCORE = CATEGORY_TIER_CONFIGS["large"]["trigger_native_score"]
+TRIGGER_128_GAP = CATEGORY_TIER_CONFIGS["large"]["trigger_native_gap"]
+GAP_GATE_HI = CATEGORY_TIER_CONFIGS["large"]["gap_hi"]
+GAP_GATE_MIN = CATEGORY_TIER_CONFIGS["large"]["gap_min"]
+TIE_GAP_MIN = 0.008
 ORPHAN_VARIANT_THRESHOLD = 0.85
 MANUAL_OVERRIDE_THRESHOLD = 0.90
 
-_RGBA128_LOCK = threading.Lock()
-_RGBA128_CACHE: OrderedDict[str, tuple[np.ndarray, np.ndarray]] = OrderedDict()
-_RGBA128_MAX = 256
-_RGBA128_MISSING_LOGGED: set[str] = set()
 
-_SHIFT_128_COARSE: tuple[tuple[int, int], ...] = (
-    (-3, 0), (3, 0), (0, -3), (0, 3),
-    (-2, -2), (2, -2), (-2, 2), (2, 2),
-)
+def get_category_tier(category: str = "") -> str:
+    cat = str(category or "").strip()
+    if cat.startswith("饰品"):
+        return "accessory"
+    if cat in ("底妆", "眉妆", "睫毛", "美瞳", "唇妆") or cat.startswith("妆容"):
+        return "makeup"
+    return "large"
 
 
-def _load_rgba_128(iid: str) -> tuple[np.ndarray, np.ndarray] | None:
-    """按需加载 128×128 候选模板并 LRU 缓存（绝不常驻全库），缺图记日志并返回 None。"""
-    with _RGBA128_LOCK:
-        cached = _RGBA128_CACHE.get(iid)
+def get_tier_config(category: str = "") -> dict[str, float]:
+    return CATEGORY_TIER_CONFIGS[get_category_tier(category)]
+
+
+_NATIVE_MASK_LOCK = threading.Lock()
+_NATIVE_MASK_CACHE: dict[int, tuple[tuple[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
+
+
+def _get_native_masks(sz: int) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """按动态分辨率生成并缓存角标屏蔽掩码（比例与 _M_V6 / _M_V6_NOINFO 完全一致）。"""
+    with _NATIVE_MASK_LOCK:
+        cached = _NATIVE_MASK_CACHE.get(sz)
         if cached is not None:
-            _RGBA128_CACHE.move_to_end(iid)
             return cached
-    im = open_pil_image("clothes", f"{iid}.webp")
+    m = np.ones((sz, sz), dtype=bool)
+    m[: max(1, int(round(sz * 6 / 32))), :] = False
+    m[-max(1, int(round(sz * 2 / 32))) :, :] = False
+    bdr = max(1, int(round(sz * 1 / 32)))
+    m[:, :bdr] = False
+    m[:, -bdr:] = False
+    m[int(round(sz * 10 / 32)) :, int(round(sz * 24 / 32)) :] = False
+    m[int(round(sz * 15 / 32)) :, int(round(sz * 23 / 32)) :] = False
+    m[int(round(sz * 21 / 32)) :, : int(round(sz * 9 / 32))] = False
+    m_ni = m.copy()
+    m_ni[: int(round(sz * 12 / 32)), : int(round(sz * 11 / 32))] = False
+    res = (
+        (m, np.repeat(m[:, :, None], 3, axis=2), m.astype(np.float32)),
+        (m_ni, np.repeat(m_ni[:, :, None], 3, axis=2), m_ni.astype(np.float32)),
+    )
+    with _NATIVE_MASK_LOCK:
+        _NATIVE_MASK_CACHE[sz] = res
+    return res
+
+
+_RGBA_NATIVE_LOCK = threading.Lock()
+_RGBA_NATIVE_CACHE: OrderedDict[tuple[str, str, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = OrderedDict()
+_RGBA_NATIVE_MAX = 384
+_RGBA_NATIVE_MISSING_LOGGED: set[tuple[str, str]] = set()
+
+
+def _load_rgba_native(
+    iid: str,
+    req_sz: int,
+    pack: str = "clothes",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int] | None:
+    """
+    按需以动态原生分辨率读取图库 RGBA 图标并 LRU 缓存：
+    - 上限严格取 min(req_sz, icon_w, icon_h, 256)，绝不做无信息放大；
+    - 单次解码同步输出原生视图与 64px 对齐视图，缺图记日志安全降级。
+    """
+    cap_sz = max(32, min(int(req_sz), 256))
+    key = (pack, iid, cap_sz)
+    with _RGBA_NATIVE_LOCK:
+        cached = _RGBA_NATIVE_CACHE.get(key)
+        if cached is not None:
+            _RGBA_NATIVE_CACHE.move_to_end(key)
+            return cached
+    im = open_pil_image(pack, f"{iid}.webp")
     if im is None:
-        if iid not in _RGBA128_MISSING_LOGGED:
-            _RGBA128_MISSING_LOGGED.add(iid)
-            logger.warning("128px template missing for icon_id=%s; falling back to 64px score", iid)
+        mkey = (pack, iid)
+        if mkey not in _RGBA_NATIVE_MISSING_LOGGED:
+            _RGBA_NATIVE_MISSING_LOGGED.add(mkey)
+            logger.warning("Native template missing for %s/%s; falling back to Stage 1 score", pack, iid)
         return None
     try:
         with im:
-            rgba = np.asarray(
-                im.convert("RGBA").resize((_SZ128, _SZ128), Image.Resampling.BILINEAR),
-                dtype=np.float32,
-            )
-        pair = (
-            np.ascontiguousarray(rgba[:, :, :3], dtype=np.float32),
-            np.ascontiguousarray(rgba[:, :, 3:4] / 255.0, dtype=np.float32),
+            rgba_im = im.convert("RGBA")
+            iw, ih = rgba_im.size
+            eff_sz = max(32, min(cap_sz, iw, ih, 256))
+            if rgba_im.size != (eff_sz, eff_sz):
+                rgba_im = rgba_im.resize((eff_sz, eff_sz), Image.Resampling.BILINEAR)
+            arr = np.asarray(rgba_im, dtype=np.float32)
+            aln_sz = min(eff_sz, 64)
+            if eff_sz == aln_sz:
+                arr_a = arr
+            else:
+                arr_a = np.asarray(
+                    rgba_im.resize((aln_sz, aln_sz), Image.Resampling.BILINEAR),
+                    dtype=np.float32,
+                )
+        res = (
+            np.ascontiguousarray(arr[:, :, :3], dtype=np.float32),
+            np.ascontiguousarray(arr[:, :, 3:4] * (1.0 / 255.0), dtype=np.float32),
+            np.ascontiguousarray(arr_a[:, :, :3], dtype=np.float32),
+            np.ascontiguousarray(arr_a[:, :, 3:4] * (1.0 / 255.0), dtype=np.float32),
+            eff_sz,
         )
     except Exception as exc:
-        logger.warning("128px template decode failed for icon_id=%s (%s); falling back", iid, exc)
+        logger.warning("Native template decode failed for %s/%s (%s); falling back", pack, iid, exc)
         return None
-    with _RGBA128_LOCK:
-        _RGBA128_CACHE[iid] = pair
-        _RGBA128_CACHE.move_to_end(iid)
-        while len(_RGBA128_CACHE) > _RGBA128_MAX:
-            _RGBA128_CACHE.popitem(last=False)
-    return pair
+    with _RGBA_NATIVE_LOCK:
+        _RGBA_NATIVE_CACHE[key] = res
+        _RGBA_NATIVE_CACHE.move_to_end(key)
+        while len(_RGBA_NATIVE_CACHE) > _RGBA_NATIVE_MAX:
+            _RGBA_NATIVE_CACHE.popitem(last=False)
+    return res
 
 
-def _estimate_col_bg_128(c128: np.ndarray) -> np.ndarray:
-    band = c128[24:100, :, :]
+def _estimate_col_bg_dyn(arr: np.ndarray) -> np.ndarray:
+    """动态分辨率逐列 35 分位底色估计并水平平滑，消除竖向星光/背景渐变。"""
+    sz = arr.shape[0]
+    y0 = max(1, int(round(sz * 6 / 32)))
+    y1 = max(y0 + 2, int(round(sz * 25 / 32)))
+    stride = 2 if (y1 - y0) >= 64 else 1
+    band = arr[y0:y1:stride, :, :]
     col_bg = np.percentile(band, 35, axis=0)
-    pad = np.pad(col_bg, ((4, 4), (0, 0)), mode="edge")
-    sm = (
-        pad[0:-8] + pad[1:-7] + pad[2:-6] + pad[3:-5] + pad[4:-4]
-        + pad[5:-3] + pad[6:-2] + pad[7:-1] + pad[8:]
-    ) / 9.0
-    return sm.reshape(1, _SZ128, 3).astype(np.float32)
+    rad = max(2, int(round(sz * 4 / 128)))
+    pad = np.pad(col_bg, ((rad, rad), (0, 0)), mode="edge")
+    win = 2 * rad + 1
+    sm = np.zeros_like(col_bg)
+    for i in range(win):
+        sm += pad[i : i + sz]
+    sm *= 1.0 / win
+    return sm.reshape(1, sz, 3).astype(np.float32)
 
 
-def _scale_card_128(crop_img: Image.Image, scale: float) -> np.ndarray:
+def _scale_card_dyn(crop_img: Image.Image, sz: int, scale: float) -> np.ndarray:
     rgb = crop_img.convert("RGB")
     if abs(scale - 1.0) < 1e-4:
-        return np.asarray(rgb.resize((_SZ128, _SZ128), Image.Resampling.BILINEAR), dtype=np.float32)
-    tw = max(16, int(round(_SZ128 * scale)))
-    th = max(16, int(round(_SZ128 * scale)))
+        if rgb.size == (sz, sz):
+            return np.asarray(rgb, dtype=np.float32)
+        return np.asarray(rgb.resize((sz, sz), Image.Resampling.BILINEAR), dtype=np.float32)
+    tw = max(16, int(round(sz * scale)))
+    th = max(16, int(round(sz * scale)))
     arr = np.asarray(rgb.resize((tw, th), Image.Resampling.BILINEAR), dtype=np.float32)
     if scale > 1.0:
-        x0 = (tw - _SZ128) // 2
-        y0 = (th - _SZ128) // 2
-        return np.ascontiguousarray(arr[y0 : y0 + _SZ128, x0 : x0 + _SZ128, :])
-    out = np.empty((_SZ128, _SZ128, 3), dtype=np.float32)
-    x0 = (_SZ128 - tw) // 2
-    y0 = (_SZ128 - th) // 2
+        x0 = (tw - sz) // 2
+        y0 = (th - sz) // 2
+        return np.ascontiguousarray(arr[y0 : y0 + sz, x0 : x0 + sz, :])
+    out = np.empty((sz, sz, 3), dtype=np.float32)
+    x0 = (sz - tw) // 2
+    y0 = (sz - th) // 2
     bg_fill = (
-        np.median(arr[20:-20, :4, :].reshape(-1, 3), axis=0)
-        if th > 44
+        np.median(arr[max(1, th // 6) : -max(1, th // 6), : max(2, tw // 24), :].reshape(-1, 3), axis=0)
+        if th > 16
         else np.array([72.0, 74.0, 102.0], dtype=np.float32)
     )
     out[:, :, :] = bg_fill
@@ -207,86 +311,202 @@ def _scale_card_128(crop_img: Image.Image, scale: float) -> np.ndarray:
     return out
 
 
-def _fast_color_hist_sim(c128: np.ndarray, comp: np.ndarray, fg_mask: np.ndarray, fallback_sim: float) -> float:
-    """前景内 48 维颜色分布直方图余弦相似度（仅在对齐后的最佳位置计算一次）。"""
-    if int(fg_mask.sum()) < 24:
-        return fallback_sim
-    q_px = c128[fg_mask]
-    t_px = comp[fg_mask]
-    # 使用 bincount 代替 8 次 np.histogram，提速 ~10x
-    scale = 12.0 / 256.0
-    qb0 = np.bincount(np.clip((q_px[:, 0] * scale).astype(np.int32), 0, 11), minlength=12)
-    qb1 = np.bincount(np.clip((q_px[:, 1] * scale).astype(np.int32), 0, 11), minlength=12)
-    qb2 = np.bincount(np.clip((q_px[:, 2] * scale).astype(np.int32), 0, 11), minlength=12)
-    qbs = np.bincount(np.clip(((q_px.max(axis=1) - q_px.min(axis=1)) * scale).astype(np.int32), 0, 11), minlength=12)
-    tb0 = np.bincount(np.clip((t_px[:, 0] * scale).astype(np.int32), 0, 11), minlength=12)
-    tb1 = np.bincount(np.clip((t_px[:, 1] * scale).astype(np.int32), 0, 11), minlength=12)
-    tb2 = np.bincount(np.clip((t_px[:, 2] * scale).astype(np.int32), 0, 11), minlength=12)
-    tbs = np.bincount(np.clip(((t_px.max(axis=1) - t_px.min(axis=1)) * scale).astype(np.int32), 0, 11), minlength=12)
-    vq = np.concatenate((qb0, qb1, qb2, qbs)).astype(np.float32)
-    vt = np.concatenate((tb0, tb1, tb2, tbs)).astype(np.float32)
-    vqn = float(np.linalg.norm(vq))
-    vtn = float(np.linalg.norm(vt))
-    return float((vq @ vt) / (vqn * vtn)) if (vqn > 1e-5 and vtn > 1e-5) else 0.0
+def _score_candidates_native_lab(
+    crop_img: Image.Image,
+    cand_iids: list[str],
+    has_info: bool,
+    *,
+    pack: str = "clothes",
+    weights: np.ndarray = _W_NATIVE_CLOTH,
+    affine: tuple[float, float] = _AFFINE_NATIVE_CLOTH,
+    fallback_scores: dict[str, float] | None = None,
+) -> dict[str, float]:
+    """
+    动态原生分辨率全色域 CIE L*a*b* 跨家族精排（v1.3.1）：
+    - 分辨率动态适配用户实际截图单卡像素与图库 256px 中较小者，不做无信息放大；
+    - 阶段 1：64px 快速移位（8 方向）+ Top-6 缩放（0.97 / 1.00 / 1.03）对齐；
+    - 阶段 2：原生分辨率逐像素 5 线索融合：
+      [res_ncc, edge_ncc, shape_dice, 全色域 Alpha 加权 Lab ΔE 相似度, 全色域 Alpha 加权 Lab ΔC 色度相似度]
+      全部前景像素原生 8-bit 进 D65 CIE Lab 比色，不做色彩量化或压色；
+    - 阶段 3：套用 CAL 均衡仿射校准映射到阶段 1 统一标尺，保证分数跨路径直接可比。
+    """
+    cw, ch = crop_img.size
+    req_sz = max(32, min(cw, ch, 256))
+    best_sc: dict[str, float] = {}
+    valid_iids: list[str] = []
+    rgb_n_l: list[np.ndarray] = []
+    alp_n_l: list[np.ndarray] = []
+    rgb_a_l: list[np.ndarray] = []
+    alp_a_l: list[np.ndarray] = []
+    nat_sz = req_sz
 
+    for iid in cand_iids:
+        item = _load_rgba_native(iid, req_sz, pack=pack)
+        if item is None:
+            if fallback_scores and iid in fallback_scores:
+                best_sc[iid] = float(fallback_scores[iid])
+            continue
+        rn, an, ra, aa, esz = item
+        if esz < nat_sz:
+            nat_sz = esz
+        valid_iids.append(iid)
+        rgb_n_l.append(rn)
+        alp_n_l.append(an)
+        rgb_a_l.append(ra)
+        alp_a_l.append(aa)
 
-def _score_batch_128_4cue(
-    c128: np.ndarray,
-    bg_col: np.ndarray,
-    q_res: np.ndarray,
-    q_edge: np.ndarray,
-    q_fg_soft: np.ndarray,
-    rgbs: np.ndarray,
-    alps: np.ndarray,
-    m: np.ndarray,
-    m3: np.ndarray,
-    mf: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """向量化批量计算 N 个候选在 128×128 下的 4 线索得分（res_ncc, fg_sim, edge_ncc, shape_dice）。"""
-    # rgbs: (N, 128, 128, 3), alps: (N, 128, 128, 1)
-    comp = rgbs * alps + bg_col[None, :, :, :] * (1.0 - alps)
-    c_res = comp - bg_col[None, :, :, :]
+    if not valid_iids:
+        return best_sc
 
-    qv = q_res[m3]
-    qv = qv - qv.mean()
-    qn = float(np.linalg.norm(qv))
-    if qn > 1e-5:
-        qv = qv / qn
-    cv = c_res[:, m3]
-    cv = cv - cv.mean(axis=1, keepdims=True)
-    cn = np.linalg.norm(cv, axis=1)
-    res_ncc = np.where(cn > 1e-5, (cv @ qv) / np.maximum(cn, 1e-5), 0.0)
+    aln_sz = rgb_a_l[0].shape[0]
+    (m_a, m3_a, _mf_a) = _get_native_masks(aln_sz)[1 if has_info else 0]
+    (m_n, m3_n, mf_n) = _get_native_masks(nat_sz)[1 if has_info else 0]
 
-    a2d = alps[:, :, :, 0]
-    fg_w = a2d * mf[None, :, :]
-    w_sum = fg_w.sum(axis=(1, 2))
-    diff = np.abs(c128[None, :, :, :] - comp).mean(axis=3)
-    fg_mae = np.where(w_sum > 20.0, (diff * fg_w).sum(axis=(1, 2)) / np.maximum(w_sum, 1e-5) / 255.0, 1.0)
-    fg_sim = np.clip(1.0 - fg_mae * 2.4, 0.0, 1.0)
+    rgbs_a = np.stack(rgb_a_l, axis=0)
+    alps_a = np.stack(alp_a_l, axis=0)
+    n_v = len(valid_iids)
 
-    qe = q_edge[m]
-    qe = qe - qe.mean()
-    qen = float(np.linalg.norm(qe))
-    if qen > 1e-5:
-        qe = qe / qen
-    ce = _grad_mag(c_res.mean(axis=3))[:, m]
-    ce = ce - ce.mean(axis=1, keepdims=True)
-    cen = np.linalg.norm(ce, axis=1)
-    edge_ncc = np.where(cen > 1e-5, (ce @ qe) / np.maximum(cen, 1e-5), 0.0)
+    c_a0 = _scale_card_dyn(crop_img, aln_sz, 1.0)
+    bg_a0 = _estimate_col_bg_dyn(c_a0)
 
-    q_fg = q_fg_soft * mf
-    q_fg_sum = float(q_fg.sum())
-    inter = np.minimum(fg_w, q_fg[None, :, :]).sum(axis=(1, 2))
-    denom = w_sum + q_fg_sum
-    shape_dice = np.where(denom > 20.0, (2.0 * inter) / np.maximum(denom, 1e-5), 0.0)
+    def _quick_align(c_arr: np.ndarray, bg_c: np.ndarray, r_sub: np.ndarray, a_sub: np.ndarray) -> np.ndarray:
+        comp = r_sub * a_sub + bg_c[None, :, :, :] * (1.0 - a_sub)
+        c_res = comp - bg_c[None, :, :, :]
+        q_res = c_arr - bg_c
+        qv = q_res[m3_a]
+        qv = qv - qv.mean()
+        qn = float(np.linalg.norm(qv))
+        if qn > 1e-5:
+            qv = qv / qn
+        cv = c_res[:, m3_a]
+        cv = cv - cv.mean(axis=1, keepdims=True)
+        cn = np.linalg.norm(cv, axis=1)
+        rncc = np.where(cn > 1e-5, (cv @ qv) / np.maximum(cn, 1e-5), 0.0)
+        qe = _grad_mag(q_res.mean(axis=2))[m_a]
+        qe = qe - qe.mean()
+        qen = float(np.linalg.norm(qe))
+        if qen > 1e-5:
+            qe = qe / qen
+        ce = _grad_mag(c_res.mean(axis=3))[:, m_a]
+        ce = ce - ce.mean(axis=1, keepdims=True)
+        cen = np.linalg.norm(ce, axis=1)
+        encc = np.where(cen > 1e-5, (ce @ qe) / np.maximum(cen, 1e-5), 0.0)
+        return (0.65 * rncc + 0.35 * encc).astype(np.float32)
 
-    s4 = (
-        _W128[0] * res_ncc
-        + _W128[1] * fg_sim
-        + _W128[2] * edge_ncc
-        + _W128[3] * shape_dice
-    ).astype(np.float32)
-    return s4, fg_sim.astype(np.float32), comp
+    best_s = _quick_align(c_a0, bg_a0, rgbs_a, alps_a)
+    best_sh: list[tuple[int, int]] = [(0, 0)] * n_v
+    best_sc_fac: list[float] = [1.0] * n_v
+
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+        ss = _quick_align(_shift_card(c_a0, dx, dy), bg_a0, rgbs_a, alps_a)
+        imp = ss > best_s
+        if np.any(imp):
+            for idx_i in np.flatnonzero(imp):
+                ii = int(idx_i)
+                best_s[ii] = ss[ii]
+                best_sh[ii] = (dx, dy)
+
+    top_idxs = [int(i) for i in np.argsort(best_s)[::-1][: min(6, n_v)]]
+    for sc_f in (0.97, 1.03):
+        c_as = _scale_card_dyn(crop_img, aln_sz, sc_f)
+        bg_as = _estimate_col_bg_dyn(c_as)
+        by_sh: dict[tuple[int, int], list[int]] = {}
+        for ii in top_idxs:
+            by_sh.setdefault(best_sh[ii], []).append(ii)
+        for (dx, dy), sub_iis in by_sh.items():
+            sub_arr = np.array(sub_iis, dtype=np.int32)
+            ss = _quick_align(_shift_card(c_as, dx, dy), bg_as, rgbs_a[sub_arr], alps_a[sub_arr])
+            for lk, ii in enumerate(sub_iis):
+                if ss[lk] > best_s[ii]:
+                    best_s[ii] = ss[lk]
+                    best_sc_fac[ii] = sc_f
+
+    ratio = nat_sz / float(max(aln_sz, 1))
+    base_nat: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+    aligned_nat: dict[tuple[float, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]] = {}
+    aff_a, aff_b = float(affine[0]), float(affine[1])
+    w0, w1, w2, w3, w4 = (float(weights[0]), float(weights[1]), float(weights[2]), float(weights[3]), float(weights[4]))
+
+    for ii, iid in enumerate(valid_iids):
+        rgb_n = rgb_n_l[ii]
+        alp_n = alp_n_l[ii]
+        if rgb_n.shape[0] != nat_sz:
+            # 极罕见混尺图标：降采样至统一 nat_sz
+            im_r = Image.fromarray(np.clip(rgb_n, 0, 255).astype(np.uint8)).resize((nat_sz, nat_sz), Image.Resampling.BILINEAR)
+            im_a = Image.fromarray(np.clip(alp_n[:, :, 0] * 255.0, 0, 255).astype(np.uint8)).resize((nat_sz, nat_sz), Image.Resampling.BILINEAR)
+            rgb_n = np.asarray(im_r, dtype=np.float32)
+            alp_n = np.asarray(im_a, dtype=np.float32)[:, :, None] * (1.0 / 255.0)
+
+        sc_f = best_sc_fac[ii]
+        dx_n = int(round(best_sh[ii][0] * ratio))
+        dy_n = int(round(best_sh[ii][1] * ratio))
+        if sc_f not in base_nat:
+            cn0 = _scale_card_dyn(crop_img, nat_sz, sc_f)
+            bgn0 = _estimate_col_bg_dyn(cn0)
+            base_nat[sc_f] = (cn0, bgn0)
+        akey = (sc_f, dx_n, dy_n)
+        if akey not in aligned_nat:
+            cn0, bgn0 = base_nat[sc_f]
+            c_al = _shift_card(cn0, dx_n, dy_n)
+            q_res = c_al - bgn0
+            qv = q_res[m3_n]
+            qv = qv - qv.mean()
+            qn = float(np.linalg.norm(qv))
+            if qn > 1e-5:
+                qv = qv / qn
+            qe = _grad_mag(q_res.mean(axis=2))[m_n]
+            qe = qe - qe.mean()
+            qen = float(np.linalg.norm(qe))
+            if qen > 1e-5:
+                qe = qe / qen
+            q_fg = np.clip((np.abs(q_res).mean(axis=2) - 12.0) / 36.0, 0.0, 1.0) * mf_n
+            q_fg_sum = float(q_fg.sum())
+            q_lab_m = srgb_to_lab(c_al[m_n])
+            aligned_nat[akey] = (bgn0, qv, qe, q_fg, q_fg_sum, q_lab_m)
+
+        bgn0, qv, qe, q_fg, q_fg_sum, q_lab_m = aligned_nat[akey]
+        comp = rgb_n * alp_n + bgn0 * (1.0 - alp_n)
+        c_res = comp - bgn0
+
+        cv = c_res[m3_n]
+        cv = cv - cv.mean()
+        cn = float(np.linalg.norm(cv))
+        res_ncc = float((cv @ qv) / cn) if cn > 1e-5 else 0.0
+
+        ce = _grad_mag(c_res.mean(axis=2))[m_n]
+        ce = ce - ce.mean()
+        cen = float(np.linalg.norm(ce))
+        edge_ncc = float((ce @ qe) / cen) if cen > 1e-5 else 0.0
+
+        a2d = alp_n[:, :, 0]
+        fg_w = a2d * mf_n
+        w_sum = float(fg_w.sum())
+        inter = float(np.minimum(fg_w, q_fg).sum())
+        denom = w_sum + q_fg_sum
+        shape_dice = float((2.0 * inter) / max(denom, 1e-5)) if denom > 20.0 else 0.0
+
+        # 全色域原生 8-bit Alpha 加权 CIE L*a*b* 比色（仅算 fg_m > 0 像素，数学等价且更快）
+        fg_m = fg_w[m_n]
+        nz = fg_m > 1e-3
+        if w_sum > 20.0 and np.any(nz):
+            c_lab_nz = srgb_to_lab(comp[m_n][nz])
+            d_lab = q_lab_m[nz] - c_lab_nz
+            de = np.sqrt((d_lab * d_lab).sum(axis=1))
+            dc = np.sqrt(d_lab[:, 1] * d_lab[:, 1] + d_lab[:, 2] * d_lab[:, 2])
+            w_nz = fg_m[nz]
+            w_nz_sum = float(w_nz.sum())
+            mean_de = float((de * w_nz).sum() / max(w_nz_sum, 1e-5))
+            mean_dc = float((dc * w_nz).sum() / max(w_nz_sum, 1e-5))
+            lab_pix_sim = float(np.clip(1.0 - mean_de / 48.0, 0.0, 1.0))
+            lab_chr_sim = float(np.clip(1.0 - mean_dc / 36.0, 0.0, 1.0))
+        else:
+            lab_pix_sim = 0.0
+            lab_chr_sim = 0.0
+
+        raw_s = w0 * res_ncc + w1 * edge_ncc + w2 * shape_dice + w3 * lab_pix_sim + w4 * lab_chr_sim
+        best_sc[iid] = float(np.clip(aff_a * raw_s + aff_b, 0.0, 1.0))
+
+    return best_sc
 
 
 def _score_candidates_128_aligned(
@@ -295,139 +515,51 @@ def _score_candidates_128_aligned(
     has_info: bool,
     fallback_scores: dict[str, float] | None = None,
 ) -> dict[str, float]:
-    """
-    向量化 128×128 跨家族精排（含 ±4px 小范围移位 + 0.97/1.00/1.03 缩放对齐 + 前景颜色分布）：
-    - 阶段 1：向量化评估全部有效候选无移位 + 8 方向粗移位（±3px / ±2px）
-    - 阶段 2：对 Top-6 候选在最佳粗移位周围做 ±1px 微调（覆盖 ±4px）+ 0.97 / 1.03 缩放对齐
-    - 阶段 3：在每个候选的最佳对齐位置叠加前景 48 维颜色分布相似度，输出完整五线索校准分
-    - 缺失 128 模板的候选安全降级保留 fallback_scores[iid]，不崩溃。
-    """
-    m = _M128_NOINFO if has_info else _M128
-    m3 = _M128_NOINFO_3 if has_info else _M128_3
-    mf = _M128_NOINFO_F if has_info else _M128_F
-
-    best_sc: dict[str, float] = {}
-    valid_iids: list[str] = []
-    rgb_list: list[np.ndarray] = []
-    alp_list: list[np.ndarray] = []
-    for iid in cand_iids:
-        pair = _load_rgba_128(iid)
-        if pair is None:
-            if fallback_scores and iid in fallback_scores:
-                best_sc[iid] = float(fallback_scores[iid])
-            continue
-        valid_iids.append(iid)
-        rgb_list.append(pair[0])
-        alp_list.append(pair[1])
-
-    if not valid_iids:
-        return best_sc
-
-    rgbs = np.stack(rgb_list, axis=0)
-    alps = np.stack(alp_list, axis=0)
-    n_v = len(valid_iids)
-
-    c128_0 = _scale_card_128(crop_img, 1.0)
-    bg_0 = _estimate_col_bg_128(c128_0)
-
-    def _prep(arr: np.ndarray, bg: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        qr = arr - bg
-        qe = _grad_mag(qr.mean(axis=2))
-        qfg = np.clip((np.abs(qr).mean(axis=2) - 12.0) / 36.0, 0.0, 1.0)
-        return qr, qe, qfg
-
-    qr0, qe0, qfg0 = _prep(c128_0, bg_0)
-    s4_best, fg_best, _ = _score_batch_128_4cue(c128_0, bg_0, qr0, qe0, qfg0, rgbs, alps, m, m3, mf)
-    best_sh: list[tuple[int, int]] = [(0, 0)] * n_v
-    best_scale: list[float] = [1.0] * n_v
-
-    # 阶段 1：向量化 8 方向粗移位（一次矩阵算完全部 N 候选）
-    for dx, dy in _SHIFT_128_COARSE:
-        sh_arr = _shift_card(c128_0, dx, dy)
-        qrs, qes, qfgs = _prep(sh_arr, bg_0)
-        s4_s, fg_s, _ = _score_batch_128_4cue(sh_arr, bg_0, qrs, qes, qfgs, rgbs, alps, m, m3, mf)
-        imp = s4_s > s4_best
-        if np.any(imp):
-            for idx_i in np.flatnonzero(imp):
-                ii = int(idx_i)
-                s4_best[ii] = s4_s[ii]
-                fg_best[ii] = fg_s[ii]
-                best_sh[ii] = (dx, dy)
-
-    # 阶段 2：Top-6 候选 ±1px 细调（覆盖至 ±4px）+ 0.97 / 1.03 缩放对齐
-    top_idxs = [int(i) for i in np.argsort(s4_best)[::-1][: min(6, n_v)]]
-    # 收集需要测试的细移位并批量跑
-    fine_shifts_needed: dict[tuple[int, int], list[int]] = {}
-    for ii in top_idxs:
-        bdx, bdy = best_sh[ii]
-        for ddx, ddy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            nx, ny = bdx + ddx, bdy + ddy
-            if -4 <= nx <= 4 and -4 <= ny <= 4:
-                fine_shifts_needed.setdefault((nx, ny), []).append(ii)
-    for (nx, ny), sub_iis in fine_shifts_needed.items():
-        sh_arr = _shift_card(c128_0, nx, ny)
-        qrs, qes, qfgs = _prep(sh_arr, bg_0)
-        sub_idx_arr = np.array(sub_iis, dtype=np.int32)
-        s4_s, fg_s, _ = _score_batch_128_4cue(
-            sh_arr, bg_0, qrs, qes, qfgs, rgbs[sub_idx_arr], alps[sub_idx_arr], m, m3, mf
-        )
-        for loc_k, ii in enumerate(sub_iis):
-            if s4_s[loc_k] > s4_best[ii]:
-                s4_best[ii] = s4_s[loc_k]
-                fg_best[ii] = fg_s[loc_k]
-                best_sh[ii] = (nx, ny)
-
-    scaled_cards: dict[float, tuple[np.ndarray, np.ndarray]] = {1.0: (c128_0, bg_0)}
-    for sc_fac in (0.97, 1.03):
-        c128_s = _scale_card_128(crop_img, sc_fac)
-        bg_s = _estimate_col_bg_128(c128_s)
-        scaled_cards[sc_fac] = (c128_s, bg_s)
-        by_sh: dict[tuple[int, int], list[int]] = {}
-        for ii in top_idxs:
-            by_sh.setdefault(best_sh[ii], []).append(ii)
-        for sh, sub_iis in by_sh.items():
-            sh_arr = _shift_card(c128_s, sh[0], sh[1])
-            qrs, qes, qfgs = _prep(sh_arr, bg_s)
-            sub_idx_arr = np.array(sub_iis, dtype=np.int32)
-            s4_s, fg_s, _ = _score_batch_128_4cue(
-                sh_arr, bg_s, qrs, qes, qfgs, rgbs[sub_idx_arr], alps[sub_idx_arr], m, m3, mf
-            )
-            for loc_k, ii in enumerate(sub_iis):
-                if s4_s[loc_k] > s4_best[ii]:
-                    s4_best[ii] = s4_s[loc_k]
-                    fg_best[ii] = fg_s[loc_k]
-                    best_scale[ii] = sc_fac
-
-    # 阶段 3：在每个候选的最佳对齐位置叠加第 5 线索（前景颜色分布直方图）
-    for ii, iid in enumerate(valid_iids):
-        base_arr, bg_use = scaled_cards[best_scale[ii]]
-        aligned = _shift_card(base_arr, best_sh[ii][0], best_sh[ii][1])
-        comp_i = rgbs[ii] * alps[ii] + bg_use * (1.0 - alps[ii])
-        fg_mask_i = (alps[ii, :, :, 0] > 0.20) & m
-        chist = _fast_color_hist_sim(aligned, comp_i, fg_mask_i, float(fg_best[ii]))
-        best_sc[iid] = float(s4_best[ii] + _W128[4] * chist)
-
-    return best_sc
+    """兼容旧函数名：统一路由至动态原生分辨率全色域 CIE Lab 跨家族精排。"""
+    return _score_candidates_native_lab(
+        crop_img,
+        cand_iids,
+        has_info=has_info,
+        pack="clothes",
+        weights=_W_NATIVE_CLOTH,
+        affine=_AFFINE_NATIVE_CLOTH,
+        fallback_scores=fallback_scores,
+    )
 
 
 def evaluate_match_gates(
     best_score: float,
     other_best: float,
-    threshold: float = 0.62,
-    gap_hi: float = GAP_GATE_HI,
-    gap_min: float = GAP_GATE_MIN,
+    threshold: float | None = None,
+    gap_hi: float | None = None,
+    gap_min: float | None = None,
+    *,
+    category: str = "",
+    tie_gap_min: float | None = None,
 ) -> tuple[bool, str]:
     """
-    统一准入闸门（差距闸优先于低分救回，所有录入与重匹路径共用）：
-    1. 差距闸：best_score < gap_hi 且 (best_score - other_best) < gap_min -> 拒收，原因 'ambiguous'
-    2. 分数线：best_score >= threshold 或 高优势救回 (best_score >= 0.56 且 gap >= 0.065) -> 通过
-    3. 其余 -> 拒收，原因 'low_score'
+    统一分品类准入闸门（差距闸 + 近乎平局闸优先于低分救回，所有录入与重匹路径共用）：
+    0. 近乎平局保护：若 gap < tie_gap_min（如像素完全一致的跨家族件），无论高分与否一律拒收 'ambiguous'；
+    1. 差距闸：best_score < gap_hi 且 gap < gap_min -> 拒收 'ambiguous'；
+    2. 分数线：best_score >= eff_thr 或 高优势救回 (best_score >= rescue_score 且 gap >= rescue_gap) -> 通过；
+    3. 其余 -> 拒收 'low_score'。
     """
+    tcfg = get_tier_config(category)
+    # 不降分数线换召回：外部传入默认 0.62 时，饰品/妆容档位仍按不低于本档门槛执行
+    eff_thr = max(float(threshold), tcfg["threshold"]) if threshold is not None else tcfg["threshold"]
+    eff_gap_hi = float(gap_hi) if gap_hi is not None else tcfg["gap_hi"]
+    eff_gap_min = float(gap_min) if gap_min is not None else tcfg["gap_min"]
+    eff_tie = float(tie_gap_min) if tie_gap_min is not None else tcfg["tie_gap_min"]
+    rescue_sc = tcfg["rescue_score"]
+    rescue_gp = tcfg["rescue_gap"]
+
     gap = float(best_score) - float(other_best)
-    if best_score < gap_hi and gap < gap_min:
+    if gap < eff_tie:
         return False, "ambiguous"
-    in_cat_rescue = (best_score >= 0.56 and gap >= 0.065)
-    if best_score >= threshold or in_cat_rescue:
+    if best_score < eff_gap_hi and gap < eff_gap_min:
+        return False, "ambiguous"
+    in_cat_rescue = best_score >= rescue_sc and gap >= rescue_gp
+    if best_score >= eff_thr or in_cat_rescue:
         return True, ""
     return False, "low_score"
 
@@ -906,8 +1038,8 @@ def slice_cards_from_page(
     k4 = np.ones(4, dtype=np.float32) / 4.0
     k8 = np.ones(8, dtype=np.float32) / 8.0
 
-    cells: list[Image.Image] = []
-    for cx0, cx1 in col_spans:
+    detected_cells: list[tuple[int, int, Image.Image]] = []
+    for col_idx, (cx0, cx1) in enumerate(col_spans):
         if cx1 > w or cx0 < 0:
             continue
         # 水平隔 3 像素采样计算 15 分位与中位数，精度等价且切片耗时缩短 3 倍
@@ -951,12 +1083,31 @@ def slice_cards_from_page(
                 iy1 = yb - bot_trim
                 iy0 = iy1 - inner_side
                 if iy0 >= min_top_y and iy1 <= h:
-                    cells.append(
-                        im_rgb.crop((cx0 + 2 + inset, iy0 + inset, cx1 - 2 - inset, iy1 - inset))
+                    detected_cells.append(
+                        (
+                            int(iy0),
+                            col_idx,
+                            im_rgb.crop((cx0 + 2 + inset, iy0 + inset, cx1 - 2 - inset, iy1 - inset)),
+                        )
                     )
                 y = yb_rel + int(cw * 0.90)
             else:
                 y += 1
+
+    # 按游戏真实网格阅读顺序（从上到下逐行、行内从左到右）聚类排序，确保序列对齐与尾卡判断顺序正确
+    detected_cells.sort(key=lambda item: (item[0], item[1]))
+    row_tol = max(12.0, inner_side * 0.45)
+    rows: list[list[tuple[int, int, Image.Image]]] = []
+    for item in detected_cells:
+        if rows and abs(item[0] - rows[-1][0][0]) <= row_tol:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    cells: list[Image.Image] = []
+    for row in rows:
+        row.sort(key=lambda item: item[1])
+        for _, _, cell_img in row:
+            cells.append(cell_img)
     return cells
 
 
@@ -1131,18 +1282,35 @@ def match_single_card_detailed(
     top_k: int = 64,
     crop_img: Image.Image | None = None,
     *,
+    category: str = "",
     enable_128: bool = True,
-    trigger_128_score: float = TRIGGER_128_SCORE,
-    trigger_128_gap: float = TRIGGER_128_GAP,
+    trigger_128_score: float | None = None,
+    trigger_128_gap: float | None = None,
 ) -> dict[str, Any]:
     """
-    两档精排匹配：
-    - 常规路径：32 粗排 + 32/64 精排（高分且领先足够直接定案，不触发 128）
-    - 兜底路径：当 64/32 最佳分 < 0.80 或与非同家族第二名差距 < 0.05 时，
-      对 Top 3 家族代表形态做 128×128 五线索（含移位/缩放对齐）跨家族联合精排，
-      先定家族、再定形态，彻底消除先锁错家族导致假阳性的病根。
+    两段式动态原生分辨率精排匹配（v1.3.1）：
+    - 粗排阶段：恒定 64 候选入池（不再按分数缩到 16），32×32 多线索初筛；高分且领先足够直接定案；
+    - 精排阶段：当低分或低分差触发时，对 Top 5 家族代表形态做动态原生分辨率全色域 CIE Lab 五线索联合精排，
+      先跨家族公平竞争定家族、再在获胜家族补全形态；去掉人工抬分，改用统一仿射校准标尺保证分数跨路径可比。
     """
     has_info = _has_hover_info_badge(c32)
+    tcfg = get_tier_config(category)
+    eff_trig_sc = float(trigger_128_score) if trigger_128_score is not None else tcfg["trigger_native_score"]
+    eff_trig_gap = float(trigger_128_gap) if trigger_128_gap is not None else tcfg["trigger_native_gap"]
+    gap_window = max(tcfg["gap_min"], 0.035)
+
+    def _collect_gap_ids(pairs: list[tuple[str, float]], top_sc: float) -> list[str]:
+        out_ids: list[str] = []
+        seen_g: set[str] = set()
+        for iid_p, sc_p in sorted(pairs, key=lambda kv: kv[1], reverse=True):
+            if iid_p in seen_g:
+                continue
+            if (top_sc - float(sc_p)) <= gap_window + 1e-6:
+                seen_g.add(iid_p)
+                out_ids.append(iid_p)
+            else:
+                break
+        return out_ids
 
     q_edge = _grad_mag(c32.mean(axis=2))[_MASK]
     q_edge = q_edge - q_edge.mean()
@@ -1153,21 +1321,13 @@ def match_single_card_detailed(
     s_edg = sub_edge @ qe_vec
     s_rough = 0.68 * s_rgb + 0.32 * s_edg
 
-    k_fast = min(16, len(s_rough))
-    top_local = np.argpartition(s_rough, -k_fast)[-k_fast:]
+    # 粗排候选池恒定 >= 64（不按分数缩到 16），确保 Top 5 竞争家族稳定入池
+    k = min(max(int(top_k), 64), len(s_rough))
+    top_local = np.argpartition(s_rough, -k)[-k:]
     refined = rerank_multicue(c32, sub_rgb[top_local], sub_alpha[top_local], has_info=has_info)
     best_i = int(np.argmax(refined))
     best_local = int(top_local[best_i])
     best_score = float(refined[best_i])
-
-    # 若高分未达 0.82（或领先不足 0.06），扩充到完整 top_k=64，确保 Top 3 竞争家族全部入池
-    if best_score < 0.82 and len(s_rough) > k_fast:
-        k = min(top_k, len(s_rough))
-        top_local = np.argpartition(s_rough, -k)[-k:]
-        refined = rerank_multicue(c32, sub_rgb[top_local], sub_alpha[top_local], has_info=has_info)
-        best_i = int(np.argmax(refined))
-        best_local = int(top_local[best_i])
-        best_score = float(refined[best_i])
 
     if best_score < 0.72 and len(top_local) > 0:
         t_rgb = sub_rgb[top_local]
@@ -1202,9 +1362,8 @@ def match_single_card_detailed(
     fam_second = 0.0
     c64_cache: np.ndarray | None = None
     bg_col_cache: np.ndarray | None = None
-    hi_promoted = False
 
-    # 64×64 抗光柱常规精排（仅低分 <0.70 时跑）
+    # 64×64 抗光柱补检（仅低分 <0.70 时协助拉起可能被粗排漏掉的细线条候选；严禁人工抬分！）
     if crop_img is not None and best_score < 0.70 and len(top_local) > 0:
         try:
             c64 = np.asarray(
@@ -1221,151 +1380,139 @@ def match_single_card_detailed(
                 for li in cand_locals
             ]
             cand_iids = [ids[g] for g in cand_gids]
-            hi_scores, hi_fgs, best_shifts = _score_candidates_64_shifted(
+            hi_scores, _hi_fgs, _best_shifts = _score_candidates_64_shifted(
                 c64, bg_col, cand_iids, has_info=has_info, top_n=10
             )
             for g_c, sc_c in zip(cand_gids, hi_scores):
                 fv = float(sc_c)
                 if fv > cand_score_map.get(g_c, -1.0):
                     cand_score_map[g_c] = fv
-
-            hi_best_i = int(np.argmax(hi_scores))
-            hi_best_gid = cand_gids[hi_best_i]
-            hi_best_sc = float(hi_scores[hi_best_i])
-            hi_fg_sim = float(hi_fgs[hi_best_i])
-            hi_best_shift = best_shifts[hi_best_i]
-            hi_base_id = str(icon_index[ids[hi_best_gid]]["base_id"])
-            hi_other_best = 0.0
-            for g_c, sc_c in zip(cand_gids, hi_scores):
-                if str(icon_index[ids[g_c]]["base_id"]) != hi_base_id:
-                    fv = float(sc_c)
-                    if fv > hi_other_best:
-                        hi_other_best = fv
-
-            margin_hi = hi_best_sc - hi_other_best
-            if (
-                (hi_best_sc >= 0.48 and margin_hi >= 0.14 and hi_fg_sim >= 0.62)
-                or (hi_best_sc >= 0.65 and margin_hi >= 0.10 and hi_fg_sim >= 0.58)
-            ):
-                hi_promoted = True
-                fam_gids = family_map.get(hi_base_id)
-                if fam_gids and len(fam_gids) > 1:
-                    fam_iids = [ids[g] for g in fam_gids]
-                    bdx, bdy = hi_best_shift
-                    probe_shifts = [(bdx, bdy)]
-                    for dx, dy in ((bdx - 1, bdy), (bdx + 1, bdy), (bdx, bdy - 1), (bdx, bdy + 1)):
-                        if -3 <= dx <= 3 and -5 <= dy <= 5:
-                            probe_shifts.append((dx, dy))
-                    fam_sc64 = np.full(len(fam_iids), -1.0, dtype=np.float32)
-                    for dx, dy in probe_shifts:
-                        sh_f, _ = _score_candidates_64(_shift_card(c64, dx, dy), bg_col, fam_iids, has_info=has_info)
-                        fam_sc64 = np.maximum(fam_sc64, sh_f)
-                    f_ord = np.argsort(fam_sc64)[::-1]
-                    hi_best_gid = int(fam_gids[int(f_ord[0])])
-                    hi_best_sc = float(fam_sc64[int(f_ord[0])])
-                    hi_fam_sec = float(fam_sc64[int(f_ord[1])]) if len(f_ord) > 1 else 0.0
-                    hi_base_sc = hi_best_sc
-                    for idx_f, fgid in enumerate(fam_gids):
-                        if ids[fgid] == hi_base_id:
-                            hi_base_sc = float(fam_sc64[idx_f])
-                            break
-                    fam_second = hi_fam_sec
-                    base_score = hi_base_sc
-                best_global = hi_best_gid
-                best_base_id = hi_base_id
-                best_score = max(best_score, min(0.92, hi_best_sc + min(0.24, margin_hi * 0.65)))
-                other_best = min(other_best, hi_other_best)
+            # 仅在未开启原生精排时采用 64px 真实原始分（绝不叠加人工 bonus）
+            if not enable_128 and len(hi_scores) > 0:
+                hi_best_i = int(np.argmax(hi_scores))
+                hi_best_gid = cand_gids[hi_best_i]
+                hi_best_sc = float(hi_scores[hi_best_i])
+                if hi_best_sc > best_score:
+                    best_global = hi_best_gid
+                    best_base_id = str(icon_index[ids[best_global]]["base_id"])
+                    best_score = hi_best_sc
+                    other_best = max(
+                        (float(sc_c) for g_c, sc_c in zip(cand_gids, hi_scores) if str(icon_index[ids[g_c]]["base_id"]) != best_base_id),
+                        default=0.0,
+                    )
         except Exception:
             pass
 
-    # ==================== 128×128 跨家族精排兜底（不先锁家族！） ====================
-    used_128 = False
-    need_128 = (
+    # ==================== 动态原生分辨率全色域 CIE Lab 跨家族精排（Top 5 家族！） ====================
+    used_native = False
+    need_native = (
         enable_128
         and crop_img is not None
         and len(cand_score_map) > 0
-        and (best_score < trigger_128_score or (best_score - other_best) < trigger_128_gap)
+        and (best_score < eff_trig_sc or (best_score - other_best) < eff_trig_gap)
     )
-    if need_128:
+    if need_native:
         try:
-            # 1. 按家族分组，选出 32/64 得分最高的前 3 个不同家族
-            fam_best_64: dict[str, float] = {}
+            # 1. 按家族分组，选出阶段 1 得分最高的前 5 个不同家族
+            fam_best_s1: dict[str, float] = {}
             for g_c, fv in cand_score_map.items():
                 bid = str(icon_index[ids[g_c]]["base_id"])
-                if bid not in fam_best_64 or fv > fam_best_64[bid]:
-                    fam_best_64[bid] = fv
-            top3_fams = [
-                bid for bid, _ in sorted(fam_best_64.items(), key=lambda kv: kv[1], reverse=True)[:3]
+                if bid not in fam_best_s1 or fv > fam_best_s1[bid]:
+                    fam_best_s1[bid] = fv
+            top5_fams = [
+                bid for bid, _ in sorted(fam_best_s1.items(), key=lambda kv: kv[1], reverse=True)[:5]
             ]
 
-            # 2. 收集 Top 3 家族的全部代表形态（每家族原色+焕新+进化，按粗排靠前，最多 5 个/家族）
+            # 2. 收集 Top 5 家族代表形态（每家族原色保底 + 粗排最高变体，最多 3 个/家族，共 <=15 个）
             id_to_gid_local: dict[str, int] = {}
-            cand_iids_128: list[str] = []
-            fallback_64: dict[str, float] = {}
-            seen_128: set[str] = set()
-            for bid in top3_fams:
+            cand_iids_nat: list[str] = []
+            fallback_s1: dict[str, float] = {}
+            seen_nat: set[str] = set()
+            for bid in top5_fams:
                 fgids = family_map.get(bid) or []
-                # 家族内按 32 粗排/精排分数排序，同时保底纳入原色
-                fgids_sorted = sorted(
-                    fgids,
-                    key=lambda g: (1 if ids[g] == bid else 0, cand_score_map.get(g, -1.0)),
-                    reverse=True,
-                )
-                # 优先取粗排得分高的形态，再补原色
                 fgids_by_sc = sorted(fgids, key=lambda g: cand_score_map.get(g, -1.0), reverse=True)
-                picked_f: list[int] = []
-                for g in fgids_by_sc[:5]:
-                    picked_f.append(g)
-                for g in fgids_sorted:
+                picked_f: list[int] = list(fgids_by_sc[:3])
+                for g in fgids:
                     if ids[g] == bid and g not in picked_f:
-                        picked_f.append(g)
+                        if len(picked_f) >= 3:
+                            picked_f[-1] = g
+                        else:
+                            picked_f.append(g)
+                        break
                 for g in picked_f:
                     iid_g = ids[g]
-                    if iid_g not in seen_128:
-                        seen_128.add(iid_g)
-                        cand_iids_128.append(iid_g)
+                    if iid_g not in seen_nat:
+                        seen_nat.add(iid_g)
+                        cand_iids_nat.append(iid_g)
                         id_to_gid_local[iid_g] = g
-                        fallback_64[iid_g] = cand_score_map.get(g, 0.0)
+                        fallback_s1[iid_g] = cand_score_map.get(g, 0.0)
 
-            sc128_map = _score_candidates_128_aligned(
-                crop_img, cand_iids_128, has_info=has_info, fallback_scores=fallback_64
+            sc_nat_map = _score_candidates_native_lab(
+                crop_img,
+                cand_iids_nat,
+                has_info=has_info,
+                pack="clothes",
+                weights=_W_NATIVE_CLOTH,
+                affine=_AFFINE_NATIVE_CLOTH,
+                fallback_scores=fallback_s1,
             )
-            if sc128_map:
-                used_128 = True
-                # 3. 先由 128 分定家族（跨 3 个家族公平竞争）
-                fam_top128: dict[str, tuple[str, float]] = {}
-                for iid_c, sc_c in sc128_map.items():
+            if sc_nat_map:
+                used_native = True
+                # 3. 先由原生 Lab 校准分跨 5 个家族公平竞争定家族
+                fam_top_nat: dict[str, tuple[str, float]] = {}
+                for iid_c, sc_c in sc_nat_map.items():
                     bid_c = str(icon_index[iid_c]["base_id"])
-                    if bid_c not in fam_top128 or sc_c > fam_top128[bid_c][1]:
-                        fam_top128[bid_c] = (iid_c, float(sc_c))
-                ranked_fams = sorted(fam_top128.items(), key=lambda kv: kv[1][1], reverse=True)
-                win_bid, (win_iid, win_sc128) = ranked_fams[0]
-                sec_fam_sc128 = ranked_fams[1][1][1] if len(ranked_fams) > 1 else 0.0
+                    if bid_c not in fam_top_nat or sc_c > fam_top_nat[bid_c][1]:
+                        fam_top_nat[bid_c] = (iid_c, float(sc_c))
+                ranked_fams = sorted(fam_top_nat.items(), key=lambda kv: kv[1][1], reverse=True)
+                win_bid, (_win_iid, _win_sc_nat) = ranked_fams[0]
+                sec_fam_sc_nat = ranked_fams[1][1][1] if len(ranked_fams) > 1 else 0.0
+
+                # 若获胜家族还有未入初选的其余形态（如 5 形态五星套），在原生分辨率补齐评分确保不漏新形态
+                win_fgids = family_map.get(win_bid) or []
+                extra_iids: list[str] = []
+                extra_fb: dict[str, float] = {}
+                for g in win_fgids:
+                    iid_g = ids[g]
+                    if iid_g not in sc_nat_map:
+                        extra_iids.append(iid_g)
+                        id_to_gid_local[iid_g] = g
+                        extra_fb[iid_g] = cand_score_map.get(g, 0.0)
+                if extra_iids:
+                    extra_scores = _score_candidates_native_lab(
+                        crop_img,
+                        extra_iids,
+                        has_info=has_info,
+                        pack="clothes",
+                        weights=_W_NATIVE_CLOTH,
+                        affine=_AFFINE_NATIVE_CLOTH,
+                        fallback_scores=extra_fb,
+                    )
+                    sc_nat_map.update(extra_scores)
 
                 # 4. 在获胜家族内定形态（计算 base_score 与 fam_second）
                 win_fam_items = sorted(
-                    [(iid_c, float(sc_c)) for iid_c, sc_c in sc128_map.items() if str(icon_index[iid_c]["base_id"]) == win_bid],
+                    [(iid_c, float(sc_c)) for iid_c, sc_c in sc_nat_map.items() if str(icon_index[iid_c]["base_id"]) == win_bid],
                     key=lambda kv: kv[1],
                     reverse=True,
                 )
-                best_iid_128 = win_fam_items[0][0]
-                best_sc_128 = win_fam_items[0][1]
-                fam_sec_128 = win_fam_items[1][1] if len(win_fam_items) > 1 else 0.0
-                base_sc_128 = best_sc_128
+                best_iid_nat = win_fam_items[0][0]
+                best_sc_nat = win_fam_items[0][1]
+                fam_sec_nat = win_fam_items[1][1] if len(win_fam_items) > 1 else 0.0
+                base_sc_nat = best_sc_nat
                 for iid_c, sc_c in win_fam_items:
                     if iid_c == win_bid:
-                        base_sc_128 = sc_c
+                        base_sc_nat = sc_c
                         break
 
-                best_global = id_to_gid_local[best_iid_128]
+                best_global = id_to_gid_local[best_iid_nat]
                 best_base_id = win_bid
-                # 与现有标尺对齐：128 五线索分直接作为裁决分（含真实非同家族 sec_fam_sc128 差距）
-                best_score = best_sc_128
-                other_best = sec_fam_sc128
-                base_score = base_sc_128
-                fam_second = fam_sec_128
+                best_score = best_sc_nat
+                other_best = sec_fam_sc_nat
+                base_score = base_sc_nat
+                fam_second = fam_sec_nat
 
-                scored_pairs_out = [(iid_c, float(sc_c)) for iid_c, sc_c in sc128_map.items()]
+                scored_pairs_out = [(iid_c, float(sc_c)) for iid_c, sc_c in sc_nat_map.items()]
                 return {
                     "best_global": best_global,
                     "best_score": float(best_score),
@@ -1373,13 +1520,15 @@ def match_single_card_detailed(
                     "fam_second": float(fam_second),
                     "other_best": float(other_best),
                     "used_128": True,
+                    "used_native": True,
+                    "gap_candidate_ids": _collect_gap_ids(scored_pairs_out, float(best_score)),
                     "candidates": _format_top_candidates(scored_pairs_out, icon_index, max_n=5),
                 }
         except Exception as exc:
-            logger.warning("128px cross-family rerank error (%s); keeping 64px result", exc)
+            logger.warning("Native Lab cross-family rerank error (%s); keeping Stage 1 result", exc)
 
-    # 常规高分路径：同家族全部形态精排（原色 + 焕新 + 进化 1~3）
-    if not hi_promoted and best_score >= 0.54:
+    # 常规高分高分差快速路径：同家族全部形态精排（原色 + 焕新 + 进化 1~3）
+    if best_score >= 0.54:
         fam_gids = family_map.get(best_base_id)
         if fam_gids and len(fam_gids) > 1:
             fam_arr = np.array(fam_gids, dtype=np.int64)
@@ -1398,35 +1547,34 @@ def match_single_card_detailed(
                 if ids[gid] == best_base_id:
                     base_score = float(fam_scores[idx_in_fam])
                     break
-            if crop_img is not None and ((top_fam_sc - fam_second) < 0.045 or top_fam_sc < 0.84):
+            # 若同家族不同形态（如原色 vs 焕新/进化）分差接近，使用动态原生分辨率 Lab 精分形态！
+            if crop_img is not None and enable_128 and ((top_fam_sc - fam_second) < 0.045 or top_fam_sc < 0.84):
                 try:
-                    c64_f = c64_cache
-                    bg_f = bg_col_cache
-                    if c64_f is None or bg_f is None:
-                        c64_f = np.asarray(
-                            crop_img.convert("RGB").resize((_SZ64, _SZ64), Image.Resampling.BILINEAR),
-                            dtype=np.float32,
-                        )
-                        bg_f = _estimate_col_bg_64(c64_f)
                     fam_iids = [ids[g] for g in fam_gids]
-                    f64, _ = _score_candidates_64(c64_f, bg_f, fam_iids, has_info=has_info)
-                    if float(f64.max()) < 0.82:
-                        for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-1, 0), (1, 0), (0, -1), (0, 1)):
-                            sh_f64, _ = _score_candidates_64(_shift_card(c64_f, dx, dy), bg_f, fam_iids, has_info=has_info)
-                            f64 = np.maximum(f64, sh_f64)
-                    f64_ord = np.argsort(f64)[::-1]
-                    f64_top = float(f64[int(f64_ord[0])])
-                    f64_sec = float(f64[int(f64_ord[1])]) if len(f64_ord) > 1 else 0.0
-                    f64_base = f64_top
-                    for idx_in_fam, gid in enumerate(fam_gids):
-                        if ids[gid] == best_base_id:
-                            f64_base = float(f64[idx_in_fam])
-                            break
-                    if f64_top >= 0.56 and (f64_top - f64_sec) >= 0.015:
-                        fi = int(f64_ord[0])
-                        top_fam_sc = max(top_fam_sc, f64_top)
-                        fam_second = f64_sec
-                        base_score = f64_base
+                    fam_fb = {ids[g]: float(fam_scores[i_f]) for i_f, g in enumerate(fam_gids)}
+                    fnat = _score_candidates_native_lab(
+                        crop_img,
+                        fam_iids,
+                        has_info=has_info,
+                        pack="clothes",
+                        weights=_W_NATIVE_CLOTH,
+                        affine=_AFFINE_NATIVE_CLOTH,
+                        fallback_scores=fam_fb,
+                    )
+                    if fnat:
+                        fnat_ord = sorted(fnat.items(), key=lambda kv: kv[1], reverse=True)
+                        fn_top_iid, fn_top_sc = fnat_ord[0]
+                        fn_sec_sc = fnat_ord[1][1] if len(fnat_ord) > 1 else 0.0
+                        fn_base_sc = fnat.get(best_base_id, fn_top_sc)
+                        if fn_top_sc >= 0.56 and (fn_top_sc - fn_sec_sc) >= 0.012:
+                            for idx_in_fam, gid in enumerate(fam_gids):
+                                if ids[gid] == fn_top_iid:
+                                    fi = idx_in_fam
+                                    break
+                            top_fam_sc = max(top_fam_sc, fn_top_sc)
+                            fam_second = fn_sec_sc
+                            base_score = fn_base_sc
+                            used_native = True
                 except Exception:
                     pass
             if top_fam_sc >= best_score - 0.015:
@@ -1443,7 +1591,9 @@ def match_single_card_detailed(
         "base_score": float(base_score),
         "fam_second": float(fam_second),
         "other_best": float(other_best),
-        "used_128": used_128,
+        "used_128": used_native,
+        "used_native": used_native,
+        "gap_candidate_ids": _collect_gap_ids(scored_pairs_out, float(best_score)),
         "candidates": _format_top_candidates(scored_pairs_out, icon_index, max_n=5),
     }
 
@@ -1788,12 +1938,71 @@ def _augment_unmatched_candidates_cross_cat(
     return out[:max_n]
 
 
+def _read_session_sort_mode(session_dir: Path | None) -> str:
+    """读取录屏会话记录的游戏排序方式；未明确标明 'quality' 一律关闭序列对齐，绝不猜测。"""
+    if session_dir is None:
+        return "other"
+    meta_p = Path(session_dir) / "session_meta.json"
+    if not meta_p.is_file():
+        return "other"
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        if isinstance(meta, dict):
+            sm = str(meta.get("sort_mode") or "other").strip().lower()
+            return sm if sm in ("quality", "time", "other") else "other"
+    except Exception:
+        pass
+    return "other"
+
+
+def _build_cloth_owned_fp_index(
+    ap: Any,
+    account_items: dict[str, dict[str, Any]],
+    matched_icon_ids: set[str],
+    clothes_by_id: dict[str, dict[str, Any]],
+) -> OwnedFingerprintIndex:
+    """构建当前已拥有服装图片指纹索引（严格排除待确认删除项，仅做未匹配抑制，绝不往衣柜加件）。"""
+    fp_data = load_fingerprints(ap.card_fingerprints_json)
+    ov_entries = load_manual_overrides(ap.manual_overrides_json).get("entries") or []
+    blocked_bases: set[str] = set()
+    blocked_forms: set[str] = set()
+    for ov in ov_entries:
+        if not isinstance(ov, dict):
+            continue
+        bid = str(ov.get("base_id") or "").strip()
+        if not bid:
+            continue
+        scope = str(ov.get("scope") or "item")
+        if scope == "item":
+            blocked_bases.add(bid)
+        else:
+            if ov.get("form_id"):
+                blocked_forms.add(str(ov["form_id"]))
+            bc = clothes_by_id.get(bid) or {}
+            if scope == "glow":
+                gu = bc.get("glow_up")
+                if isinstance(gu, dict) and gu.get("id"):
+                    blocked_forms.add(str(gu["id"]))
+            elif scope == "evo":
+                min_st = int(ov.get("evo_stage", 1) or 1)
+                for ev in bc.get("evolutions") or []:
+                    if isinstance(ev, dict) and int(ev.get("stage", 0) or 0) >= min_st and ev.get("id"):
+                        blocked_forms.add(str(ev["id"]))
+    return OwnedFingerprintIndex(
+        fp_data.get("cloth") or [],
+        owned_form_ids=matched_icon_ids,
+        owned_base_ids=set(account_items.keys()),
+        blocked_base_ids=blocked_bases,
+        blocked_form_ids=blocked_forms,
+    )
+
+
 def _load_existing_unmatched_with_vecs(
     unmatched_json: Path, unmatched_dir: Path
-) -> tuple[list[dict[str, Any]], list[np.ndarray]]:
-    """读取已有未匹配记录并提取历史裁剪图特征向量，确保单区重录/更新录入不重复叠加同一张卡。"""
+) -> tuple[list[dict[str, Any]], list[np.ndarray | None]]:
+    """读取已有未匹配记录并提取历史裁剪图特征向量（与记录列表严格等长对齐，缺图/损坏补 None）。"""
     records: list[dict[str, Any]] = []
-    vecs: list[np.ndarray] = []
+    vecs: list[np.ndarray | None] = []
     if not unmatched_json.is_file():
         return records, vecs
     try:
@@ -1807,6 +2016,7 @@ def _load_existing_unmatched_with_vecs(
         if not isinstance(it, dict):
             continue
         records.append(it)
+        vec_item: np.ndarray | None = None
         fn = str(it.get("file") or "")
         if fn and unmatched_dir.is_dir():
             fp = safe_child_file(unmatched_dir, fn)
@@ -1818,43 +2028,47 @@ def _load_existing_unmatched_with_vecs(
                     v = v - v.mean()
                     vn = float(np.linalg.norm(v))
                     if vn > 1e-5:
-                        vecs.append((v / vn).astype(np.float32))
+                        vec_item = (v / vn).astype(np.float32)
                 except Exception:
-                    pass
+                    vec_item = None
+        vecs.append(vec_item)
     return records, vecs
 
 
 def _is_duplicate_unmatched(
     urec: dict[str, Any],
     existing_records: list[dict[str, Any]],
-    existing_vecs: list[np.ndarray],
+    existing_vecs: list[np.ndarray | None],
 ) -> bool:
+    valid_pairs = [(idx_v, v_v) for idx_v, v_v in enumerate(existing_vecs) if v_v is not None]
+    if not valid_pairs:
+        return False
     qv = urec.get("q_vec")
-    if existing_vecs:
-        exp_dim = int(existing_vecs[0].shape[0])
-        if qv is None or getattr(qv, "shape", ()) != (exp_dim,):
-            crop = urec.get("crop")
-            if crop is not None:
-                try:
-                    c32 = card_to_32(crop.convert("RGB"))
-                    v = c32[_MASK_3]
-                    v = v - v.mean()
-                    vn = float(np.linalg.norm(v))
-                    qv = (v / vn).astype(np.float32) if vn > 1e-5 else None
-                except Exception:
-                    qv = None
-            else:
+    exp_dim = int(valid_pairs[0][1].shape[0])
+    if qv is None or getattr(qv, "shape", ()) != (exp_dim,):
+        crop = urec.get("crop")
+        if crop is not None:
+            try:
+                c32 = card_to_32(crop.convert("RGB"))
+                v = c32[_MASK_3]
+                v = v - v.mean()
+                vn = float(np.linalg.norm(v))
+                qv = (v / vn).astype(np.float32) if vn > 1e-5 else None
+            except Exception:
                 qv = None
-    if qv is not None and existing_vecs:
-        sims = np.asarray(existing_vecs) @ qv
+        else:
+            qv = None
+    if qv is not None:
+        valid_idxs = [p[0] for p in valid_pairs]
+        sims = np.asarray([p[1] for p in valid_pairs]) @ qv
         max_sim = float(sims.max())
         if max_sim >= 0.92:
             return True
-        # 候选同 ID + 裁剪较高相似（>=0.86）亦视为同卡，防微弱帧抖动叠加重复条
+        # 候选同 ID + 裁剪较高相似（>=0.86）亦视为同卡，防微弱帧抖动叠加重复条（通过原始索引精确对齐记录）
         bg_id = str(urec.get("best_guess_id") or "")
         if bg_id and max_sim >= 0.86:
-            best_idx = int(np.argmax(sims))
-            if best_idx < len(existing_records) and str(existing_records[best_idx].get("best_guess_id") or "") == bg_id:
+            best_orig_idx = valid_idxs[int(np.argmax(sims))]
+            if best_orig_idx < len(existing_records) and str(existing_records[best_orig_idx].get("best_guess_id") or "") == bg_id:
                 return True
     return False
 
@@ -1883,6 +2097,7 @@ def _apply_post_gates_and_merge(
     *,
     orphan_threshold: float = ORPHAN_VARIANT_THRESHOLD,
     override_threshold: float = MANUAL_OVERRIDE_THRESHOLD,
+    fp_records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int, list[dict[str, Any]]]:
     """
     统一后置安全闸门（跨屏累计原件集合 + §4 孤儿闸 + §5 手动修正记忆闸）：
@@ -1995,6 +2210,15 @@ def _apply_post_gates_and_merge(
 
         raw_matches_cnt += 1
         matched_icon_ids.add(chosen_iid)
+        if fp_records_out is not None and meta is not None and meta.get("crop") is not None:
+            fp_records_out.append(
+                {
+                    "base_id": base_id,
+                    "matched_form_id": chosen_iid,
+                    "crop": meta["crop"],
+                    "source": "auto",
+                }
+            )
         entry = account_items.setdefault(
             base_id,
             {
@@ -2043,8 +2267,9 @@ def _write_unmatched_records(
     icon_index: dict[str, dict[str, Any]],
     *,
     preserve_existing: bool = True,
+    owned_fp_index: OwnedFingerprintIndex | None = None,
 ) -> list[dict[str, Any]]:
-    """去重落盘未匹配记录（跨会话加载旧裁剪图特征向量去重；带 reason 与 candidates，不存中文名）。"""
+    """去重落盘未匹配记录（跨会话等长向量去重 + 已拥有件图片指纹抑制 + ambiguous 全拥有剔除）。"""
     import re as _re_uid
 
     ap.unmatched_dir.mkdir(parents=True, exist_ok=True)
@@ -2070,14 +2295,31 @@ def _write_unmatched_records(
         reason = str(urec.get("reason") or "low_score")
         bg_id = str(urec.get("best_guess_id") or "")
         bg_sc = float(urec.get("best_score") or 0.0)
-        # 仅当低分淡入残影且该形态已清晰入库时剔除；被闸门明确拦截（ambiguous/orphan_variant/manually_removed）必须保留！
+        # 仅当低分淡入残影且该形态已清晰入库时剔除；被闸门明确拦截（orphan_variant/manually_removed/order_conflict）保留
         if reason == "low_score" and bg_id in matched_icon_ids and bg_sc >= 0.56:
             continue
+        # v1.3.1 任务一第 4 点：ambiguous 且分差内所有候选形态全部已拥有 -> 剔除；若分差内存在未拥有进化/焕新形态 -> 必须保留
+        if reason == "ambiguous":
+            gap_ids = [str(x) for x in (urec.get("gap_candidate_ids") or []) if str(x)]
+            if not gap_ids:
+                det_c = str(urec.get("detected_category") or "")
+                g_win = max(get_tier_config(det_c)["gap_min"], 0.035)
+                gap_ids = [
+                    str(c["id"])
+                    for c in (urec.get("candidates") or [])
+                    if isinstance(c, dict) and c.get("id") and (bg_sc - float(c.get("score") or 0.0)) <= g_win + 1e-6
+                ]
+            if gap_ids and all(gid_c in matched_icon_ids for gid_c in gap_ids):
+                continue
+        # v1.3.1 任务一第 3 点：新未匹配落盘前查个人图片指纹，与当前已拥有件高度相似直接抑制（绝不凭指纹加件，且不绕过手动删除确认流）
+        if reason != "manually_removed" and owned_fp_index is not None:
+            if owned_fp_index.find_matching_owned(urec.get("crop")) is not None:
+                continue
+
         if _is_duplicate_unmatched(urec, unmatched_records, unmatched_vecs):
             continue
         qv = urec.get("q_vec")
-        if qv is not None:
-            unmatched_vecs.append(qv)
+        unmatched_vecs.append(qv if isinstance(qv, np.ndarray) else None)
         uid = next_uid
         next_uid += 1
         fname = f"unmatched_{uid:04d}.png"
@@ -2171,7 +2413,7 @@ def _review_and_repair_folder_result(
     对刚刚匹配完的分区结果做专项复核，重点解决：
       - 场景 A：同款已命中焕新/进化，但原件因大偏移/细线条未匹配 → 确认后自动忽略（避免黑盒错觉）
       - 场景 B：同款已命中原件，但焕新/进化形态未匹配 → 64×64 大偏移复核达标后自动升格修复
-      - 场景 C：其他因大偏移导致的漏匹 → 64×64 大偏移高优势达标后自动救回
+      - 场景 C：其他因大偏移导致的漏匹 → 64×64 大偏移高优势达标后自动救回（严禁人工抬分）
     """
     unmatched = fres.get("unmatched") or []
     stats = {"checked": len(unmatched), "rescued": 0, "repaired_variant": 0, "ignored_base": 0}
@@ -2217,8 +2459,8 @@ def _review_and_repair_folder_result(
 
     new_unmatched: list[dict[str, Any]] = []
     for urec in unmatched:
-        # 已被差距闸/孤儿闸/手动修正记忆闸明确拦截的记录，绝不在此绕过闸门强行救回
-        if str(urec.get("reason") or "low_score") in ("ambiguous", "orphan_variant", "manually_removed"):
+        # 已被差距闸/孤儿闸/手动修正记忆闸/品质顺序冲突明确拦截的记录，绝不在此绕过闸门强行救回
+        if str(urec.get("reason") or "low_score") in ("ambiguous", "orphan_variant", "manually_removed", "order_conflict"):
             new_unmatched.append(urec)
             continue
         crop = urec.get("crop")
@@ -2258,7 +2500,6 @@ def _review_and_repair_folder_result(
             k_top = min(96, len(s_rough))
             if k_top > 0:
                 t_loc = np.argpartition(s_rough, -k_top)[-k_top:]
-                # 仅对未匹配疑难卡做一次 32×32 多线索初筛 + 保留已命中家族，避免大偏移 64×64 漏掉排在 50~96 名的细线条部件
                 top_order = t_loc[np.argsort(s_rough[t_loc])[::-1]]
                 for li in top_order:
                     gid = int(sub_gids[int(li)]) if sub_gids is not None else int(li)
@@ -2356,7 +2597,7 @@ def _review_and_repair_folder_result(
                 and (r_base_sc < 0 or (r_sc - r_base_sc) >= 0.015)
                 and (r_sc - r_fam_sec) >= 0.008
             ):
-                matches.append((r_iid, max(r_sc, variant_threshold), True, {
+                matches.append((r_iid, r_sc, True, {
                     "crop": crop, "q_vec": qv,
                     "source_folder": urec.get("source_folder", ""),
                     "detected_category": urec.get("detected_category", det_cat),
@@ -2367,12 +2608,11 @@ def _review_and_repair_folder_result(
                 stats["repaired_variant"] += 1
                 continue
 
-            # 场景 C：通用大偏移漏匹救回（必须满足差距闸，防止低分误救假阳性）
+            # 场景 C：通用大偏移漏匹救回（去掉人工抬分，使用真实分数过闸防假阳性）
             margin_r = r_sc - r_other
             if (r_sc >= 0.60 and margin_r >= 0.12 and r_fg >= 0.60) or (r_sc >= 0.68 and margin_r >= GAP_GATE_MIN and r_fg >= 0.58):
-                acc_v = _should_accept_variant(r_iid, r_base_id, max(r_sc, 0.66), max(r_base_sc, 0.0), r_fam_sec, variant_threshold)
-                promoted_sc = max(r_sc, min(0.92, r_sc + min(0.20, max(0.0, margin_r) * 0.5)))
-                matches.append((r_iid, promoted_sc, acc_v, {
+                acc_v = _should_accept_variant(r_iid, r_base_id, r_sc, max(r_base_sc, 0.0), r_fam_sec, variant_threshold)
+                matches.append((r_iid, r_sc, acc_v, {
                     "crop": crop, "q_vec": qv,
                     "source_folder": urec.get("source_folder", ""),
                     "detected_category": urec.get("detected_category", det_cat),
@@ -2416,6 +2656,7 @@ def run_match(
     rebuild_cache: bool = False,
     log_cb: Callable[[str], None] = print,
     progress_cb: Callable[[float, str], None] | None = None,
+    sort_mode: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.time()
     if not CLOTHES_JSON.exists() or not ICON_INDEX_JSON.exists():
@@ -2450,6 +2691,9 @@ def run_match(
 
     ap = get_account_paths()
     cap_dir = Path(capture_dir) if capture_dir else find_latest_capture_dir()
+    eff_sort = str(sort_mode).strip().lower() if sort_mode is not None else _read_session_sort_mode(cap_dir)
+    seq_enabled = (not no_grid) and (eff_sort == "quality")
+    assigned_base_ids = get_assigned_base_ids(ap.card_fingerprints_json, "cloth")
     col_spans = None if no_grid else detect_session_columns(cap_dir)
     if col_spans:
         cw = col_spans[0][1] - col_spans[0][0]
@@ -2467,7 +2711,7 @@ def run_match(
     total_pages_all = max(sum(len(imgs) for _, imgs in folder_tasks), 1)
     workers = min(8, max(2, os.cpu_count() or 4))
     log_cb(
-        f"开始多线程并发匹配（{workers} 线程 · {len(folder_tasks)} 个分区 / {total_pages_all} 屏 · V6 全宽底条对齐 + 同家族精排）"
+        f"开始多线程并发匹配（{workers} 线程 · {len(folder_tasks)} 个分区 / {total_pages_all} 屏 · 动态原生分辨率全色域精排）"
     )
     if progress_cb:
         progress_cb(15.0, t_ui("match.starting_threads", w=workers, cats=len(folder_tasks), pages=total_pages_all))
@@ -2522,16 +2766,15 @@ def run_match(
         else:
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
-        if cat_label.startswith("饰品") and acc_indices is not None:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = (
-                acc_dark, acc_gold, acc_edge, acc_rgb, acc_alpha, acc_indices
-            )
-        else:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = (
-                f_dark, f_gold, f_edge, all_rgb, all_alpha, None
-            )
+        eff_cat_label = detected_cat or cat_label
+        aligner = QualitySequenceAligner(
+            section=eff_cat_label,
+            enabled=seq_enabled,
+            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, clothes_by_id),
+            assigned_base_ids=assigned_base_ids,
+        )
 
-        folder_matches: list[tuple[str, float, bool]] = []
+        folder_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         folder_unmatched: list[dict[str, Any]] = []
         prev_page_vecs: list[np.ndarray] = []
         scanned = 0
@@ -2566,6 +2809,7 @@ def run_match(
                 res_d = match_single_card_detailed(
                     c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
                     all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
+                    category=eff_cat_label,
                 )
                 best_global = res_d["best_global"]
                 best_score = res_d["best_score"]
@@ -2573,28 +2817,52 @@ def run_match(
                 fam_sec = res_d["fam_second"]
                 other_best = res_d["other_best"]
                 top_cands = res_d["candidates"]
+                gap_cand_ids = res_d.get("gap_candidate_ids") or []
 
                 matched_iid = ids[best_global]
                 info = icon_index[matched_iid]
-                # 严格单区候选池 + 统一差距闸（不跨区兜底进收集；跨区候选仅出现在未匹配列表）
+                # 严格单区候选池 + 分品类差距闸（不跨区兜底进收集；跨区候选仅出现在未匹配列表）
                 passed, reject_reason = evaluate_match_gates(
-                    best_score=best_score, other_best=other_best, threshold=threshold
+                    best_score=best_score, other_best=other_best, threshold=threshold, category=eff_cat_label
                 )
 
                 if not passed:
                     cands_um = _augment_unmatched_candidates_cross_cat(
                         top_cands, c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
-                        family_map, ids, icon_index, detected_cat or cat_label, crop_img=crop,
+                        family_map, ids, icon_index, eff_cat_label, crop_img=crop,
                     )
+                    if aligner.active:
+                        cands_um = aligner.rerank_candidates(cands_um)
                     folder_unmatched.append(
                         {
                             "crop": crop,
                             "q_vec": qv,
                             "source_folder": cat_label,
-                            "detected_category": detected_cat or cat_label,
+                            "detected_category": eff_cat_label,
                             "source_page": p.name,
                             "reason": reject_reason,
                             "candidates": cands_um,
+                            "gap_candidate_ids": gap_cand_ids,
+                            "best_guess_id": matched_iid,
+                            "best_guess_category": info["category_name"],
+                            "best_score": round(best_score, 4),
+                        }
+                    )
+                    continue
+
+                # 品质排序软序列约束判定（仅明确确认品质排序且连续 16 张预热后生效）
+                seq_res = aligner.evaluate_match(matched_iid, best_score, other_best, top_cands, page=p.name)
+                if seq_res["reject"]:
+                    folder_unmatched.append(
+                        {
+                            "crop": crop,
+                            "q_vec": qv,
+                            "source_folder": cat_label,
+                            "detected_category": eff_cat_label,
+                            "source_page": p.name,
+                            "reason": "order_conflict",
+                            "candidates": seq_res["candidates"][:5],
+                            "gap_candidate_ids": gap_cand_ids,
                             "best_guess_id": matched_iid,
                             "best_guess_category": info["category_name"],
                             "best_score": round(best_score, 4),
@@ -2605,6 +2873,10 @@ def run_match(
                 accept_variant = _should_accept_variant(
                     matched_iid, info["base_id"], best_score, base_sc, fam_sec, variant_threshold
                 )
+                chosen_iid_seq = matched_iid if accept_variant else str(info["base_id"])
+                aligner.observe_accepted(
+                    chosen_iid_seq, best_score, other_best, advance_allowed=seq_res["advance_allowed"]
+                )
                 folder_matches.append(
                     (
                         matched_iid,
@@ -2614,7 +2886,7 @@ def run_match(
                             "crop": crop,
                             "q_vec": qv,
                             "source_folder": cat_label,
-                            "detected_category": detected_cat or cat_label,
+                            "detected_category": eff_cat_label,
                             "source_page": p.name,
                             "candidates": top_cands,
                         },
@@ -2628,7 +2900,7 @@ def run_match(
                     pct = 15.0 + 81.0 * (pages_done / total_pages_all)
                     progress_cb(
                         pct,
-                        f"并发匹配中 [{detected_cat or cat_label}] · {pages_done}/{total_pages_all} 屏 ({int(pct)}%)",
+                        f"并发匹配中 [{eff_cat_label}] · {pages_done}/{total_pages_all} 屏 ({int(pct)}%)",
                     )
 
         fres = {
@@ -2638,6 +2910,7 @@ def run_match(
             "scanned": scanned,
             "matches": folder_matches,
             "unmatched": folder_unmatched,
+            "seq_align": aligner.finalize_summary(),
         }
         fres, _rst = _review_and_repair_folder_result(
             fres,
@@ -2669,6 +2942,7 @@ def run_match(
         tag = f"{cat_label} → 【{det_cat}】" if det_cat and det_cat != cat_label else cat_label
         log_cb(f"  完成 [{tag}]（{fres['pages']} 屏）")
 
+    accepted_fp_records: list[dict[str, Any]] = []
     total_cards_scanned, raw_matches_cnt, raw_unmatched_all = _apply_post_gates_and_merge(
         folder_results,
         account_items,
@@ -2677,6 +2951,7 @@ def run_match(
         icon_index,
         ap.manual_overrides_json,
         existing_base_ids_run,
+        fp_records_out=accepted_fp_records,
     )
 
     _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
@@ -2688,7 +2963,29 @@ def run_match(
                 entry["glowed_up"] = True
         _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
 
-    # 未匹配去重汇总（跨会话去重 + 带 reason 与 candidates）
+    # v1.3.1: 保存自动录入部件图片指纹，并构建已拥有件指纹抑制索引
+    if accepted_fp_records:
+        try:
+            form_map = {bid: list(it.get("owned_icon_ids") or [bid]) for bid, it in account_items.items()}
+            upsert_fingerprints(ap.card_fingerprints_json, "cloth", accepted_fp_records, form_ids_by_base=form_map)
+        except Exception as exc:
+            logger.warning("Failed to upsert cloth fingerprints: %s", exc)
+    owned_fp_index = _build_cloth_owned_fp_index(ap, account_items, matched_icon_ids, clothes_by_id)
+
+    # 写本地序列对齐复盘日志（仅本地保存，不上传）
+    seq_logs = [f["seq_align"] for f in folder_results if isinstance(f.get("seq_align"), dict)]
+    if seq_enabled and seq_logs:
+        try:
+            from .io_utils import atomic_write_json as _awj_seq
+            _awj_seq(
+                cap_dir / "seq_align_log.json",
+                {"session": cap_dir.name, "kind": "cloth", "sections": seq_logs},
+                make_backup=False,
+            )
+        except Exception:
+            pass
+
+    # 未匹配去重汇总（跨会话等长向量去重 + 已拥有件指纹抑制 + ambiguous 全拥有剔除）
     unmatched_records = _write_unmatched_records(
         ap,
         cap_dir.name,
@@ -2696,6 +2993,7 @@ def run_match(
         matched_icon_ids,
         icon_index,
         preserve_existing=True,
+        owned_fp_index=owned_fp_index,
     )
 
     result_list = sorted(account_items.values(), key=lambda x: (int(x["category_id"]), x["id"]))
@@ -2785,6 +3083,7 @@ class StreamingMatcher:
         variant_threshold: float = 0.70,
         max_workers: int = 4,
         incremental: bool = False,
+        sort_mode: str = "other",
     ) -> None:
         self.session_dir = Path(session_dir)
         self.on_folder_matched = on_folder_matched
@@ -2793,6 +3092,7 @@ class StreamingMatcher:
         self.variant_threshold = variant_threshold
         self.max_workers = max(2, min(max_workers, os.cpu_count() or 4))
         self.incremental = bool(incremental)
+        self.sort_mode = str(sort_mode or "other").strip().lower()
 
         self._ready_event = threading.Event()
         self._load_error: Exception | None = None
@@ -2812,6 +3112,7 @@ class StreamingMatcher:
         self._existing_wardrobe_items: dict[str, dict[str, Any]] = {}
         self._existing_owned_icon_ids: frozenset[str] = frozenset()
         self._existing_base_ids: frozenset[str] = frozenset()
+        self._assigned_base_ids: frozenset[str] = frozenset()
         self._inc_page_results: list[dict[str, Any]] = []
         self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
 
@@ -2877,6 +3178,7 @@ class StreamingMatcher:
                     self._acc_slices = (f_dark, f_gold, f_edge, self._all_rgb, self._all_alpha, None)
 
                 ap_init = get_account_paths()
+                self._assigned_base_ids = frozenset(get_assigned_base_ids(ap_init.card_fingerprints_json, "cloth"))
                 if ap_init.my_wardrobe_json.is_file():
                     loaded_items, loaded_icons = _load_existing_wardrobe(ap_init.my_wardrobe_json)
                     self._existing_wardrobe_items = loaded_items
@@ -2954,7 +3256,6 @@ class StreamingMatcher:
                     w, h = im.size
                     if h > w * 1.1:
                         spans = detect_3_columns_from_image(im.convert("RGB"))
-                        # 校验 3 列宽度与区域合理性（避免空页/遮挡页产生畸变列宽）
                         cws = [x1 - x0 for x0, x1 in spans]
                         if (
                             len(spans) == 3
@@ -3027,12 +3328,16 @@ class StreamingMatcher:
         else:
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
-        if (cat_label.startswith("饰品") or (detected_cat and detected_cat.startswith("饰品"))) and self._acc_slices:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = self._acc_slices
-        else:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
+        seq_enabled = (not self.incremental) and (self.sort_mode == "quality")
+        eff_cat_label = detected_cat or cat_label
+        aligner = QualitySequenceAligner(
+            section=eff_cat_label,
+            enabled=seq_enabled,
+            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, self._clothes_by_id),
+            assigned_base_ids=self._assigned_base_ids,
+        )
 
-        folder_matches: list[tuple[str, float, bool]] = []
+        folder_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         folder_unmatched: list[dict[str, Any]] = []
         prev_page_vecs: list[np.ndarray] = []
         scanned = 0
@@ -3061,6 +3366,7 @@ class StreamingMatcher:
                 res_d = match_single_card_detailed(
                     c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
                     all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
+                    category=eff_cat_label,
                 )
                 best_global = res_d["best_global"]
                 best_score = res_d["best_score"]
@@ -3068,6 +3374,7 @@ class StreamingMatcher:
                 fam_sec = res_d["fam_second"]
                 other_best = res_d["other_best"]
                 top_cands = res_d["candidates"]
+                gap_cand_ids = res_d.get("gap_candidate_ids") or []
 
                 page_scores.append(float(best_score))
                 if best_score >= 0.72:
@@ -3075,25 +3382,47 @@ class StreamingMatcher:
 
                 matched_iid = ids[best_global]
                 info = icon_index[matched_iid]
-                # 严格本区候选池 + 统一差距闸（不跨区兜底进收集；跨区候选仅进未匹配候选列表）
+                # 严格本区候选池 + 分品类差距闸（不跨区兜底进收集；跨区候选仅进未匹配候选列表）
                 passed, reject_reason = evaluate_match_gates(
-                    best_score=best_score, other_best=other_best, threshold=self.threshold
+                    best_score=best_score, other_best=other_best, threshold=self.threshold, category=eff_cat_label
                 )
 
                 if not passed:
                     cands_um = _augment_unmatched_candidates_cross_cat(
                         top_cands, c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
-                        family_map, ids, icon_index, detected_cat or cat_label, crop_img=crop,
+                        family_map, ids, icon_index, eff_cat_label, crop_img=crop,
                     )
+                    if aligner.active:
+                        cands_um = aligner.rerank_candidates(cands_um)
                     folder_unmatched.append(
                         {
                             "crop": crop,
                             "q_vec": qv,
                             "source_folder": cat_label,
-                            "detected_category": detected_cat or cat_label,
+                            "detected_category": eff_cat_label,
                             "source_page": p.name,
                             "reason": reject_reason,
                             "candidates": cands_um,
+                            "gap_candidate_ids": gap_cand_ids,
+                            "best_guess_id": matched_iid,
+                            "best_guess_category": info["category_name"],
+                            "best_score": round(best_score, 4),
+                        }
+                    )
+                    continue
+
+                seq_res = aligner.evaluate_match(matched_iid, best_score, other_best, top_cands, page=p.name)
+                if seq_res["reject"]:
+                    folder_unmatched.append(
+                        {
+                            "crop": crop,
+                            "q_vec": qv,
+                            "source_folder": cat_label,
+                            "detected_category": eff_cat_label,
+                            "source_page": p.name,
+                            "reason": "order_conflict",
+                            "candidates": seq_res["candidates"][:5],
+                            "gap_candidate_ids": gap_cand_ids,
                             "best_guess_id": matched_iid,
                             "best_guess_category": info["category_name"],
                             "best_score": round(best_score, 4),
@@ -3104,6 +3433,10 @@ class StreamingMatcher:
                 accept_variant = _should_accept_variant(
                     matched_iid, info["base_id"], best_score, base_sc, fam_sec, self.variant_threshold
                 )
+                chosen_iid_seq = matched_iid if accept_variant else str(info["base_id"])
+                aligner.observe_accepted(
+                    chosen_iid_seq, best_score, other_best, advance_allowed=seq_res["advance_allowed"]
+                )
                 folder_matches.append(
                     (
                         matched_iid,
@@ -3113,7 +3446,7 @@ class StreamingMatcher:
                             "crop": crop,
                             "q_vec": qv,
                             "source_folder": cat_label,
-                            "detected_category": detected_cat or cat_label,
+                            "detected_category": eff_cat_label,
                             "source_page": p.name,
                             "candidates": top_cands,
                         },
@@ -3138,6 +3471,7 @@ class StreamingMatcher:
                         and v_avg >= p1_avg + 0.08
                     ):
                         detected_cat = v_cat
+                        eff_cat_label = detected_cat
                         sub_indices = cat_masks_np[v_cat]
                         s_dark = np.ascontiguousarray(f_dark[sub_indices])
                         s_gold = np.ascontiguousarray(f_gold[sub_indices])
@@ -3147,6 +3481,12 @@ class StreamingMatcher:
                         s_gids = sub_indices
                         folder_matches.clear()
                         folder_unmatched.clear()
+                        aligner = QualitySequenceAligner(
+                            section=eff_cat_label,
+                            enabled=seq_enabled,
+                            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, self._clothes_by_id),
+                            assigned_base_ids=self._assigned_base_ids,
+                        )
                         for crop in crops:
                             c32 = card_to_32(crop)
                             qv = c32[_MASK_3]
@@ -3156,46 +3496,66 @@ class StreamingMatcher:
                             rd2 = match_single_card_detailed(
                                 c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
                                 all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
+                                category=eff_cat_label,
                             )
                             miid = ids[rd2["best_global"]]
                             inf = icon_index[miid]
                             p_ok, p_rsn = evaluate_match_gates(
-                                best_score=rd2["best_score"], other_best=rd2["other_best"], threshold=self.threshold
+                                best_score=rd2["best_score"], other_best=rd2["other_best"], threshold=self.threshold,
+                                category=eff_cat_label,
                             )
                             if p_ok:
-                                acc_v = _should_accept_variant(
-                                    miid, inf["base_id"], rd2["best_score"], rd2["base_score"], rd2["fam_second"], self.variant_threshold
-                                )
-                                folder_matches.append(
-                                    (
-                                        miid,
-                                        rd2["best_score"],
-                                        acc_v,
+                                seq_r2 = aligner.evaluate_match(miid, rd2["best_score"], rd2["other_best"], rd2["candidates"], page=p.name)
+                                if seq_r2["reject"]:
+                                    folder_unmatched.append(
                                         {
                                             "crop": crop, "q_vec": qv, "source_folder": cat_label,
                                             "detected_category": detected_cat, "source_page": p.name,
-                                            "candidates": rd2["candidates"],
-                                        },
+                                            "reason": "order_conflict", "candidates": seq_r2["candidates"][:5],
+                                            "gap_candidate_ids": rd2.get("gap_candidate_ids") or [],
+                                            "best_guess_id": miid,
+                                            "best_guess_category": inf["category_name"], "best_score": round(rd2["best_score"], 4),
+                                        }
                                     )
-                                )
+                                else:
+                                    acc_v = _should_accept_variant(
+                                        miid, inf["base_id"], rd2["best_score"], rd2["base_score"], rd2["fam_second"], self.variant_threshold
+                                    )
+                                    chosen_r2 = miid if acc_v else str(inf["base_id"])
+                                    aligner.observe_accepted(
+                                        chosen_r2, rd2["best_score"], rd2["other_best"], advance_allowed=seq_r2["advance_allowed"]
+                                    )
+                                    folder_matches.append(
+                                        (
+                                            miid,
+                                            rd2["best_score"],
+                                            acc_v,
+                                            {
+                                                "crop": crop, "q_vec": qv, "source_folder": cat_label,
+                                                "detected_category": detected_cat, "source_page": p.name,
+                                                "candidates": rd2["candidates"],
+                                            },
+                                        )
+                                    )
                             else:
                                 cands_um = _augment_unmatched_candidates_cross_cat(
                                     rd2["candidates"], c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
                                     family_map, ids, icon_index, detected_cat, crop_img=crop,
                                 )
+                                if aligner.active:
+                                    cands_um = aligner.rerank_candidates(cands_um)
                                 folder_unmatched.append(
                                     {
                                         "crop": crop, "q_vec": qv, "source_folder": cat_label,
                                         "detected_category": detected_cat, "source_page": p.name,
                                         "reason": p_rsn, "candidates": cands_um,
+                                        "gap_candidate_ids": rd2.get("gap_candidate_ids") or [],
                                         "best_guess_id": miid,
                                         "best_guess_category": inf["category_name"], "best_score": round(rd2["best_score"], 4),
                                     }
                                 )
 
             prev_page_vecs = cur_page_vecs
-
-        # 严格单区模式：known_category 已在开录前锁定，不再静默跨区重匹污染候选池
 
         with self._lock:
             self.matched_count += 1
@@ -3210,6 +3570,7 @@ class StreamingMatcher:
             "scanned": scanned,
             "matches": folder_matches,
             "unmatched": folder_unmatched,
+            "seq_align": aligner.finalize_summary(),
         }
 
     def match_page_incremental(
@@ -3263,17 +3624,12 @@ class StreamingMatcher:
         else:
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
-        if cat_name.startswith("饰品") and self._acc_slices:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = self._acc_slices
-        else:
-            fb_dark, fb_gold, fb_edge, fb_rgb, fb_alpha, fb_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
-
         crops = slice_cards_from_page(img, col_spans=spans, is_only_page=True)
         prev_vecs = self._inc_prev_vecs.get(cat_name, [])
         prev_mat = np.vstack(prev_vecs) if prev_vecs else None
         cur_vecs: list[np.ndarray] = []
 
-        page_matches: list[tuple[str, float, bool]] = []
+        page_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         page_unmatched: list[dict[str, Any]] = []
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
@@ -3293,7 +3649,7 @@ class StreamingMatcher:
                 qvp = (qvp / qvpn).astype(np.float32) if qvpn > 1e-5 else np.zeros_like(qvp, dtype=np.float32)
                 _, psc, _, _, _ = match_single_card_presliced(
                     c32p, qvp, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
-                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=48, crop_img=pcrop,
+                    all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=pcrop,
                 )
                 probe_scores.append(float(psc))
                 if psc >= 0.72:
@@ -3329,6 +3685,7 @@ class StreamingMatcher:
             res_d = match_single_card_detailed(
                 c32, qv, s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids,
                 all_rgb, all_alpha, family_map, ids, icon_index, top_k=64, crop_img=crop,
+                category=eff_cat,
             )
             best_global = res_d["best_global"]
             best_score = res_d["best_score"]
@@ -3336,11 +3693,12 @@ class StreamingMatcher:
             fam_sec = res_d["fam_second"]
             other_best = res_d["other_best"]
             top_cands = res_d["candidates"]
+            gap_cand_ids = res_d.get("gap_candidate_ids") or []
 
             matched_iid = ids[best_global]
             info = icon_index[matched_iid]
             passed, reject_reason = evaluate_match_gates(
-                best_score=best_score, other_best=other_best, threshold=self.threshold
+                best_score=best_score, other_best=other_best, threshold=self.threshold, category=eff_cat
             )
             if not passed:
                 card_owned_flags.append(False)
@@ -3357,6 +3715,7 @@ class StreamingMatcher:
                         "source_page": page_path.name,
                         "reason": reject_reason,
                         "candidates": cands_um,
+                        "gap_candidate_ids": gap_cand_ids,
                         "best_guess_id": matched_iid,
                         "best_guess_category": info["category_name"],
                         "best_score": round(best_score, 4),
@@ -3368,7 +3727,6 @@ class StreamingMatcher:
             accept_variant = _should_accept_variant(
                 matched_iid, base_id, best_score, base_sc, fam_sec, self.variant_threshold
             )
-            # 若原件已在旧衣柜中，且本张图以可靠优势指向未拥有的焕新/进化形态，必须采纳为新形态！
             if (
                 not accept_variant
                 and matched_iid != base_id
@@ -3381,10 +3739,8 @@ class StreamingMatcher:
                 accept_variant = True
 
             chosen_iid = matched_iid if accept_variant else base_id
-            # 严格按精确形态 ID 查重：冻结自启动前旧衣柜（新衣服两屏出现绝不误判已有；未拥有焕新/进化绝不误判原件）
             exact_owned = chosen_iid in self._existing_owned_icon_ids
             if exact_owned:
-                # 保护：若视觉首选其实是未拥有变体且略微领先原色，仅作保守跳过而不作为换区停机信号
                 ambiguous_new_variant = (
                     chosen_iid == base_id
                     and matched_iid != base_id
@@ -3482,7 +3838,6 @@ class StreamingMatcher:
             raise self._load_error
 
         folder_results: list[dict[str, Any]] = []
-        # 增量模式先按分区聚合再统一做第三环节审查修复，恢复跨页同家族互救能力并修正 folders_scanned 统计
         if inc_results:
             grouped_inc: dict[str, dict[str, Any]] = {}
             for pg_res in inc_results:
@@ -3543,7 +3898,6 @@ class StreamingMatcher:
             self._review_pool.shutdown(wait=False, cancel_futures=True)
 
         ap = get_account_paths()
-        # 无论单区全新录入还是更新录入，始终以现有衣柜为基底（只增不减）
         account_items: dict[str, dict[str, Any]] = json.loads(
             json.dumps(self._existing_wardrobe_items, ensure_ascii=False)
         )
@@ -3553,6 +3907,7 @@ class StreamingMatcher:
         prev_evo_by_id = {bid: int(it.get("evolution_stage", 0) or 0) for bid, it in account_items.items()}
         prev_glow_by_id = {bid: bool(it.get("glowed_up")) for bid, it in account_items.items()}
 
+        accepted_fp_records: list[dict[str, Any]] = []
         total_cards_scanned, raw_matches_cnt, raw_unmatched_all = _apply_post_gates_and_merge(
             folder_results,
             account_items,
@@ -3561,11 +3916,11 @@ class StreamingMatcher:
             self._icon_index,
             ap.manual_overrides_json,
             self._existing_base_ids,
+            fp_records_out=accepted_fp_records,
         )
 
         _reconcile_wardrobe_invariants(account_items, self._clothes_by_id, matched_icon_ids)
         if prev_evo_by_id or prev_glow_by_id:
-            # 防止任何局部/中断/重录扫描导致已有套装进化/焕新状态被意外降级
             for bid, entry in account_items.items():
                 if bid in prev_evo_by_id and int(entry.get("evolution_stage", 0) or 0) < prev_evo_by_id[bid]:
                     entry["evolution_stage"] = prev_evo_by_id[bid]
@@ -3573,7 +3928,27 @@ class StreamingMatcher:
                     entry["glowed_up"] = True
             _reconcile_wardrobe_invariants(account_items, self._clothes_by_id, matched_icon_ids)
 
-        # 单区与更新录入统一保留旧未匹配并按图向量跨会话去重（同卡不重复叠加）
+        # v1.3.1: 保存自动录入部件图片指纹，并构建已拥有件指纹抑制索引
+        if accepted_fp_records:
+            try:
+                form_map = {bid: list(it.get("owned_icon_ids") or [bid]) for bid, it in account_items.items()}
+                upsert_fingerprints(ap.card_fingerprints_json, "cloth", accepted_fp_records, form_ids_by_base=form_map)
+            except Exception as exc:
+                logger.warning("Failed to upsert cloth fingerprints: %s", exc)
+        owned_fp_index = _build_cloth_owned_fp_index(ap, account_items, matched_icon_ids, self._clothes_by_id)
+
+        seq_logs = [f["seq_align"] for f in folder_results if isinstance(f.get("seq_align"), dict)]
+        if (not self.incremental) and self.sort_mode == "quality" and seq_logs:
+            try:
+                from .io_utils import atomic_write_json as _awj_seq
+                _awj_seq(
+                    self.session_dir / "seq_align_log.json",
+                    {"session": self.session_dir.name, "kind": "cloth", "sections": seq_logs},
+                    make_backup=False,
+                )
+            except Exception:
+                pass
+
         unmatched_records = _write_unmatched_records(
             ap,
             self.session_dir.name,
@@ -3581,6 +3956,7 @@ class StreamingMatcher:
             matched_icon_ids,
             self._icon_index,
             preserve_existing=True,
+            owned_fp_index=owned_fp_index,
         )
 
         result_list = sorted(account_items.values(), key=lambda x: (int(x["category_id"]), x["id"]))
@@ -3695,6 +4071,7 @@ def rematch_unmatched(
 
     remaining_items: list[dict[str, Any]] = []
     newly_matched = 0
+    matched_fp_records: list[dict[str, Any]] = []
 
     for u in unmatched_items:
         if not isinstance(u, dict):
@@ -3737,6 +4114,7 @@ def rematch_unmatched(
                 ids,
                 icon_index,
                 crop_img=crop,
+                category=det_cat,
             )
         else:
             res_d = match_single_card_detailed(
@@ -3754,6 +4132,7 @@ def rematch_unmatched(
                 ids,
                 icon_index,
                 crop_img=crop,
+                category=det_cat,
             )
 
         best_global = res_d["best_global"]
@@ -3762,6 +4141,7 @@ def rematch_unmatched(
         fam_second_score = res_d["fam_second"]
         other_best_score = res_d["other_best"]
         top_cands = res_d["candidates"]
+        gap_cand_ids = res_d.get("gap_candidate_ids") or []
 
         matched_iid = ids[best_global]
         info = icon_index[matched_iid]
@@ -3769,7 +4149,7 @@ def rematch_unmatched(
         base_cloth = clothes_by_id.get(base_id)
 
         passed, reject_reason = evaluate_match_gates(
-            best_score=best_score, other_best=other_best_score, threshold=threshold
+            best_score=best_score, other_best=other_best_score, threshold=threshold, category=det_cat
         )
         accept_variant = (
             _should_accept_variant(
@@ -3803,6 +4183,9 @@ def rematch_unmatched(
 
         if passed and base_cloth:
             matched_icon_ids.add(chosen_iid)
+            matched_fp_records.append(
+                {"base_id": base_id, "matched_form_id": chosen_iid, "crop": crop, "source": "auto"}
+            )
             entry = account_items.setdefault(
                 base_id,
                 {
@@ -3853,6 +4236,7 @@ def rematch_unmatched(
             updated_u.pop("best_guess_name", None)
             updated_u["best_guess_category"] = info.get("category_name") or ""
             updated_u["best_score"] = round(best_score, 4)
+            updated_u["_gap_candidate_ids"] = gap_cand_ids
             remaining_items.append(updated_u)
 
     newly_ignored = 0
@@ -3914,6 +4298,10 @@ def rematch_unmatched(
                 else:
                     continue
             matched_icon_ids.add(chosen_iid)
+            if isinstance(_m_meta, dict) and _m_meta.get("crop") is not None:
+                matched_fp_records.append(
+                    {"base_id": bid_m, "matched_form_id": chosen_iid, "crop": _m_meta["crop"], "source": "auto"}
+                )
             entry = account_items.setdefault(
                 bid_m,
                 {
@@ -3949,11 +4337,42 @@ def rematch_unmatched(
                     entry["matched_variants"].append(bc_m["name"])
             newly_matched += 1
 
+        # 刷新指纹并执行任务一第 3 & 4 点剔除（已拥有件同图抑制 + ambiguous 全拥有剔除）
+        if matched_fp_records:
+            try:
+                _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
+                fmap_r = {bid: list(it.get("owned_icon_ids") or [bid]) for bid, it in account_items.items()}
+                upsert_fingerprints(ap.card_fingerprints_json, "cloth", matched_fp_records, form_ids_by_base=fmap_r)
+            except Exception:
+                pass
+        owned_fp_idx_r = _build_cloth_owned_fp_index(ap, account_items, matched_icon_ids, clothes_by_id)
+
         new_rem: list[dict[str, Any]] = []
         for idx_r, ru in enumerate(remaining_items):
             if idx_r in kept_indices:
                 ux = updated_by_idx[idx_r]
-                clean_u = {k: v for k, v in ux.items() if k not in ("crop", "q_vec", "_orig_idx", "_crop_path")}
+                rsn_u = str(ux.get("reason") or "low_score")
+                drop_u = False
+                if rsn_u == "ambiguous":
+                    gids_u = [str(x) for x in (ux.get("_gap_candidate_ids") or []) if str(x)]
+                    if gids_u and all(g in matched_icon_ids for g in gids_u):
+                        drop_u = True
+                if not drop_u and rsn_u != "manually_removed" and ux.get("crop") is not None:
+                    if owned_fp_idx_r.find_matching_owned(ux["crop"]) is not None:
+                        drop_u = True
+                if drop_u:
+                    cp_d = ux.get("_crop_path")
+                    if cp_d is not None:
+                        try:
+                            cp_d.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    continue
+                clean_u = {
+                    k: v
+                    for k, v in ux.items()
+                    if k not in ("crop", "q_vec", "_orig_idx", "_crop_path", "_gap_candidate_ids")
+                }
                 new_rem.append(clean_u)
             else:
                 fname_r = str(ru.get("file") or "")
@@ -3965,6 +4384,13 @@ def rematch_unmatched(
                         pass
         newly_ignored = int(rstats.get("ignored_base") or 0)
         remaining_items = new_rem
+    elif matched_fp_records:
+        try:
+            _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)
+            fmap_r = {bid: list(it.get("owned_icon_ids") or [bid]) for bid, it in account_items.items()}
+            upsert_fingerprints(ap.card_fingerprints_json, "cloth", matched_fp_records, form_ids_by_base=fmap_r)
+        except Exception:
+            pass
 
     if newly_matched > 0:
         _reconcile_wardrobe_invariants(account_items, clothes_by_id, matched_icon_ids)

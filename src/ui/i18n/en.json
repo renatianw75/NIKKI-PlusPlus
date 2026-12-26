@@ -1171,5 +1171,18 @@
   "service.no_license": "LICENSE file not found",
   "service.third_party_title": "Third-Party Notices & Credits (THIRD_PARTY_NOTICES.md)",
   "service.loading_third_party": "Loading third-party notices…",
-  "service.no_third_party": "THIRD_PARTY_NOTICES.md file not found"
+  "service.no_third_party": "THIRD_PARTY_NOTICES.md file not found",
+  "code_helper.dye_areas": "Area {areas}",
+  "code_helper.dye_swatch_parens": "{label} ({area})",
+  "oc.dye_role_hair_main": "Main Hair",
+  "oc.dye_role_hair_sub": "Gradient Hair",
+  "oc.dye_role_fx": "FX Color",
+  "oc.dye_role_ext": "Ext {ftag}",
+  "unmatched.reason_short_order": "Order Conflict",
+  "unmatched.reason_desc_order": "Reason: Under Quality sort, the top match conflicted with sequence order at a low margin. Candidates were reordered by sequence for confirmation.",
+  "ball_cap.confirm_sort_label": "In-Game Sort",
+  "ball_cap.sort_quality": "Quality",
+  "ball_cap.sort_time": "Obtained Time",
+  "ball_cap.sort_other": "Level / Unsure",
+  "ball_cap.confirm_sort_hint": "Sequence alignment is enabled only when Quality sort is confirmed; disabled otherwise."
 }

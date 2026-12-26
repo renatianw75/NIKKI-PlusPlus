@@ -519,20 +519,13 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                 by_item_raw.setdefault(int(cid), []).append(rec)
 
         for item_id, recs in by_item_raw.items():
-            max_primary = max(
-                (int(r.get("TargetGroupID", 0) or 0) for r in recs if int(r.get("FeatureTag", 0) or 0) == 1),
-                default=0,
-            )
             for rec in recs:
                 ftag = int(rec.get("FeatureTag", 0) or 0)
                 tgroup = int(rec.get("TargetGroupID", 1) or 1)
                 core = rec.get("CoreData") if isinstance(rec.get("CoreData"), dict) else {}
 
-                if ftag == 1:
+                if ftag in (1, 3):
                     area_num = tgroup
-                    _append_core_color_entry(dyes_by_item, item_id, area_num, ftag, core, "")
-                elif ftag == 3:
-                    area_num = max_primary + tgroup
                     _append_core_color_entry(dyes_by_item, item_id, area_num, ftag, core, "")
                 elif ftag == 6:
                     # 发型染色：区分主发色与真实双色渐变
@@ -548,7 +541,7 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                                 "palette_id": pid,
                                 "slot": slot,
                                 "hex": hex_c,
-                                "role": "主发色",
+                                "role": t_ui("oc.dye_role_hair_main"),
                             }
                         )
                     grid1 = core.get("ColorGridID1")
@@ -569,7 +562,7 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                                 "palette_id": pid1,
                                 "slot": slot1,
                                 "hex": hex_c1,
-                                "role": "渐变副色",
+                                "role": t_ui("oc.dye_role_hair_sub"),
                             }
                         )
                     if isinstance(hair_mode, int) and hair_mode > 1:
@@ -579,11 +572,11 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                         _add_note(item_id, f"发丝光泽偏移 {float(rough):+.2f}")
                 elif ftag == 7:
                     special_by_item[item_id] = True
-                    added = _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, "特效调色")
+                    added = _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, t_ui("oc.dye_role_fx"))
                     if not added:
                         _add_note(item_id, t_ui("oc.dye_special_effect"))
                 else:
-                    _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, f"扩展区{ftag}")
+                    _append_core_color_entry(dyes_by_item, item_id, tgroup, ftag, core, t_ui("oc.dye_role_ext", ftag=ftag))
                     tex_id = core.get("TextureID") or core.get("texture_id")
                     if tex_id is not None and str(tex_id) != "0":
                         _add_note(item_id, f"织纹图案 #{tex_id}")
@@ -626,12 +619,11 @@ def _extract_raw_dyes(data: Any, root: dict[str, Any]) -> tuple[dict[int, list[d
                         hx = linear_rgb_to_hex(cobj.get("rgba") or cobj) or ""
                         if isinstance(cg, int) and cg != 0:
                             parsed_od.append((tg, ft, cg, hx))
-                max_p = max((tg for tg, ft, _, _ in parsed_od if ft == 1), default=0)
                 for tg, ft, cg, hx in parsed_od:
                     pid, slot = grid_id_to_palette(cg)
                     dyes_by_item.setdefault(item_id, []).append(
                         {
-                            "area_num": (max_p + tg) if ft == 3 else tg,
+                            "area_num": tg,
                             "feature_tag": ft,
                             "palette_id": pid,
                             "slot": slot,
@@ -1472,7 +1464,7 @@ class OutfitCodeAnalyzer:
             "has_special_effect": has_special_effect,
             "has_slider_dye": has_slider_dye,
             "palette_count": len(palette_ids),
-            "dye_area_count": len({(d["feature_tag"], d["area_num"]) for d in raw_dyes}),
+            "dye_area_count": len({int(d.get("area_num", 1) or 1) for d in raw_dyes}),
             "dye_groups": dye_groups,
             "dye_notes": dye_notes,
             "is_customized": custom_info is not None,
@@ -1571,12 +1563,8 @@ class OutfitCodeAnalyzer:
             swatches = []
             for sw in g["_swatch_map"].values():
                 areas = sorted(sw["areas"])
-                if len(areas) == 1:
-                    area_text = f"区域{areas[0]:02d}"
-                elif len(areas) <= 3:
-                    area_text = "区域" + "/".join(f"{a:02d}" for a in areas)
-                else:
-                    area_text = f"共{len(areas)}个区域"
+                joined = "/".join(str(a) for a in areas)
+                area_text = t_ui("code_helper.dye_areas", areas=joined) if areas else ""
                 swatches.append(
                     {
                         "slot": sw["slot"],

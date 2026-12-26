@@ -17,6 +17,7 @@ from .paths import (
     ACCOUNT_PREFS_JSON,
     CAPTURES_DIR,
     CAPTURES_MAKEUP_DIR,
+    CARD_FINGERPRINTS_JSON,
     CLOTHES_JSON,
     MAKEUP_META_JSON,
     MANUAL_OVERRIDES_JSON,
@@ -60,6 +61,7 @@ class AccountPaths:
     account_prefs_json: Path
     manual_overrides_json: Path
     record_checklist_json: Path
+    card_fingerprints_json: Path
 
 
 _LOCK = threading.Lock()
@@ -83,6 +85,7 @@ def _has_legacy_root_data() -> bool:
         ACCOUNT_PREFS_JSON,
         MANUAL_OVERRIDES_JSON,
         RECORD_CHECKLIST_JSON,
+        CARD_FINGERPRINTS_JSON,
     ):
         if p.is_file():
             return True
@@ -289,6 +292,7 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
             account_prefs_json=ACCOUNT_PREFS_JSON,
             manual_overrides_json=MANUAL_OVERRIDES_JSON,
             record_checklist_json=RECORD_CHECKLIST_JSON,
+            card_fingerprints_json=CARD_FINGERPRINTS_JSON,
         )
     base = ACCOUNTS_DIR / aid
     return AccountPaths(
@@ -307,6 +311,7 @@ def get_account_paths(account_id: str | None = None) -> AccountPaths:
         account_prefs_json=base / "account_prefs.json",
         manual_overrides_json=base / "manual_overrides.json",
         record_checklist_json=base / "record_checklist.json",
+        card_fingerprints_json=base / "card_fingerprints.json",
     )
 
 
@@ -559,6 +564,7 @@ def delete_account(account_id: str) -> dict[str, Any]:
             ACCOUNT_PREFS_JSON,
             MANUAL_OVERRIDES_JSON,
             RECORD_CHECKLIST_JSON,
+            CARD_FINGERPRINTS_JSON,
         ):
             try:
                 if fp.is_file():
@@ -599,4 +605,5 @@ def get_account_personal_file_names() -> tuple[str, ...]:
         "account_prefs.json",
         "manual_overrides.json",
         "record_checklist.json",
+        "card_fingerprints.json",
     )
