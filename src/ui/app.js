@@ -8145,6 +8145,7 @@
           base_id: entry.base_id,
           scope: entry.scope,
           evo_stage: Number(entry.evo_stage || 0),
+          kind: entry.kind || 'cloth',
         });
         if (r && r.ok) {
           showToast(t('overrides.removed_toast'));

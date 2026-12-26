@@ -3118,6 +3118,7 @@ class StreamingMatcher:
         self._assigned_base_ids: frozenset[str] = frozenset()
         self._inc_page_results: list[dict[str, Any]] = []
         self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
+        self._owned_fp_seen_session: set[str] = set()  # 增量补指纹会话级去重，避免跨页重复收集/crop 驻留
 
         # 预热加载的资源
         self._clothes_by_id: dict[str, Any] = {}
@@ -3635,7 +3636,7 @@ class StreamingMatcher:
         page_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         page_unmatched: list[dict[str, Any]] = []
         page_owned_fp: list[dict[str, Any]] = []
-        _owned_fp_seen: set[str] = set()
+        _owned_fp_seen = self._owned_fp_seen_session  # 会话级：同形态整个增量会话只收一条
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
         card_owned_flags: list[bool] = []

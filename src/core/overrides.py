@@ -114,15 +114,22 @@ def save_manual_overrides(path: Path, data: dict[str, Any]) -> None:
     atomic_write_json(path, payload, make_backup=False)
 
 
+def _entry_kind(e: dict[str, Any]) -> str:
+    """条目种类；旧记录无 kind 字段按服装（cloth）兼容。"""
+    return "makeup" if str(e.get("kind") or "").strip() == "makeup" else "cloth"
+
+
 def _upsert_entry(entries: list[dict[str, Any]], new_entry: dict[str, Any]) -> list[dict[str, Any]]:
     bid = new_entry["base_id"]
     scope = new_entry["scope"]
     evo_st = int(new_entry.get("evo_stage", 0) or 0)
+    kind = _entry_kind(new_entry)
     out = [
         e
         for e in entries
         if not (
-            e["base_id"] == bid
+            _entry_kind(e) == kind
+            and e["base_id"] == bid
             and e["scope"] == scope
             and int(e.get("evo_stage", 0) or 0) == evo_st
         )
@@ -164,9 +171,10 @@ def sync_overrides_from_manual_edit(
 
     if prev_owned and not new_owned:
         # 删整件：记 scope=item，清除该件更细的冗余条目
-        entries = [e for e in entries if e["base_id"] != bid]
+        entries = [e for e in entries if not (e["base_id"] == bid and _entry_kind(e) == "cloth")]
         entries.append(
             {
+                "kind": "cloth",
                 "base_id": bid,
                 "form_id": None,
                 "scope": "item",
@@ -177,13 +185,14 @@ def sync_overrides_from_manual_edit(
         )
     elif new_owned:
         # 勾回拥有原件 -> 立即解除 scope=item
-        entries = [e for e in entries if not (e["base_id"] == bid and e["scope"] == "item")]
+        entries = [e for e in entries if not (e["base_id"] == bid and _entry_kind(e) == "cloth" and e["scope"] == "item")]
 
         # 焕新粒度对比
         if prev_owned and prev_glow and not new_glow:
             entries = _upsert_entry(
                 entries,
                 {
+                    "kind": "cloth",
                     "base_id": bid,
                     "form_id": glow_id or None,
                     "scope": "glow",
@@ -193,7 +202,7 @@ def sync_overrides_from_manual_edit(
                 },
             )
         elif new_glow:
-            entries = [e for e in entries if not (e["base_id"] == bid and e["scope"] == "glow")]
+            entries = [e for e in entries if not (e["base_id"] == bid and _entry_kind(e) == "cloth" and e["scope"] == "glow")]
 
         # 进化阶数粒度对比（只记录被降阶删掉的特定进化阶）
         if prev_owned and new_evo < prev_evo:
@@ -201,6 +210,7 @@ def sync_overrides_from_manual_edit(
                 entries = _upsert_entry(
                     entries,
                     {
+                        "kind": "cloth",
                         "base_id": bid,
                         "form_id": evo_id_by_stage.get(st) or None,
                         "scope": "evo",
@@ -215,6 +225,7 @@ def sync_overrides_from_manual_edit(
                 for e in entries
                 if not (
                     e["base_id"] == bid
+                    and _entry_kind(e) == "cloth"
                     and e["scope"] == "evo"
                     and int(e.get("evo_stage", 0) or 0) <= new_evo
                 )
@@ -336,11 +347,14 @@ def remove_override_entry(
     base_id: str,
     scope: str,
     evo_stage: int = 0,
+    kind: str | None = None,
 ) -> dict[str, Any]:
+    """按 base_id+scope+evo_stage 删除一条；kind 给定时只删该种类（旧调用不传则兼容全删匹配项）。"""
     data = load_manual_overrides(path)
     bid = str(base_id or "").strip()
     sc = str(scope or "").strip()
     st = int(evo_stage or 0)
+    want_kind = ("makeup" if kind == "makeup" else "cloth") if kind is not None else None
     data["entries"] = [
         e
         for e in data["entries"]
@@ -348,13 +362,21 @@ def remove_override_entry(
             e.get("base_id") == bid
             and e.get("scope") == sc
             and int(e.get("evo_stage", 0) or 0) == st
+            and (want_kind is None or _entry_kind(e) == want_kind)
         )
     ]
     save_manual_overrides(path, data)
     return data
 
 
-def clear_all_overrides(path: Path) -> dict[str, Any]:
+def clear_all_overrides(path: Path, kind: str | None = None) -> dict[str, Any]:
+    """清空待确认名单；kind 给定时只清该种类，另一类保留。"""
+    if kind is not None:
+        want_kind = "makeup" if kind == "makeup" else "cloth"
+        data = load_manual_overrides(path)
+        data["entries"] = [e for e in data["entries"] if _entry_kind(e) != want_kind]
+        save_manual_overrides(path, data)
+        return data
     data = {"version": OVERRIDES_VERSION, "entries": []}
     save_manual_overrides(path, data)
     return data

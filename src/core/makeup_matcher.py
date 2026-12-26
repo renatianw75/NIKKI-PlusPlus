@@ -670,6 +670,9 @@ def _export_makeup_results(
         bg_sc = float(urec.get("best_score") or 0.0)
         if reason_u == "low_score" and bg_id in matched_ids and bg_sc >= 0.56:
             continue
+        # 同会话先低分屏生成 manually_removed、后高分屏已接受解除：回收残条
+        if reason_u == "manually_removed" and bg_id in matched_ids:
+            continue
         # v1.3.1 任务一第 4 点：ambiguous 且分差内候选全部已拥有 -> 剔除
         if reason_u == "ambiguous":
             cands_chk = urec.get("candidates") or []
@@ -980,6 +983,7 @@ class StreamingMakeupMatcher:
         self._assigned_mk_ids: frozenset[str] = frozenset()
         self._inc_page_results: list[dict[str, Any]] = []
         self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
+        self._owned_fp_seen_session: set[str] = set()  # 增量补指纹会话级去重
 
     def start(self) -> None:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers)
@@ -1249,7 +1253,7 @@ class StreamingMakeupMatcher:
         matches: list[tuple[str, float, Image.Image]] = []
         unmatched: list[dict[str, Any]] = []
         owned_fp_records: list[dict[str, Any]] = []
-        _owned_fp_seen: set[str] = set()
+        _owned_fp_seen = self._owned_fp_seen_session  # 会话级：同妆容整个增量会话只收一条
         strong_owned_hits: set[str] = set()
         mid_owned_hits: set[str] = set()
         card_owned_flags: list[bool] = []
@@ -1558,6 +1562,8 @@ def rematch_unmatched_makeups(
         rsn = str(ru.get("reason") or "low_score")
         bsc = float(ru.get("best_score") or 0.0)
         drop_it = False
+        if rsn == "manually_removed" and str(ru.get("best_guess_id") or "") in owned_mk_ids:
+            drop_it = True
         if rsn == "ambiguous":
             gids = [
                 str(c["id"])

@@ -4902,13 +4902,24 @@ class Nikki5App:
                 fid = e.get("form_id")
                 scope = str(e.get("scope") or "item")
                 evo_st = int(e.get("evo_stage", 0) or 0)
-                base_c = self.store.all_by_id.get(bid) or {}
-                item_name = loc.item_name(bid, lang, str(base_c.get("name") or bid))
-                form_name = loc.item_name(fid, lang, str(fid)) if fid else ""
-                cname = str(base_c.get("category_name") or "")
-                thumb_id = str(fid) if fid else bid
+                kind = "makeup" if str(e.get("kind") or "").strip() == "makeup" else "cloth"
+                if kind == "makeup":
+                    # 妆容条目查妆容库：名字/分类/缩略图走妆容规则，避免按服装渲染裂图
+                    mk = self.makeup_store.all_by_id.get(bid) or {}
+                    item_name = loc.item_name(bid, lang, str(mk.get("name") or bid))
+                    form_name = ""
+                    cname = str(mk.get("category_name") or "")
+                    thumb_url = f"/images/makeups/{bid}.webp"
+                else:
+                    base_c = self.store.all_by_id.get(bid) or {}
+                    item_name = loc.item_name(bid, lang, str(base_c.get("name") or bid))
+                    form_name = loc.item_name(fid, lang, str(fid)) if fid else ""
+                    cname = str(base_c.get("category_name") or "")
+                    thumb_id = str(fid) if fid else bid
+                    thumb_url = f"/images/clothes/{thumb_id}.webp"
                 out_entries.append(
                     {
+                        "kind": kind,
                         "base_id": bid,
                         "form_id": fid,
                         "scope": scope,
@@ -4918,7 +4929,7 @@ class Nikki5App:
                         "item_name": item_name,
                         "form_name": form_name,
                         "category_label": loc.category_name(cname, lang) if cname else "",
-                        "thumb_url": f"/images/clothes/{thumb_id}.webp",
+                        "thumb_url": thumb_url,
                     }
                 )
             out_entries.sort(key=lambda x: x.get("removed_at") or "", reverse=True)
@@ -4934,16 +4945,23 @@ class Nikki5App:
             evo_st = int(payload.get("evo_stage", 0) or 0)
             if not bid or scope not in ("item", "glow", "evo"):
                 return {"ok": False, "error": t_ui("err.invalid_params")}
-            remove_override_entry(ap.manual_overrides_json, bid, scope, evo_st)
+            kind_raw = payload.get("kind")
+            kind = ("makeup" if str(kind_raw).strip() == "makeup" else "cloth") if kind_raw is not None else None
+            remove_override_entry(ap.manual_overrides_json, bid, scope, evo_st, kind=kind)
             return self.get_manual_overrides()
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def clear_manual_overrides(self) -> dict[str, Any]:
+    def clear_manual_overrides(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
             ap = get_account_paths()
-            clear_all_overrides(ap.manual_overrides_json)
-            return {"ok": True, "count": 0, "entries": []}
+            kind_raw = (payload or {}).get("kind")
+            if kind_raw is None:
+                clear_all_overrides(ap.manual_overrides_json)
+                return {"ok": True, "count": 0, "entries": []}
+            kind = "makeup" if str(kind_raw).strip() == "makeup" else "cloth"
+            clear_all_overrides(ap.manual_overrides_json, kind=kind)
+            return self.get_manual_overrides()
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
