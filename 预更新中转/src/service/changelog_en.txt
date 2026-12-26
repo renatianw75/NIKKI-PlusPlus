@@ -1,0 +1,3 @@
+v1.3.1 Release Notes:
+1. Capture & Matching Improvements: Improved recognition accuracy for clothing and makeup, and refined unmatched item deduplication so already confirmed items stop reappearing.
+2. Dyeing Display Improvements: Fixed dyeing area numbering in outfit codes and now display all areas using the same color in full, making dyeing schemes easier to recreate.
