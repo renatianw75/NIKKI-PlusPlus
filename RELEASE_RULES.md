@@ -32,3 +32,4 @@ wincheng 不带 _internal，exe 嵌入的依赖代码必须与随包 _internal �
 流水线 pip install 必须钉死版本：numpy==1.26.4、pillow==13.0.0（与 1.3.0 本地包 _internal 一致，pywebview 升级前先核对）。
 禁止不钉版本装最新：1.3.1–1.3.3 因 numpy 2.x 与旧 _internal 不匹配，更新用户启动即崩。
 审查云端包必须对比 exe 嵌入依赖版本（PYZ 内 PIL._version/numpy.version）与 _internal，不能只看源码和清单；真机冒烟前不许称稳定。
+- pywebview 已钉 6.2.1（2026-12-27）。已知漏洞不许只汇报不修：审查发现的每一项要么当场修，要么写明阻塞原因和谁能解，不许以「剩余事项」反复出现。
