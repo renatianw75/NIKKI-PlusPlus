@@ -19,7 +19,6 @@ from .accounts import get_account_paths
 from .fingerprints import (
     OwnedFingerprintIndex,
     encode_card_fingerprint,
-    get_assigned_base_ids,
     load_fingerprints,
     srgb_to_lab,
     upsert_fingerprints,
@@ -31,7 +30,6 @@ from .overrides import (
     match_override_entry,
     release_override_on_accept,
 )
-from .sequence_align import QualitySequenceAligner, make_cloth_sort_key
 
 logger = logging.getLogger(__name__)
 from .paths import (
@@ -1095,7 +1093,7 @@ def slice_cards_from_page(
             else:
                 y += 1
 
-    # 按游戏真实网格阅读顺序（从上到下逐行、行内从左到右）聚类排序，确保序列对齐与尾卡判断顺序正确
+    # 按游戏真实网格阅读顺序（从上到下逐行、行内从左到右）聚类排序，确保尾卡判断顺序正确
     detected_cells.sort(key=lambda item: (item[0], item[1]))
     row_tol = max(12.0, inner_side * 0.45)
     rows: list[list[tuple[int, int, Image.Image]]] = []
@@ -1939,25 +1937,6 @@ def _augment_unmatched_candidates_cross_cat(
     return out[:max_n]
 
 
-def _read_session_sort_mode(session_dir: Path | None) -> str:
-    """读取录屏会话记录的游戏排序方式；未明确标明 'quality' 一律关闭序列对齐，绝不猜测。"""
-    if session_dir is None:
-        return "other"
-    meta_p = Path(session_dir) / "session_meta.json"
-    if not meta_p.is_file():
-        return "other"
-    try:
-        meta = json.loads(meta_p.read_text(encoding="utf-8"))
-        if isinstance(meta, dict):
-            if meta.get("incremental"):
-                return "other"
-            sm = str(meta.get("sort_mode") or "other").strip().lower()
-            return sm if sm in ("quality", "time", "other") else "other"
-    except Exception:
-        pass
-    return "other"
-
-
 def _build_cloth_owned_fp_index(
     ap: Any,
     account_items: dict[str, dict[str, Any]],
@@ -2298,7 +2277,7 @@ def _write_unmatched_records(
         reason = str(urec.get("reason") or "low_score")
         bg_id = str(urec.get("best_guess_id") or "")
         bg_sc = float(urec.get("best_score") or 0.0)
-        # 仅当低分淡入残影且该形态已清晰入库时剔除；被闸门明确拦截（orphan_variant/manually_removed/order_conflict）保留
+        # 仅当低分淡入残影且该形态已清晰入库时剔除；被闸门明确拦截（orphan_variant/manually_removed）保留
         if reason == "low_score" and bg_id in matched_icon_ids and bg_sc >= 0.56:
             continue
         # v1.3.1 任务一第 4 点：ambiguous 且分差内所有候选形态全部已拥有 -> 剔除；若分差内存在未拥有进化/焕新形态 -> 必须保留
@@ -2317,10 +2296,10 @@ def _write_unmatched_records(
         # v1.3.1 任务一第 3 点：新未匹配落盘前查个人图片指纹，与当前已拥有件高度相似直接抑制（绝不凭指纹加件，且不绕过手动删除确认流）
         if reason != "manually_removed" and owned_fp_index is not None:
             _fp_hit = owned_fp_index.find_matching_owned(urec.get("crop"))
-            # 闸门拦截件（orphan/order_conflict/ambiguous）只有指纹精确对应已拥有形态才抑制，
+            # 闸门拦截件（orphan/ambiguous）只有指纹精确对应已拥有形态才抑制，
             # 否则可能是近色新焕新/进化，保留未匹配供 assign，绝不静默吞件
             if _fp_hit is not None and (
-                reason not in ("orphan_variant", "order_conflict", "ambiguous")
+                reason not in ("orphan_variant", "ambiguous")
                 or str(_fp_hit.get("matched_form_id") or _fp_hit.get("base_id") or "") == bg_id
             ):
                 continue
@@ -2468,8 +2447,8 @@ def _review_and_repair_folder_result(
 
     new_unmatched: list[dict[str, Any]] = []
     for urec in unmatched:
-        # 已被差距闸/孤儿闸/手动修正记忆闸/品质顺序冲突明确拦截的记录，绝不在此绕过闸门强行救回
-        if str(urec.get("reason") or "low_score") in ("ambiguous", "orphan_variant", "manually_removed", "order_conflict"):
+        # 已被差距闸/孤儿闸/手动修正记忆闸明确拦截的记录，绝不在此绕过闸门强行救回
+        if str(urec.get("reason") or "low_score") in ("ambiguous", "orphan_variant", "manually_removed"):
             new_unmatched.append(urec)
             continue
         crop = urec.get("crop")
@@ -2665,7 +2644,6 @@ def run_match(
     rebuild_cache: bool = False,
     log_cb: Callable[[str], None] = print,
     progress_cb: Callable[[float, str], None] | None = None,
-    sort_mode: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.time()
     if not CLOTHES_JSON.exists() or not ICON_INDEX_JSON.exists():
@@ -2700,9 +2678,6 @@ def run_match(
 
     ap = get_account_paths()
     cap_dir = Path(capture_dir) if capture_dir else find_latest_capture_dir()
-    eff_sort = str(sort_mode).strip().lower() if sort_mode is not None else _read_session_sort_mode(cap_dir)
-    seq_enabled = (not no_grid) and (eff_sort == "quality")
-    assigned_base_ids = get_assigned_base_ids(ap.card_fingerprints_json, "cloth")
     col_spans = None if no_grid else detect_session_columns(cap_dir)
     if col_spans:
         cw = col_spans[0][1] - col_spans[0][0]
@@ -2776,12 +2751,6 @@ def run_match(
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
         eff_cat_label = detected_cat or cat_label
-        aligner = QualitySequenceAligner(
-            section=eff_cat_label,
-            enabled=seq_enabled,
-            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, clothes_by_id),
-            assigned_base_ids=assigned_base_ids,
-        )
 
         folder_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         folder_unmatched: list[dict[str, Any]] = []
@@ -2840,8 +2809,6 @@ def run_match(
                         top_cands, c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
                         family_map, ids, icon_index, eff_cat_label, crop_img=crop,
                     )
-                    if aligner.active:
-                        cands_um = aligner.rerank_candidates(cands_um)
                     folder_unmatched.append(
                         {
                             "crop": crop,
@@ -2859,32 +2826,8 @@ def run_match(
                     )
                     continue
 
-                # 品质排序软序列约束判定（仅明确确认品质排序且连续 16 张预热后生效）
-                seq_res = aligner.evaluate_match(matched_iid, best_score, other_best, top_cands, page=p.name)
-                if seq_res["reject"]:
-                    folder_unmatched.append(
-                        {
-                            "crop": crop,
-                            "q_vec": qv,
-                            "source_folder": cat_label,
-                            "detected_category": eff_cat_label,
-                            "source_page": p.name,
-                            "reason": "order_conflict",
-                            "candidates": seq_res["candidates"][:5],
-                            "gap_candidate_ids": gap_cand_ids,
-                            "best_guess_id": matched_iid,
-                            "best_guess_category": info["category_name"],
-                            "best_score": round(best_score, 4),
-                        }
-                    )
-                    continue
-
                 accept_variant = _should_accept_variant(
                     matched_iid, info["base_id"], best_score, base_sc, fam_sec, variant_threshold
-                )
-                chosen_iid_seq = matched_iid if accept_variant else str(info["base_id"])
-                aligner.observe_accepted(
-                    chosen_iid_seq, best_score, other_best, advance_allowed=seq_res["advance_allowed"]
                 )
                 folder_matches.append(
                     (
@@ -2919,7 +2862,6 @@ def run_match(
             "scanned": scanned,
             "matches": folder_matches,
             "unmatched": folder_unmatched,
-            "seq_align": aligner.finalize_summary(),
         }
         fres, _rst = _review_and_repair_folder_result(
             fres,
@@ -2980,19 +2922,6 @@ def run_match(
         except Exception as exc:
             logger.warning("Failed to upsert cloth fingerprints: %s", exc)
     owned_fp_index = _build_cloth_owned_fp_index(ap, account_items, matched_icon_ids, clothes_by_id)
-
-    # 写本地序列对齐复盘日志（仅本地保存，不上传）
-    seq_logs = [f["seq_align"] for f in folder_results if isinstance(f.get("seq_align"), dict)]
-    if seq_enabled and seq_logs:
-        try:
-            from .io_utils import atomic_write_json as _awj_seq
-            _awj_seq(
-                cap_dir / "seq_align_log.json",
-                {"session": cap_dir.name, "kind": "cloth", "sections": seq_logs},
-                make_backup=False,
-            )
-        except Exception:
-            pass
 
     # 未匹配去重汇总（跨会话等长向量去重 + 已拥有件指纹抑制 + ambiguous 全拥有剔除）
     unmatched_records = _write_unmatched_records(
@@ -3092,7 +3021,6 @@ class StreamingMatcher:
         variant_threshold: float = 0.70,
         max_workers: int = 4,
         incremental: bool = False,
-        sort_mode: str = "other",
     ) -> None:
         self.session_dir = Path(session_dir)
         self.on_folder_matched = on_folder_matched
@@ -3101,7 +3029,6 @@ class StreamingMatcher:
         self.variant_threshold = variant_threshold
         self.max_workers = max(2, min(max_workers, os.cpu_count() or 4))
         self.incremental = bool(incremental)
-        self.sort_mode = str(sort_mode or "other").strip().lower()
 
         self._ready_event = threading.Event()
         self._load_error: Exception | None = None
@@ -3121,7 +3048,6 @@ class StreamingMatcher:
         self._existing_wardrobe_items: dict[str, dict[str, Any]] = {}
         self._existing_owned_icon_ids: frozenset[str] = frozenset()
         self._existing_base_ids: frozenset[str] = frozenset()
-        self._assigned_base_ids: frozenset[str] = frozenset()
         self._inc_page_results: list[dict[str, Any]] = []
         self._inc_prev_vecs: dict[str, list[np.ndarray]] = {}
         self._owned_fp_seen_session: set[str] = set()  # 增量补指纹会话级去重，避免跨页重复收集/crop 驻留
@@ -3188,7 +3114,6 @@ class StreamingMatcher:
                     self._acc_slices = (f_dark, f_gold, f_edge, self._all_rgb, self._all_alpha, None)
 
                 ap_init = get_account_paths()
-                self._assigned_base_ids = frozenset(get_assigned_base_ids(ap_init.card_fingerprints_json, "cloth"))
                 if ap_init.my_wardrobe_json.is_file():
                     loaded_items, loaded_icons = _load_existing_wardrobe(ap_init.my_wardrobe_json)
                     self._existing_wardrobe_items = loaded_items
@@ -3338,14 +3263,7 @@ class StreamingMatcher:
         else:
             s_dark, s_gold, s_edge, s_rgb, s_alpha, s_gids = f_dark, f_gold, f_edge, all_rgb, all_alpha, None
 
-        seq_enabled = (not self.incremental) and (self.sort_mode == "quality")
         eff_cat_label = detected_cat or cat_label
-        aligner = QualitySequenceAligner(
-            section=eff_cat_label,
-            enabled=seq_enabled,
-            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, self._clothes_by_id),
-            assigned_base_ids=self._assigned_base_ids,
-        )
 
         folder_matches: list[tuple[str, float, bool, dict[str, Any]]] = []
         folder_unmatched: list[dict[str, Any]] = []
@@ -3402,8 +3320,6 @@ class StreamingMatcher:
                         top_cands, c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
                         family_map, ids, icon_index, eff_cat_label, crop_img=crop,
                     )
-                    if aligner.active:
-                        cands_um = aligner.rerank_candidates(cands_um)
                     folder_unmatched.append(
                         {
                             "crop": crop,
@@ -3421,31 +3337,8 @@ class StreamingMatcher:
                     )
                     continue
 
-                seq_res = aligner.evaluate_match(matched_iid, best_score, other_best, top_cands, page=p.name)
-                if seq_res["reject"]:
-                    folder_unmatched.append(
-                        {
-                            "crop": crop,
-                            "q_vec": qv,
-                            "source_folder": cat_label,
-                            "detected_category": eff_cat_label,
-                            "source_page": p.name,
-                            "reason": "order_conflict",
-                            "candidates": seq_res["candidates"][:5],
-                            "gap_candidate_ids": gap_cand_ids,
-                            "best_guess_id": matched_iid,
-                            "best_guess_category": info["category_name"],
-                            "best_score": round(best_score, 4),
-                        }
-                    )
-                    continue
-
                 accept_variant = _should_accept_variant(
                     matched_iid, info["base_id"], best_score, base_sc, fam_sec, self.variant_threshold
-                )
-                chosen_iid_seq = matched_iid if accept_variant else str(info["base_id"])
-                aligner.observe_accepted(
-                    chosen_iid_seq, best_score, other_best, advance_allowed=seq_res["advance_allowed"]
                 )
                 folder_matches.append(
                     (
@@ -3491,12 +3384,6 @@ class StreamingMatcher:
                         s_gids = sub_indices
                         folder_matches.clear()
                         folder_unmatched.clear()
-                        aligner = QualitySequenceAligner(
-                            section=eff_cat_label,
-                            enabled=seq_enabled,
-                            sort_key_fn=lambda iid_k: make_cloth_sort_key(iid_k, icon_index, self._clothes_by_id),
-                            assigned_base_ids=self._assigned_base_ids,
-                        )
                         for crop in crops:
                             c32 = card_to_32(crop)
                             qv = c32[_MASK_3]
@@ -3515,45 +3402,26 @@ class StreamingMatcher:
                                 category=eff_cat_label,
                             )
                             if p_ok:
-                                seq_r2 = aligner.evaluate_match(miid, rd2["best_score"], rd2["other_best"], rd2["candidates"], page=p.name)
-                                if seq_r2["reject"]:
-                                    folder_unmatched.append(
+                                acc_v = _should_accept_variant(
+                                    miid, inf["base_id"], rd2["best_score"], rd2["base_score"], rd2["fam_second"], self.variant_threshold
+                                )
+                                folder_matches.append(
+                                    (
+                                        miid,
+                                        rd2["best_score"],
+                                        acc_v,
                                         {
                                             "crop": crop, "q_vec": qv, "source_folder": cat_label,
                                             "detected_category": detected_cat, "source_page": p.name,
-                                            "reason": "order_conflict", "candidates": seq_r2["candidates"][:5],
-                                            "gap_candidate_ids": rd2.get("gap_candidate_ids") or [],
-                                            "best_guess_id": miid,
-                                            "best_guess_category": inf["category_name"], "best_score": round(rd2["best_score"], 4),
-                                        }
+                                            "candidates": rd2["candidates"],
+                                        },
                                     )
-                                else:
-                                    acc_v = _should_accept_variant(
-                                        miid, inf["base_id"], rd2["best_score"], rd2["base_score"], rd2["fam_second"], self.variant_threshold
-                                    )
-                                    chosen_r2 = miid if acc_v else str(inf["base_id"])
-                                    aligner.observe_accepted(
-                                        chosen_r2, rd2["best_score"], rd2["other_best"], advance_allowed=seq_r2["advance_allowed"]
-                                    )
-                                    folder_matches.append(
-                                        (
-                                            miid,
-                                            rd2["best_score"],
-                                            acc_v,
-                                            {
-                                                "crop": crop, "q_vec": qv, "source_folder": cat_label,
-                                                "detected_category": detected_cat, "source_page": p.name,
-                                                "candidates": rd2["candidates"],
-                                            },
-                                        )
-                                    )
+                                )
                             else:
                                 cands_um = _augment_unmatched_candidates_cross_cat(
                                     rd2["candidates"], c32, qv, f_dark, f_gold, f_edge, all_rgb, all_alpha,
                                     family_map, ids, icon_index, detected_cat, crop_img=crop,
                                 )
-                                if aligner.active:
-                                    cands_um = aligner.rerank_candidates(cands_um)
                                 folder_unmatched.append(
                                     {
                                         "crop": crop, "q_vec": qv, "source_folder": cat_label,
@@ -3580,7 +3448,6 @@ class StreamingMatcher:
             "scanned": scanned,
             "matches": folder_matches,
             "unmatched": folder_unmatched,
-            "seq_align": aligner.finalize_summary(),
         }
 
     def match_page_incremental(
@@ -3959,18 +3826,6 @@ class StreamingMatcher:
             except Exception as exc:
                 logger.warning("Failed to upsert cloth fingerprints: %s", exc)
         owned_fp_index = _build_cloth_owned_fp_index(ap, account_items, matched_icon_ids, self._clothes_by_id)
-
-        seq_logs = [f["seq_align"] for f in folder_results if isinstance(f.get("seq_align"), dict)]
-        if (not self.incremental) and self.sort_mode == "quality" and seq_logs:
-            try:
-                from .io_utils import atomic_write_json as _awj_seq
-                _awj_seq(
-                    self.session_dir / "seq_align_log.json",
-                    {"session": self.session_dir.name, "kind": "cloth", "sections": seq_logs},
-                    make_backup=False,
-                )
-            except Exception:
-                pass
 
         unmatched_records = _write_unmatched_records(
             ap,
@@ -4383,7 +4238,7 @@ def rematch_unmatched(
                 if not drop_u and rsn_u != "manually_removed" and ux.get("crop") is not None:
                     _fp_hit_r = owned_fp_idx_r.find_matching_owned(ux["crop"])
                     if _fp_hit_r is not None and (
-                        rsn_u not in ("orphan_variant", "order_conflict", "ambiguous")
+                        rsn_u not in ("orphan_variant", "ambiguous")
                         or str(_fp_hit_r.get("matched_form_id") or _fp_hit_r.get("base_id") or "")
                         == str(ux.get("best_guess_id") or "")
                     ):

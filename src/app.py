@@ -5716,14 +5716,12 @@ class Nikki5App:
         kind: str,
         category: str,
         incremental: bool = False,
-        sort_mode: str = "other",
     ) -> None:
         gen = self._mini_prog_gen
         self._mini_prog_active = True
         self._active_capture_kind = "makeup" if kind == "makeup" else "cloth"
         self._active_capture_cat = str(category or "")
         self._active_capture_incremental = bool(incremental)
-        eff_sort = str(sort_mode or "other").strip().lower() or "other"
         cat_disp = translate_category_display(
             f"妆容/{category}" if (kind == "makeup" and category and not category.startswith("妆容/")) else category,
             self._get_ui_lang(),
@@ -5736,7 +5734,6 @@ class Nikki5App:
                 on_folder_matched=lambda d, s, cn, _g=gen: self._on_makeup_folder_matched(d, s, cn, gen=_g),
                 max_workers=3,
                 incremental=incremental,
-                sort_mode=eff_sort,
             )
             sm_mk.start()
             self._stream_makeup_matcher = sm_mk
@@ -5765,7 +5762,6 @@ class Nikki5App:
                 on_folder_reviewed=lambda rd, sub, cn, st, _g=gen: self._on_stream_folder_reviewed(rd, sub, cn, st, gen=_g),
                 max_workers=4,
                 incremental=incremental,
-                sort_mode=eff_sort,
             )
             sm.start()
             self._stream_matcher = sm
@@ -6125,7 +6121,7 @@ class Nikki5App:
         def _after_box(area: list[int]) -> None:
             self._probing_region = True
 
-            def _confirm(selected_section: str, sort_mode: str = "other") -> None:
+            def _confirm(selected_section: str) -> None:
                 self._probing_region = False
                 if self.overlay.ball:
                     self.overlay.ball.set_probing_state(False)
@@ -6138,7 +6134,6 @@ class Nikki5App:
                     except Exception:
                         pass
                 is_inc = self.app_settings.get("record_mode") == "incremental"
-                eff_sort = str(sort_mode or "other").strip().lower() or "other"
                 is_mk = sec_clean.startswith("妆容/")
                 self._active_capture_kind = "makeup" if is_mk else "cloth"
                 self._active_capture_cat = sec_clean.split("/", 1)[1] if is_mk else sec_clean
@@ -6165,7 +6160,6 @@ class Nikki5App:
                     incremental=is_inc,
                     expected_section=exp_clean,
                     confirmed_section=sec_clean,
-                    sort_mode=eff_sort,
                     detect_region_cb=detect_single_region_from_image,
                     page_check_cb=self._on_incremental_page if is_inc else None,
                     wait_ready_cb=self._wait_active_stream_ready,

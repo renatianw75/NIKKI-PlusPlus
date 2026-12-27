@@ -17,7 +17,6 @@ from PIL import Image, ImageGrab
 
 from .accounts import get_account_paths
 from .i18n import SUPPORTED_LANGS, get_active_ui_lang, get_item_locale_manager, normalize_lang_code, t_ui
-from .overrides import CLOTH_SECTIONS_ORDER, MAKEUP_SECTIONS_ORDER
 from .paths import CONFIG_PATH
 
 user32 = ctypes.windll.user32
@@ -495,12 +494,16 @@ class IncrementalSortConfirmDialog(_ModeConfirmDialog):
 
 
 class CaptureConfirmDialog(tk.Toplevel):
-    """开录前分区确认弹窗：展示自动识别出的分区，支持下拉框切换 28 个单区，点确认才开始滚动。"""
+    """开录前确认弹窗：只展示自动识别出的分区，确认才开始滚动；不选分区、不选排序。
+
+    全新录入不限制游戏排序；更新录入默认按获取时间排序，仅展示现有提醒文案。
+    未能稳定识别时不猜分区：确认按钮禁用，只能取消后切到具体分区重试。
+    """
 
     def __init__(
         self,
         master: tk.Tk,
-        on_confirm: Callable[..., None],
+        on_confirm: Callable[[str], None],
         on_cancel: Callable[[], None],
         detected_section: str = "",
         detected_ok: bool = False,
@@ -510,18 +513,11 @@ class CaptureConfirmDialog(tk.Toplevel):
     ) -> None:
         super().__init__(master)
         pal = _ACTIVE_OVERLAY_THEME
-        self._pal = pal
         self.lang = normalize_lang_code(lang, "en")
         self.on_confirm = on_confirm
         self.on_cancel = on_cancel
-        self._detected_ok = bool(detected_ok and detected_section)
-        self._detected_key = str(detected_section or "").strip() if self._detected_ok else ""
+        self._detected_key = str(detected_section or "").strip() if (detected_ok and detected_section) else ""
         self._guess_key = str(guess_section or "").strip()
-        self._selected_key = self._detected_key
-        # 默认绝不猜「品质」：更新录入默认获取时间，全新录入默认其他/不确定，必须用户明确点选「品质」才启用序列对齐
-        self._sort_mode = "time" if incremental else "other"
-        self._sort_btns: dict[str, tk.Button] = {}
-        self._dropdown_win: tk.Toplevel | None = None
 
         self.overrideredirect(True)
         self.attributes("-topmost", True)
@@ -529,7 +525,7 @@ class CaptureConfirmDialog(tk.Toplevel):
 
         hdr = tk.Frame(self, bg=pal["header_bg"])
         hdr.pack(fill="x")
-        hdr_lbl = tk.Label(
+        tk.Label(
             hdr,
             text=_ball_tr(self.lang, "confirm_section_title"),
             font=("Microsoft YaHei UI", 10, "bold"),
@@ -538,8 +534,7 @@ class CaptureConfirmDialog(tk.Toplevel):
             anchor="w",
             padx=16,
             pady=9,
-        )
-        hdr_lbl.pack(side="left", fill="x", expand=True)
+        ).pack(side="left", fill="x", expand=True)
         tk.Button(
             hdr,
             text="×",
@@ -557,108 +552,61 @@ class CaptureConfirmDialog(tk.Toplevel):
         body = tk.Frame(self, bg=pal["bg"])
         body.pack(fill="x", padx=22, pady=(16, 12))
 
-        self._prompt_lbl = tk.Label(
+        if self._detected_key:
+            disp = short_section_display(self._detected_key, self.lang)
+            prompt = _ball_tr(self.lang, "confirm_detected_prompt", cat=disp)
+            prompt_fg = pal["text"]
+        elif self._guess_key:
+            disp = short_section_display(self._guess_key, self.lang)
+            prompt = _ball_tr(self.lang, "confirm_guess_prompt", cat=disp)
+            prompt_fg = pal["accent"]
+        else:
+            disp = "—"
+            prompt = _ball_tr(self.lang, "confirm_undetected_prompt")
+            prompt_fg = pal["accent"]
+        tk.Label(
             body,
-            text="",
+            text=prompt,
             font=("Microsoft YaHei UI", 10, "bold"),
-            fg=pal["text"],
+            fg=prompt_fg,
             bg=pal["bg"],
             justify="center",
             wraplength=370,
-        )
-        self._prompt_lbl.pack(fill="x", pady=(0, 12))
+        ).pack(fill="x", pady=(0, 12))
 
         sel_row = tk.Frame(body, bg=pal["bg"])
         sel_row.pack(fill="x", pady=(0, 10))
-        sel_cap = tk.Label(
+        tk.Label(
             sel_row,
             text=_ball_tr(self.lang, "confirm_section_label"),
             font=("Microsoft YaHei UI", 9),
             fg=pal["muted"],
             bg=pal["bg"],
             anchor="w",
-        )
-        sel_cap.pack(side="left", padx=(0, 10))
-
-        self._dd_box = tk.Frame(
+        ).pack(side="left", padx=(0, 10))
+        tk.Label(
             sel_row,
-            bg=pal["btn_sec_bg"],
-            highlightbackground=pal["accent"],
-            highlightthickness=1,
-            cursor="hand2",
-        )
-        self._dd_box.pack(side="left", fill="x", expand=True)
-
-        self._dd_val_lbl = tk.Label(
-            self._dd_box,
-            text="",
+            text=disp,
             font=("Microsoft YaHei UI", 9, "bold"),
-            fg=pal["text"],
+            fg=pal["text"] if self._detected_key else pal["muted"],
             bg=pal["btn_sec_bg"],
             anchor="w",
             padx=10,
             pady=6,
-            cursor="hand2",
-        )
-        self._dd_val_lbl.pack(side="left", fill="x", expand=True)
+        ).pack(side="left", fill="x", expand=True)
 
-        self._dd_arrow_lbl = tk.Label(
-            self._dd_box,
-            text="▾",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            fg=pal["accent"],
-            bg=pal["btn_sec_bg"],
-            padx=10,
-            pady=6,
-            cursor="hand2",
-        )
-        self._dd_arrow_lbl.pack(side="right")
-
-        for w in (self._dd_box, self._dd_val_lbl, self._dd_arrow_lbl):
-            w.bind("<Button-1>", self._toggle_dropdown)
-
-        # 游戏排序方式确认行（v1.3.1：仅明确选「品质」时启用序列对齐，不猜）
-        sort_row = tk.Frame(body, bg=pal["bg"])
-        sort_row.pack(fill="x", pady=(0, 6))
-        sort_cap = tk.Label(
-            sort_row,
-            text=_ball_tr(self.lang, "confirm_sort_label"),
-            font=("Microsoft YaHei UI", 9),
-            fg=pal["muted"],
-            bg=pal["bg"],
-            anchor="w",
-        )
-        sort_cap.pack(side="left", padx=(0, 10))
-        sort_btn_box = tk.Frame(sort_row, bg=pal["bg"])
-        sort_btn_box.pack(side="left", fill="x", expand=True)
-        for idx_s, (s_val, s_key) in enumerate(
-            (("quality", "sort_quality"), ("time", "sort_time"), ("other", "sort_other"))
-        ):
-            sb = tk.Button(
-                sort_btn_box,
-                text=_ball_tr(self.lang, s_key),
+        if incremental:
+            tk.Label(
+                body,
+                text=_ball_tr(self.lang, "inc_body"),
                 font=("Microsoft YaHei UI", 8),
-                relief="flat",
-                cursor="hand2",
-                padx=8,
-                pady=4,
-                command=lambda _v=s_val: self._select_sort_mode(_v),
-            )
-            sb.pack(side="left", expand=True, fill="x", padx=(0 if idx_s == 0 else 4, 0))
-            self._sort_btns[s_val] = sb
+                fg=pal["muted"],
+                bg=pal["bg"],
+                justify="center",
+                wraplength=370,
+            ).pack(fill="x", pady=(0, 6))
 
-        sort_hint_lbl = tk.Label(
-            body,
-            text=_ball_tr(self.lang, "confirm_sort_hint"),
-            font=("Microsoft YaHei UI", 8),
-            fg=pal["muted"],
-            bg=pal["bg"],
-            justify="center",
-            wraplength=370,
-        )
-        sort_hint_lbl.pack(fill="x", pady=(0, 6))
-
-        hint_lbl = tk.Label(
+        tk.Label(
             body,
             text=_ball_tr(self.lang, "confirm_section_hint"),
             font=("Microsoft YaHei UI", 8),
@@ -666,11 +614,7 @@ class CaptureConfirmDialog(tk.Toplevel):
             bg=pal["bg"],
             justify="center",
             wraplength=370,
-        )
-        hint_lbl.pack(fill="x")
-
-        for bg_w in (hdr, hdr_lbl, body, self._prompt_lbl, sel_row, sel_cap, sort_row, sort_cap, sort_hint_lbl, hint_lbl):
-            bg_w.bind("<Button-1>", lambda _e: self._close_dropdown())
+        ).pack(fill="x")
 
         btn_row = tk.Frame(self, bg=pal["bg"])
         btn_row.pack(fill="x", padx=22, pady=(2, 18))
@@ -679,13 +623,14 @@ class CaptureConfirmDialog(tk.Toplevel):
             btn_row,
             text=_ball_tr(self.lang, "confirm_start_ok"),
             font=("Microsoft YaHei UI", 10, "bold"),
-            bg=pal["accent"],
-            fg="#FFFFFF",
+            bg=pal["accent"] if self._detected_key else pal["btn_sec_bg"],
+            fg="#FFFFFF" if self._detected_key else pal["muted"],
             activebackground=pal["accent_hover"],
             activeforeground="#FFFFFF",
             disabledforeground=pal["muted"],
+            state="normal" if self._detected_key else "disabled",
             relief="flat",
-            cursor="hand2",
+            cursor="hand2" if self._detected_key else "arrow",
             padx=20,
             pady=7,
             command=self._do_confirm,
@@ -707,8 +652,6 @@ class CaptureConfirmDialog(tk.Toplevel):
             command=self._do_cancel,
         ).pack(side="right", expand=True, fill="x", padx=(8, 0))
 
-        self._refresh_view()
-
         self.update_idletasks()
         req_w = max(self.winfo_reqwidth(), 420)
         req_h = self.winfo_reqheight()
@@ -716,179 +659,20 @@ class CaptureConfirmDialog(tk.Toplevel):
         sh = master.winfo_screenheight()
         self.geometry(f"{req_w}x{req_h}+{(sw - req_w) // 2}+{(sh - req_h) // 2}")
 
-        self.bind("<Return>", self._on_return_key)
-        self.bind("<Escape>", self._on_escape_key)
+        self.bind("<Return>", lambda _e: self._do_confirm())
+        self.bind("<Escape>", lambda _e: self._do_cancel())
         self.lift()
         self.focus_force()
 
-    def _select_sort_mode(self, mode: str) -> None:
-        self._sort_mode = mode if mode in ("quality", "time", "other") else "other"
-        self._close_dropdown()
-        self._refresh_sort_buttons()
-
-    def _refresh_sort_buttons(self) -> None:
-        pal = self._pal
-        for s_val, sb in self._sort_btns.items():
-            is_sel = s_val == self._sort_mode
-            sb.configure(
-                bg=pal["accent"] if is_sel else pal["btn_sec_bg"],
-                fg="#FFFFFF" if is_sel else pal["btn_sec_fg"],
-                activebackground=pal["accent_hover"] if is_sel else pal["btn_sec_hover"],
-                activeforeground="#FFFFFF" if is_sel else pal["btn_sec_fg"],
-                font=("Microsoft YaHei UI", 8, "bold" if is_sel else "normal"),
-            )
-
-    def _refresh_view(self) -> None:
-        pal = self._pal
-        self._refresh_sort_buttons()
-        if self._selected_key:
-            disp = short_section_display(self._selected_key, self.lang)
-            if self._detected_ok and self._selected_key == self._detected_key:
-                prompt = _ball_tr(self.lang, "confirm_detected_prompt", cat=disp)
-            else:
-                prompt = _ball_tr(self.lang, "confirm_override_prompt", cat=disp)
-            self._prompt_lbl.configure(text=prompt, fg=pal["text"])
-            self._dd_val_lbl.configure(text=disp, fg=pal["text"])
-            self._ok_btn.configure(state="normal", bg=pal["accent"], fg="#FFFFFF", cursor="hand2")
-        else:
-            if self._guess_key:
-                g_disp = short_section_display(self._guess_key, self.lang)
-                prompt = _ball_tr(self.lang, "confirm_guess_prompt", cat=g_disp)
-            else:
-                prompt = _ball_tr(self.lang, "confirm_undetected_prompt")
-            self._prompt_lbl.configure(text=prompt, fg=pal["accent"])
-            self._dd_val_lbl.configure(text=_ball_tr(self.lang, "confirm_pick_placeholder"), fg=pal["muted"])
-            self._ok_btn.configure(state="disabled", bg=pal["btn_sec_bg"], fg=pal["muted"], cursor="arrow")
-
-    def _toggle_dropdown(self, _e=None) -> str:
-        if self._dropdown_win is not None and self._dropdown_win.winfo_exists():
-            self._close_dropdown()
-        else:
-            self._open_dropdown()
-        return "break"
-
-    def _close_dropdown(self) -> None:
-        if self._dropdown_win is not None:
-            try:
-                if self._dropdown_win.winfo_exists():
-                    self._dropdown_win.destroy()
-            except Exception:
-                pass
-            self._dropdown_win = None
-        try:
-            if self._dd_arrow_lbl.winfo_exists():
-                self._dd_arrow_lbl.configure(text="▾")
-        except Exception:
-            pass
-
-    def _select_section(self, key: str) -> None:
-        self._selected_key = str(key or "").strip()
-        self._close_dropdown()
-        self._refresh_view()
-
-    def _open_dropdown(self) -> None:
-        self._close_dropdown()
-        pal = self._pal
-        pop = tk.Toplevel(self)
-        pop.overrideredirect(True)
-        pop.attributes("-topmost", True)
-        pop.configure(bg=pal["bg"], highlightbackground=pal["border"], highlightthickness=2)
-        self._dropdown_win = pop
-        self._dd_arrow_lbl.configure(text="▴")
-
-        wrap = tk.Frame(pop, bg=pal["bg"])
-        wrap.pack(fill="both", expand=True, padx=10, pady=8)
-
-        cloth_cols = 3 if self.lang == "en" else 4
-        mk_cols = 3 if self.lang == "en" else 5
-
-        def _make_group(title_key: str, keys: tuple[str, ...], cols: int, top_pad: int = 0) -> None:
-            tk.Label(
-                wrap,
-                text=_ball_tr(self.lang, title_key),
-                font=("Microsoft YaHei UI", 8, "bold"),
-                fg=pal["accent"],
-                bg=pal["bg"],
-                anchor="w",
-            ).pack(fill="x", pady=(top_pad, 4))
-            grid_f = tk.Frame(wrap, bg=pal["bg"])
-            grid_f.pack(fill="x")
-            for c_idx in range(cols):
-                grid_f.grid_columnconfigure(c_idx, weight=1, uniform=f"grp_{title_key}")
-            for i, sec_key in enumerate(keys):
-                r, c = divmod(i, cols)
-                is_cur = sec_key == self._selected_key
-                bg0 = pal["accent"] if is_cur else pal["btn_sec_bg"]
-                fg0 = "#FFFFFF" if is_cur else pal["btn_sec_fg"]
-                btn = tk.Button(
-                    grid_f,
-                    text=short_section_display(sec_key, self.lang),
-                    font=("Microsoft YaHei UI", 8, "bold" if is_cur else "normal"),
-                    bg=bg0,
-                    fg=fg0,
-                    activebackground=pal["accent_hover"] if is_cur else pal["btn_sec_hover"],
-                    activeforeground="#FFFFFF" if is_cur else pal["btn_sec_fg"],
-                    relief="flat",
-                    cursor="hand2",
-                    padx=6,
-                    pady=4,
-                    command=lambda _k=sec_key: self._select_section(_k),
-                )
-                btn.grid(row=r, column=c, sticky="ew", padx=2, pady=2)
-
-        _make_group("group_clothes", CLOTH_SECTIONS_ORDER, cloth_cols, top_pad=0)
-        tk.Frame(wrap, height=1, bg=pal["border"]).pack(fill="x", pady=(6, 4))
-        _make_group("group_makeups", MAKEUP_SECTIONS_ORDER, mk_cols, top_pad=2)
-
-        pop.bind("<Escape>", lambda _e: self._close_dropdown())
-        pop.update_idletasks()
-        pw = max(pop.winfo_reqwidth(), self._dd_box.winfo_width(), 340)
-        ph = pop.winfo_reqheight()
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        bx = self._dd_box.winfo_rootx()
-        by = self._dd_box.winfo_rooty()
-        bh = self._dd_box.winfo_height()
-        px = max(8, min(sw - pw - 8, bx))
-        py = by + bh + 3
-        if py + ph > sh - 8:
-            py = max(8, by - ph - 3)
-        pop.geometry(f"{pw}x{ph}+{px}+{py}")
-        pop.lift()
-        try:
-            hwnd = pop.winfo_id()
-            if hwnd:
-                user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE)
-        except Exception:
-            pass
-
-    def _on_return_key(self, _e=None) -> None:
-        if self._dropdown_win is not None and self._dropdown_win.winfo_exists():
-            return
-        if self._selected_key:
-            self._do_confirm()
-
-    def _on_escape_key(self, _e=None) -> None:
-        if self._dropdown_win is not None and self._dropdown_win.winfo_exists():
-            self._close_dropdown()
-            return
-        self._do_cancel()
-
     def _do_confirm(self) -> None:
-        if not self._selected_key:
+        if not self._detected_key:
             return
-        chosen = self._selected_key
-        chosen_sort = self._sort_mode
-        self._close_dropdown()
+        chosen = self._detected_key
         self.destroy()
         self.update_idletasks()
-        try:
-            self.on_confirm(chosen, chosen_sort)
-        except TypeError:
-            self.on_confirm(chosen)
+        self.on_confirm(chosen)
 
     def _do_cancel(self) -> None:
-        self._close_dropdown()
         self.destroy()
         self.update_idletasks()
         self.on_cancel()
@@ -1997,7 +1781,6 @@ class CaptureController:
         incremental: bool = False,
         expected_section: str = "",
         confirmed_section: str = "",
-        sort_mode: str = "other",
         detect_region_cb: Callable[[Image.Image], dict[str, Any]] | None = None,
         page_check_cb: Callable[[Image.Image, str, int, Path], bool] | None = None,
         wait_ready_cb: Callable[[], None] | None = None,
@@ -2010,9 +1793,8 @@ class CaptureController:
         self.user_interrupted = False
         self._expected_pos = None
         self._session_scroll_steps = None
-        eff_sort_mode = str(sort_mode or "other").strip().lower()
-        if eff_sort_mode not in ("quality", "time", "other"):
-            eff_sort_mode = "other"
+        # 排序不再由用户选择：全新录入不限制（other），更新录入默认获取时间（time）
+        eff_sort_mode = "time" if incremental else "other"
         self.state_cb(True)
 
         def job() -> None:
@@ -2150,10 +1932,7 @@ class CaptureController:
                 except Exception:
                     pass
                 if self.session_start_cb:
-                    try:
-                        self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental), eff_sort_mode)
-                    except TypeError:
-                        self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental))
+                    self.session_start_cb(session_dir, detected_kind, detected_cat, bool(incremental))
 
                 # 4. 更新录入预热同步：在开启鼠标接管监听之前等待匹配引擎就绪，杜绝预热期间误判中断
                 eff_page_cb = page_check_cb if incremental else None
