@@ -27,7 +27,7 @@ jobs:
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller pillow numpy pywebview
+          pip install pyinstaller pillow "numpy==1.26.4" pywebview
         # 依赖与版本以本地打包环境为准，首次测试构建后对产物清单修正并锁版本。
 
       - name: 未定义名扫描（漏 import 直接失败，规则见 RELEASE_RULES.md）
