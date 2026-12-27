@@ -1,3 +1,7 @@
+v1.3.3 Release Notes:
+1. Update check fix: a failed check now clearly shows "Check failed" instead of wrongly claiming you are up to date.
+2. Release guard: packaging now scans for undefined names first, so a missing import is caught before release.
+
 v1.3.2 Release Notes:
 1. Capture refinements: deleted makeup items no longer come back, incremental capture now records image fingerprints too, and sort alignment plus family reranking are tightened to reduce misrecognition and duplicate unmatched items.
 2. Display refinements: dyeing hint text is now fully localized, and the version badge display is fixed.

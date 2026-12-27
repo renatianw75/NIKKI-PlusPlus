@@ -7304,6 +7304,10 @@
       }
     } catch (e) {
       console.error('Check update status failed:', e);
+      renderUpdateStatus({ ok: false, status: 'check_failed', has_update: false,
+        app_version: (state.updateStatus && state.updateStatus.app_version) || '',
+        message: t('upd.msg_check_failed') });
+      if (notify) showToast(t('upd.msg_check_failed'));
     }
   }
 
