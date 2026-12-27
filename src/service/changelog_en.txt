@@ -1,3 +1,3 @@
 v1.3.4 Release Notes:
 1. Fixed v1.3.1-v1.3.3 failing to start after update (runtime mismatch). Affected users: manually download and extract over your folder to recover.
-2. Recording checklist UI wired up; progress window no longer stuck; manually removed makeup no longer resurrects; unmatched items no longer silently swallowed; memory optimizations.
+2. progress window no longer stuck; manually removed makeup no longer resurrects; unmatched items no longer silently swallowed; memory optimizations.

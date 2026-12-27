@@ -69,7 +69,6 @@
     mkPageSize: readStoredPageSize('nikki_ps_makeup', MAKEUP_PAGE_SIZE_OPTIONS, 36),
     mkTotalPages: 1,
     recordMode: 'full',
-    checklistNext: { cloth: '', makeup: '' },
     detailBackSuitId: null,
     detailOpenItem: null,
     detailOpenSuitId: null,
@@ -486,10 +485,8 @@
       loadAccounts();
     } else if (nav === 'wardrobe') {
       loadGallery(false);
-      if (typeof loadChecklist === 'function') loadChecklist('cloth');
     } else if (nav === 'makeup') {
       loadMakeupGallery(false);
-      if (typeof loadChecklist === 'function') loadChecklist('makeup');
     } else if (nav === 'compendium') {
       if (typeof loadCompendium === 'function') loadCompendium();
     } else if (nav === 'settings') {
@@ -5074,7 +5071,6 @@
   window.__nikki_on_record_mode_change = (mode) => {
     state.recordMode = mode === 'incremental' ? 'incremental' : 'full';
   };
-  window.__nikki_reload_checklist = () => { loadChecklist('cloth'); loadChecklist('makeup'); };
   window.__nikki_reload_compendium = () => {
     if (state.nav === 'compendium') loadCompendium();
   };
@@ -5083,18 +5079,6 @@
   function bindEvents() {
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchNav(btn.dataset.nav));
-    });
-
-    const btnRecNext = $('btn-wardrobe-record-next');
-    if (btnRecNext) btnRecNext.addEventListener('click', () => api()?.start_single_record(state.checklistNext.cloth || ''));
-    const btnMkRecNext = $('btn-makeup-record-next');
-    if (btnMkRecNext) btnMkRecNext.addEventListener('click', () => api()?.start_single_record(state.checklistNext.makeup || ''));
-    document.querySelectorAll('.checklist-mode-seg [data-rec-mode]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const a = api();
-        if (a && typeof a.set_record_mode === 'function') await a.set_record_mode(btn.dataset.recMode);
-        syncRecordModeUi(btn.dataset.recMode);
-      });
     });
 
     $('btn-toggle-ball').addEventListener('click', async () => {
@@ -8065,52 +8049,10 @@
     }
   }
 
-  // ==================== v1.3.0: 单区分区清单 / 手动修正待确认名单 / 套装图鉴 ====================
+  // ==================== v1.3.0: 手动修正待确认名单 / 套装图鉴 ====================
   function syncRecordModeUi(mode) {
     const norm = mode === 'incremental' ? 'incremental' : 'full';
     state.recordMode = norm;
-    document.querySelectorAll('.checklist-mode-seg [data-rec-mode]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.recMode === norm);
-    });
-  }
-
-  async function loadChecklist(scope) {
-    const a = api();
-    if (!a || typeof a.get_record_checklist !== 'function') return;
-    const isMk = scope === 'makeup';
-    const res = await a.get_record_checklist(isMk ? 'makeup' : 'cloth');
-    if (!res || !res.ok) return;
-    if (res.record_mode) syncRecordModeUi(res.record_mode);
-    const progEl = $(isMk ? 'makeup-checklist-progress' : 'wardrobe-checklist-progress');
-    const nextBtn = $(isMk ? 'btn-makeup-record-next' : 'btn-wardrobe-record-next');
-    const chipsEl = $(isMk ? 'makeup-checklist-chips' : 'wardrobe-checklist-chips');
-    if (progEl) progEl.textContent = `${res.done || 0} / ${res.total || 0}`;
-    state.checklistNext[isMk ? 'makeup' : 'cloth'] = res.next_section || '';
-    if (nextBtn) {
-      nextBtn.textContent = res.next_label
-        ? t('checklist.record_next_named', { name: res.next_label })
-        : t('checklist.record_next_btn');
-    }
-    if (chipsEl) {
-      const items = res.items || [];
-      chipsEl.innerHTML = items.map((it) => {
-        const isNext = res.next_section && it.key === res.next_section;
-        const cls = ['checklist-chip'];
-        if (it.done) cls.push('is-done');
-        else if (isNext) cls.push('is-next');
-        const mark = it.done ? '✓ ' : (isNext ? '✦ ' : '');
-        const tip = it.done
-          ? t('checklist.chip_done_tip', { count: it.last_count || 0 })
-          : t('checklist.chip_pending_tip');
-        return `<button type="button" class="${cls.join(' ')}" data-sec-key="${escapeAttr(it.key)}" title="${escapeAttr(tip)}">${escapeHtml(mark + (it.label || it.key))}</button>`;
-      }).join('');
-      chipsEl.querySelectorAll('.checklist-chip').forEach((chip) => {
-        chip.addEventListener('click', () => {
-          const secKey = chip.dataset.secKey || '';
-          api()?.start_single_record(secKey);
-        });
-      });
-    }
   }
 
   function tOverrideScope(entry) {

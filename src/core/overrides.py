@@ -11,7 +11,6 @@ from .io_utils import atomic_write_json
 logger = logging.getLogger(__name__)
 
 OVERRIDES_VERSION = 1
-CHECKLIST_VERSION = 1
 
 # 全部 28 个单区录入标准顺序（23 服装分区 + 5 妆容单品子区）
 CLOTH_SECTIONS_ORDER: tuple[str, ...] = (
@@ -380,87 +379,3 @@ def clear_all_overrides(path: Path, kind: str | None = None) -> dict[str, Any]:
     data = {"version": OVERRIDES_VERSION, "entries": []}
     save_manual_overrides(path, data)
     return data
-
-
-# ==================== 单区分区录入清单（record_checklist.json） ====================
-
-
-def load_record_checklist(path: Path) -> dict[str, Any]:
-    empty = {"version": CHECKLIST_VERSION, "sections": {}}
-    if not path.is_file():
-        return empty
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return empty
-        secs = raw.get("sections")
-        if not isinstance(secs, dict):
-            return empty
-        return {"version": CHECKLIST_VERSION, "sections": dict(secs)}
-    except Exception as exc:
-        logger.warning("Failed to load record_checklist.json at %s (%s); treating as empty", path, exc)
-        return empty
-
-
-def update_checklist_section(
-    path: Path,
-    section_key: str,
-    *,
-    count: int = 0,
-    mode: str = "full",
-    kind: str = "cloth",
-) -> dict[str, Any]:
-    key = str(section_key or "").strip()
-    if not key:
-        return load_record_checklist(path)
-    if kind == "makeup" and not key.startswith("妆容/"):
-        key = f"妆容/{key}"
-    data = load_record_checklist(path)
-    data["sections"][key] = {
-        "done": True,
-        "last_recorded_at": _now_iso(),
-        "last_count": max(0, int(count or 0)),
-        "mode": "incremental" if mode == "incremental" else "full",
-        "kind": "makeup" if kind == "makeup" else "cloth",
-    }
-    atomic_write_json(path, data, make_backup=False)
-    return data
-
-
-def get_checklist_snapshot(path: Path, scope: str = "all") -> dict[str, Any]:
-    """返回完整分区清单快照与推荐的下一待录分区（仅作引导提示，不限制重录）。"""
-    data = load_record_checklist(path)
-    secs = data.get("sections") or {}
-    if scope == "cloth":
-        order = CLOTH_SECTIONS_ORDER
-    elif scope == "makeup":
-        order = MAKEUP_SECTIONS_ORDER
-    else:
-        order = ALL_SECTIONS_ORDER
-    items: list[dict[str, Any]] = []
-    done_cnt = 0
-    next_sec: str | None = None
-    for key in order:
-        rec = secs.get(key) if isinstance(secs.get(key), dict) else None
-        is_done = bool(rec and rec.get("done"))
-        if is_done:
-            done_cnt += 1
-        elif next_sec is None:
-            next_sec = key
-        items.append(
-            {
-                "key": key,
-                "kind": "makeup" if key.startswith("妆容/") else "cloth",
-                "done": is_done,
-                "last_recorded_at": str(rec.get("last_recorded_at") or "") if rec else "",
-                "last_count": int(rec.get("last_count", 0) or 0) if rec else 0,
-                "mode": str(rec.get("mode") or "") if rec else "",
-            }
-        )
-    return {
-        "version": CHECKLIST_VERSION,
-        "total": len(order),
-        "done": done_cnt,
-        "next_section": next_sec,
-        "items": items,
-    }

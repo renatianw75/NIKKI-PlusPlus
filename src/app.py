@@ -128,17 +128,12 @@ from core.fingerprints import (
     upsert_fingerprints,
 )
 from core.overrides import (
-    ALL_SECTIONS_ORDER,
-    CLOTH_SECTIONS_ORDER,
-    MAKEUP_SECTIONS_ORDER,
     clear_all_overrides,
-    get_checklist_snapshot,
     load_manual_overrides,
     release_override_on_accept,
     remove_override_entry,
     sync_makeup_override_from_manual_edit,
     sync_overrides_from_manual_edit,
-    update_checklist_section,
 )
 from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
 from core.updater import (
@@ -2018,13 +2013,6 @@ class _WebApi:
 
     def clear_manual_overrides(self) -> dict[str, Any]:
         return self._app.clear_manual_overrides()
-
-    def get_record_checklist(self, scope: str = "all") -> dict[str, Any]:
-        return self._app.get_record_checklist(scope=scope)
-
-    def start_single_record(self, expected_section: str = "") -> dict[str, Any]:
-        self._app.start_record_flow(expected_section=str(expected_section or "").strip())
-        return {"ok": True}
 
     def set_record_mode(self, mode: str) -> dict[str, Any]:
         return self._app.set_record_mode_from_ui(mode)
@@ -4965,33 +4953,7 @@ class Nikki5App:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    # ---------- §8 单区分区录入清单 & 模式同步 API ----------
-    def get_record_checklist(self, scope: str = "all") -> dict[str, Any]:
-        try:
-            ap = get_account_paths()
-            snap = get_checklist_snapshot(ap.record_checklist_json, scope=scope)
-            loc = get_item_locale_manager()
-            lang = self.effective_item_lang()
-            for it in snap.get("items") or []:
-                k = str(it.get("key") or "")
-                if k.startswith("妆容/"):
-                    sub = k.split("/", 1)[1]
-                    it["label"] = loc.category_name(sub, lang)
-                    it["group_label"] = loc.category_name("妆容", lang)
-                else:
-                    it["label"] = loc.category_name(k, lang)
-                    it["group_label"] = loc.category_name("服装", lang)
-            nxt = snap.get("next_section")
-            if nxt:
-                snap["next_label"] = loc.category_name(nxt.split("/", 1)[1] if nxt.startswith("妆容/") else nxt, lang)
-            else:
-                snap["next_label"] = ""
-            snap["record_mode"] = str(self.app_settings.get("record_mode") or "full")
-            snap["ok"] = True
-            return snap
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "items": [], "done": 0, "total": 0}
-
+    # ---------- §8 录入模式同步 API ----------
     def set_record_mode_from_ui(self, mode: str) -> dict[str, Any]:
         norm = "incremental" if str(mode or "").strip() == "incremental" else "full"
         self.app_settings["record_mode"] = norm
@@ -6011,25 +5973,6 @@ class Nikki5App:
             low_match = False
 
             if res is not None:
-                # 正常完录后更新该账号的单区分区清单
-                try:
-                    ap_chk = get_account_paths()
-                    sec_count = (
-                        int(res.get("newly_added_count", 0) or res.get("matched_makeups_count", 0))
-                        if eff_kind == "makeup"
-                        else int(res.get("raw_crop_matches_count", 0) or res.get("matched_clothes_count", 0))
-                    )
-                    if category:
-                        update_checklist_section(
-                            ap_chk.record_checklist_json,
-                            category,
-                            count=sec_count,
-                            mode="incremental" if is_inc_session else "full",
-                            kind=eff_kind,
-                        )
-                except Exception:
-                    pass
-
                 if eff_kind == "makeup":
                     tot = res.get("matched_makeups_count", 0)
                     um = res.get("unmatched_count", 0)
@@ -6095,7 +6038,6 @@ class Nikki5App:
                         else self._ui_text("单区录入与匹配完成！", "單區錄入與匹配完成！", "Capture & Match Complete!", "単区スキャン・照合完了！")
                     )
                     toast_msg = final_msg
-                self._eval_js('window.__nikki_reload_checklist && window.__nikki_reload_checklist();')
                 self._eval_js('window.__nikki_reload_compendium && window.__nikki_reload_compendium();')
             else:
                 if interrupted:
