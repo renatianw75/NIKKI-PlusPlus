@@ -684,7 +684,11 @@ def _export_makeup_results(
             if gap_ids and all(gid_c in matched_ids for gid_c in gap_ids):
                 continue
         # v1.3.1 任务一第 3 点：新未匹配落盘前查个人图片指纹，与已拥有件高度相似直接抑制（绝不加件）
-        if reason_u != "manually_removed" and owned_fp_index.find_matching_owned(urec.get("crop")) is not None:
+        _fp_hit_u = owned_fp_index.find_matching_owned(urec.get("crop")) if reason_u != "manually_removed" else None
+        if _fp_hit_u is not None and (
+            reason_u not in ("orphan_variant", "order_conflict", "ambiguous")
+            or str(_fp_hit_u.get("matched_form_id") or _fp_hit_u.get("base_id") or "") == bg_id
+        ):
             continue
 
         qv = urec.get("q_vec")
@@ -1446,6 +1450,8 @@ def rematch_unmatched_makeups(
     newly_matched = 0
     matched_fp_records: list[dict[str, Any]] = []
     rem_crops_by_idx: list[tuple[dict[str, Any], Image.Image | None, Path | None]] = []
+    mk_override_entries = load_manual_overrides(ap.manual_overrides_json).get("entries") or []
+    mk_released: set[str] = set()
 
     for u in unmatched_items:
         if not isinstance(u, dict):
@@ -1504,6 +1510,12 @@ def rematch_unmatched_makeups(
         mid = ids[best_global]
         info = by_id.get(mid)
         mk_passed, mk_reason = evaluate_makeup_gates(best_score, sec_sc, threshold=threshold)
+        # 手动修正记忆闸（与导出侧一致 0.90）：手动删过的妆容 rematch 低分不复活，保留未匹配不删图
+        if mk_passed and info and mid not in account_items and match_override_entry(mk_override_entries, mid, kind="makeup") is not None:
+            if best_score >= 0.90:
+                mk_released.add(mid)
+            else:
+                mk_passed, mk_reason = False, "manually_removed"
         if mk_passed and info:
             prev = account_items.get(mid)
             if prev is None:
@@ -1543,6 +1555,8 @@ def rematch_unmatched_makeups(
             rem_crops_by_idx.append((updated_u, crop, crop_path))
 
     owned_mk_ids = set(account_items.keys())
+    for _rel_mid in mk_released:
+        release_override_on_accept(ap.manual_overrides_json, _rel_mid, kind="makeup")
     if matched_fp_records:
         try:
             upsert_fingerprints(
@@ -1576,7 +1590,12 @@ def rematch_unmatched_makeups(
             if gids and all(g in owned_mk_ids for g in gids):
                 drop_it = True
         if not drop_it and rsn != "manually_removed" and rc is not None:
-            if owned_fp_idx.find_matching_owned(rc) is not None:
+            _fp_hit_m = owned_fp_idx.find_matching_owned(rc)
+            if _fp_hit_m is not None and (
+                rsn not in ("orphan_variant", "order_conflict", "ambiguous")
+                or str(_fp_hit_m.get("matched_form_id") or _fp_hit_m.get("base_id") or "")
+                == str(ru.get("best_guess_id") or "")
+            ):
                 drop_it = True
         if drop_it:
             if rpath is not None:
@@ -1655,8 +1674,13 @@ def vote_makeup_category_from_crops(crops: list[Image.Image]) -> dict[str, list[
     global _MK_PROBE_CACHE
     if not crops or not MAKEUP_CATALOG_JSON.is_file():
         return {}
+    try:
+        _st = MAKEUP_CATALOG_JSON.stat()
+        _stamp = (_st.st_mtime_ns, _st.st_size)
+    except OSError:
+        _stamp = None
     with _MK_PROBE_LOCK:
-        if _MK_PROBE_CACHE is None:
+        if _MK_PROBE_CACHE is None or _MK_PROBE_CACHE.get("_stamp") != _stamp:
             catalog = json.loads(MAKEUP_CATALOG_JSON.read_text(encoding="utf-8"))
             by_id = {str(x["id"]): x for x in catalog}
             ids, fd, fg, fe, rgba = build_or_load_makeup_cache(catalog, rebuild=False)
@@ -1668,6 +1692,7 @@ def vote_makeup_category_from_crops(crops: list[Image.Image]) -> dict[str, list[
                 "f_edge": fe,
                 "all_rgb": np.ascontiguousarray(rgba[:, :, :, :3], dtype=np.float32),
                 "all_alpha": np.ascontiguousarray(rgba[:, :, :, 3:4].astype(np.float32) / 255.0),
+                "_stamp": _stamp,
             }
         mc = _MK_PROBE_CACHE
 

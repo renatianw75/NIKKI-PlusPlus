@@ -69,6 +69,7 @@
     mkPageSize: readStoredPageSize('nikki_ps_makeup', MAKEUP_PAGE_SIZE_OPTIONS, 36),
     mkTotalPages: 1,
     recordMode: 'full',
+    checklistNext: { cloth: '', makeup: '' },
     detailBackSuitId: null,
     detailOpenItem: null,
     detailOpenSuitId: null,
@@ -485,8 +486,10 @@
       loadAccounts();
     } else if (nav === 'wardrobe') {
       loadGallery(false);
+      if (typeof loadChecklist === 'function') loadChecklist('cloth');
     } else if (nav === 'makeup') {
       loadMakeupGallery(false);
+      if (typeof loadChecklist === 'function') loadChecklist('makeup');
     } else if (nav === 'compendium') {
       if (typeof loadCompendium === 'function') loadCompendium();
     } else if (nav === 'settings') {
@@ -5071,7 +5074,7 @@
   window.__nikki_on_record_mode_change = (mode) => {
     state.recordMode = mode === 'incremental' ? 'incremental' : 'full';
   };
-  window.__nikki_reload_checklist = () => {};
+  window.__nikki_reload_checklist = () => { loadChecklist('cloth'); loadChecklist('makeup'); };
   window.__nikki_reload_compendium = () => {
     if (state.nav === 'compendium') loadCompendium();
   };
@@ -5080,6 +5083,18 @@
   function bindEvents() {
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchNav(btn.dataset.nav));
+    });
+
+    const btnRecNext = $('btn-wardrobe-record-next');
+    if (btnRecNext) btnRecNext.addEventListener('click', () => api()?.start_single_record(state.checklistNext.cloth || ''));
+    const btnMkRecNext = $('btn-makeup-record-next');
+    if (btnMkRecNext) btnMkRecNext.addEventListener('click', () => api()?.start_single_record(state.checklistNext.makeup || ''));
+    document.querySelectorAll('.checklist-mode-seg [data-rec-mode]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const a = api();
+        if (a && typeof a.set_record_mode === 'function') await a.set_record_mode(btn.dataset.recMode);
+        syncRecordModeUi(btn.dataset.recMode);
+      });
     });
 
     $('btn-toggle-ball').addEventListener('click', async () => {

@@ -205,8 +205,8 @@ def _get_native_masks(sz: int) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray
 
 _RGBA_NATIVE_LOCK = threading.Lock()
 _RGBA_NATIVE_CACHE: OrderedDict[tuple[str, str, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = OrderedDict()
-# 128 条上限：256px RGBA 单条约 0.6MB（另含 Lab/掩码数组），128 条约百 MB 量级，低内存机器更稳；384 条曾达两三百 MB。
-_RGBA_NATIVE_MAX = 128
+# 64 条上限：256px RGBA 单条约 0.6MB（另含 Lab/掩码数组），64 条约数十 MB 量级，低内存机器更稳。
+_RGBA_NATIVE_MAX = 64
 _RGBA_NATIVE_MISSING_LOGGED: set[tuple[str, str]] = set()
 
 
@@ -2316,7 +2316,13 @@ def _write_unmatched_records(
                 continue
         # v1.3.1 任务一第 3 点：新未匹配落盘前查个人图片指纹，与当前已拥有件高度相似直接抑制（绝不凭指纹加件，且不绕过手动删除确认流）
         if reason != "manually_removed" and owned_fp_index is not None:
-            if owned_fp_index.find_matching_owned(urec.get("crop")) is not None:
+            _fp_hit = owned_fp_index.find_matching_owned(urec.get("crop"))
+            # 闸门拦截件（orphan/order_conflict/ambiguous）只有指纹精确对应已拥有形态才抑制，
+            # 否则可能是近色新焕新/进化，保留未匹配供 assign，绝不静默吞件
+            if _fp_hit is not None and (
+                reason not in ("orphan_variant", "order_conflict", "ambiguous")
+                or str(_fp_hit.get("matched_form_id") or _fp_hit.get("base_id") or "") == bg_id
+            ):
                 continue
 
         if _is_duplicate_unmatched(urec, unmatched_records, unmatched_vecs):
@@ -4375,7 +4381,12 @@ def rematch_unmatched(
                     if gids_u and all(g in matched_icon_ids for g in gids_u):
                         drop_u = True
                 if not drop_u and rsn_u != "manually_removed" and ux.get("crop") is not None:
-                    if owned_fp_idx_r.find_matching_owned(ux["crop"]) is not None:
+                    _fp_hit_r = owned_fp_idx_r.find_matching_owned(ux["crop"])
+                    if _fp_hit_r is not None and (
+                        rsn_u not in ("orphan_variant", "order_conflict", "ambiguous")
+                        or str(_fp_hit_r.get("matched_form_id") or _fp_hit_r.get("base_id") or "")
+                        == str(ux.get("best_guess_id") or "")
+                    ):
                         drop_u = True
                 if drop_u:
                     cp_d = ux.get("_crop_path")
@@ -4509,8 +4520,14 @@ _PROBE_CLOTH_CACHE: dict[str, Any] | None = None
 
 def _get_probe_cloth_cache() -> dict[str, Any]:
     global _PROBE_CLOTH_CACHE
+    # 数据文件变更（数据更新）即失效重建，避免进程级永驻旧库
+    try:
+        _st = ICON_INDEX_JSON.stat()
+        _stamp = (_st.st_mtime_ns, _st.st_size)
+    except OSError:
+        _stamp = None
     with _PROBE_CACHE_LOCK:
-        if _PROBE_CLOTH_CACHE is not None:
+        if _PROBE_CLOTH_CACHE is not None and _PROBE_CLOTH_CACHE.get("_stamp") == _stamp:
             return _PROBE_CLOTH_CACHE
         icon_index = json.loads(ICON_INDEX_JSON.read_text(encoding="utf-8"))
         ids, f_dark, f_gold, f_edge, rgba_mat = build_or_load_cache(
@@ -4530,6 +4547,7 @@ def _get_probe_cloth_cache() -> dict[str, Any]:
             "all_rgb": all_rgb,
             "all_alpha": all_alpha,
             "family_map": family_map,
+            "_stamp": _stamp,
         }
         return _PROBE_CLOTH_CACHE
 

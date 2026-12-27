@@ -369,6 +369,8 @@ def upsert_fingerprints(
         img32 = rec.get("img32")
         if not img32 and rec.get("crop") is not None:
             img32 = encode_card_fingerprint(rec["crop"])
+        # 指纹已编码落盘，原生 crop 不再保留引用，避免大衣柜整批驻留内存
+        rec.pop("crop", None)
         if not isinstance(img32, str) or not img32:
             continue
         src = "assign" if str(rec.get("source") or "") == "assign" else "auto"

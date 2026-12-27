@@ -1,3 +1,7 @@
+v1.3.4 Release Notes:
+1. Fixed v1.3.1-v1.3.3 failing to start after update (runtime mismatch). Affected users: manually download and extract over your folder to recover.
+2. Recording checklist UI wired up; progress window no longer stuck; manually removed makeup no longer resurrects; unmatched items no longer silently swallowed; memory optimizations.
+
 v1.3.3 Release Notes:
 1. Update check fix: a failed check now clearly shows "Check failed" instead of wrongly claiming you are up to date.
 2. Release guard: packaging now scans for undefined names first, so a missing import is caught before release.

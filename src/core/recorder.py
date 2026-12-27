@@ -2060,7 +2060,9 @@ class CaptureController:
                 if not is_admin():
                     if self.notify_cb:
                         self.notify_cb(self._tr("admin_title"), self._tr("admin_body"))
-                    self.state_cb(False)
+                    self.progress_cb(0.0, self._tr("admin_body"))
+                    if self.finish_cb:
+                        self.finish_cb(True, "", "", 0, self._tr("admin_body"))
                     return
 
                 sw = int(user32.GetSystemMetrics(0) or 0)
@@ -2068,7 +2070,9 @@ class CaptureController:
                 if not (0 <= x1 < x2 <= sw and 0 <= y1 < y2 <= sh):
                     if self.notify_cb:
                         self.notify_cb(self._tr("reselect_title"), self._tr("reselect_body"))
-                    self.state_cb(False)
+                    self.progress_cb(0.0, self._tr("reselect_body"))
+                    if self.finish_cb:
+                        self.finish_cb(True, "", "", 0, self._tr("reselect_body"))
                     return
 
                 self.progress_cb(3.0, self._tr("cap_detect_region"))
