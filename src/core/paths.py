@@ -48,7 +48,6 @@ UNMATCHED_JSON = DATA_DIR / "unmatched.json"
 IMAGES_MAKEUPS_DIR = DATA_DIR / "images" / "makeups"
 IMAGES_MAKEUP_DETAILS_DIR = DATA_DIR / "images" / "makeup_details"
 IMAGES_PAK_PATH = DATA_DIR / "images.pak"
-MAKEUP_ONBODY_CACHE_PATH = DATA_DIR / "makeup_onbody_cache.npz"
 CAPTURES_MAKEUP_DIR = ROOT_DIR / "captures_makeup"
 MAKEUP_CATALOG_JSON = DATA_DIR / "makeup_catalog.json"
 MAKEUP_SETS_JSON = DATA_DIR / "makeup_sets.json"
@@ -63,9 +62,7 @@ UNMATCHED_MAKEUPS_JSON = DATA_DIR / "unmatched_makeups.json"
 OUTFIT_CODE_CACHE_DIR = DATA_DIR / "outfit_code_cache"
 WAREHOUSE_JSON = DATA_DIR / "warehouse.json"
 
-# 平替推荐视觉特征缓存与程序设置
-SUB_VISUAL_CACHE_PATH = DATA_DIR / "sub_visual_cache.npz"
-ONBODY_VISUAL_CACHE_PATH = DATA_DIR / "onbody_visual_cache.npz"
+# 程序设置
 APP_SETTINGS_JSON = ROOT_DIR / "app_settings.json"
 
 # 多本地账号注册表与隔离数据目录

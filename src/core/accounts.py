@@ -386,9 +386,11 @@ def _read_account_stats(
             try:
                 codes = wj.get("outfit_codes")
                 customs = wj.get("custom_outfit_codes")
+                randoms = wj.get("random_outfits")
                 warehouse_count = (
                     (len(codes) if isinstance(codes, list) else 0)
                     + (len(customs) if isinstance(customs, list) else 0)
+                    + (len(randoms) if isinstance(randoms, list) else 0)
                 )
             except Exception:
                 corrupt_files.append("warehouse.json")

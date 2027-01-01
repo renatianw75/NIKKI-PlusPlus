@@ -76,6 +76,7 @@ from core.accounts import (
     create_account as _acc_create,
     delete_account as _acc_delete,
     get_account_paths,
+    get_active_account_region,
     has_active_account,
     list_accounts_with_stats as _acc_list_with_stats,
     reload_accounts,
@@ -135,7 +136,7 @@ from core.overrides import (
     sync_makeup_override_from_manual_edit,
     sync_overrides_from_manual_edit,
 )
-from core.outfit_code import OutfitCodeAnalyzer, _WarehouseStore, extract_share_code
+from core.outfit_code import _WarehouseStore, extract_share_code
 from core.updater import (
     APP_VERSION,
     apply_update,
@@ -193,12 +194,10 @@ from core.recorder import (
     show_toast,
     translate_category_display,
 )
-from core.recommender import (
-    DEFAULT_MAKEUP_WEIGHTS,
-    DEFAULT_MATCH_WEIGHTS,
-    DEFAULT_OUTER_WEIGHTS,
-    MakeupSubstituteRecommender,
-    SubstituteRecommender,
+from core.cloud_api import (
+    fetch_cloud_fallback_image,
+    request_alternative,
+    request_outfit,
 )
 from core.win_style import _hex_to_colorref, apply_app_icon
 
@@ -281,17 +280,29 @@ def _classify_source_groups(sources: list[str]) -> list[str]:
             groups.append(g)
     return groups
 
+DEFAULT_MATCH_WEIGHTS: dict[str, int] = {
+    "tag": 55,
+    "coord": 30,
+    "official_tags": 10,
+    "rarity": 5,
+}
+
+DEFAULT_MAKEUP_MATCH_WEIGHTS: dict[str, int] = {
+    "color": 46,
+    "shape": 28,
+    "texture": 20,
+    "meta": 6,
+}
+
 DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "substitute_count": 10,
-    "display_image_mode": "icon",
+    "display_image_mode": "onbody",
     "icon_size": "small",
     "font_size": "small",
     "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
-    "outer_weights": dict(DEFAULT_OUTER_WEIGHTS),
-    "allow_cross_category": True,
     "makeup_substitute_count": 3,
     "makeup_display_image_mode": "onbody",
-    "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
+    "makeup_match_weights": dict(DEFAULT_MAKEUP_MATCH_WEIGHTS),
     "auto_update_enabled": True,
     "record_mode": "full",
     "skip_incremental_sort_tip": False,
@@ -300,6 +311,9 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "startup_notice_ack_version": "",
     "ui_language": "",
     "item_language": "follow",
+    "cloud_uid": "",
+    "cloud_wardrobe_consent_accepted": False,
+    "cloud_wardrobe_upload_enabled": True,
 }
 
 DEFAULT_APPEARANCE: dict[str, Any] = {
@@ -1374,6 +1388,11 @@ class _AssetHTTPServer:
                     target = self._safe_under(get_account_paths().unmatched_dir, req_path[len("/images/unmatched/") :])
                 elif req_path.startswith("/images/unmatched_makeups/"):
                     target = self._safe_under(get_account_paths().unmatched_makeups_dir, req_path[len("/images/unmatched_makeups/") :])
+                elif req_path.startswith("/cloud-img/"):
+                    rel_cloud = req_path[len("/cloud-img"):]
+                    fetched = fetch_cloud_fallback_image(rel_cloud)
+                    if fetched is not None:
+                        raw_bytes, raw_ctype = fetched
                 else:
                     target = self._safe_under(UI_DIR, req_path)
 
@@ -1784,9 +1803,12 @@ class _WebApi:
     def start_makeup_match(self) -> None:
         self._app.start_makeup_match()
 
-    # 搭配码辅助与仓库 API
-    def parse_outfit_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
-        return self._app.parse_outfit_code(raw_text, force_refresh=force_refresh)
+    # 云端平替、随机搭配与仓库 API
+    def cloud_find_alternatives(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.cloud_find_alternatives(payload or {})
+
+    def cloud_random_outfit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.cloud_random_outfit(payload or {})
 
     def save_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._app.save_warehouse_outfit_code(payload)
@@ -1811,6 +1833,18 @@ class _WebApi:
 
     def delete_custom_warehouse_outfit_code(self, custom_id: str) -> dict[str, Any]:
         return self._app.delete_custom_warehouse_outfit_code(custom_id=custom_id)
+
+    def save_warehouse_random_outfit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_warehouse_random_outfit(payload or {})
+
+    def list_warehouse_random_outfits(self, search: str = "") -> dict[str, Any]:
+        return self._app.list_warehouse_random_outfits(search=search)
+
+    def update_warehouse_random_outfit(self, rec_id: str, title: str, note: str) -> dict[str, Any]:
+        return self._app.update_warehouse_random_outfit(rec_id=rec_id, title=title, note=note)
+
+    def delete_warehouse_random_outfit(self, rec_id: str) -> dict[str, Any]:
+        return self._app.delete_warehouse_random_outfit(rec_id=rec_id)
 
     def set_item_custom_name(self, kind: str, item_id: str, name: str) -> dict[str, Any]:
         return self._app.set_item_custom_name(kind=kind, item_id=item_id, name=name)
@@ -1866,35 +1900,7 @@ class _WebApi:
     def search_part_states_for_picker(self, params: dict[str, Any]) -> dict[str, Any]:
         return self._app.search_part_states_for_picker(params or {})
 
-    # 平替推荐与程序设置 API
-    def recommend_substitutes(
-        self,
-        target_item: dict[str, Any],
-        top_k: int | None = None,
-        refresh_seed: int = 0,
-        partner_item: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        return self._app.recommend_substitutes(
-            target_item=target_item,
-            top_k=top_k,
-            refresh_seed=refresh_seed,
-            partner_item=partner_item,
-        )
-
-    def recommend_full_outfit(
-        self,
-        clothes_items: list[dict[str, Any]],
-        refresh_seed: int = 0,
-        makeup_items: list[dict[str, Any]] | None = None,
-        mode: str = "aggressive",
-    ) -> dict[str, Any]:
-        return self._app.recommend_full_outfit(
-            clothes_items=clothes_items,
-            refresh_seed=refresh_seed,
-            makeup_items=makeup_items,
-            mode=mode,
-        )
-
+    # 程序设置 API
     def get_app_settings(self) -> dict[str, Any]:
         return self._app.get_app_settings()
 
@@ -1913,11 +1919,11 @@ class _WebApi:
     def reset_app_settings(self) -> dict[str, Any]:
         return self._app.reset_app_settings()
 
-    def reset_match_weights(self) -> dict[str, Any]:
-        return self._app.reset_match_weights()
-
     def reset_makeup_settings(self) -> dict[str, Any]:
         return self._app.reset_makeup_settings()
+
+    def reset_match_weights(self) -> dict[str, Any]:
+        return self._app.reset_match_weights()
 
     def reset_makeup_match_weights(self) -> dict[str, Any]:
         return self._app.reset_makeup_match_weights()
@@ -2078,15 +2084,6 @@ class Nikki5App:
         self.store = _WardrobeStore()
         self.makeup_store = _MakeupStore()
         self.warehouse_store = _WarehouseStore()
-        self.outfit_analyzer = OutfitCodeAnalyzer(
-            self.store,
-            self.makeup_store,
-            lang_getter=self.effective_item_lang,
-            ui_lang_getter=self._get_ui_lang,
-            custom_names_getter=lambda: self.warehouse_store.get_user_meta().get("custom_names") or {},
-        )
-        self.recommender = SubstituteRecommender(self.store)
-        self.makeup_recommender = MakeupSubstituteRecommender(self.makeup_store)
         self.appearance = self._load_appearance()
         self.app_settings = self._load_app_settings()
         set_active_ui_lang(self.app_settings.get("ui_language"))
@@ -2120,43 +2117,22 @@ class Nikki5App:
             get_lang=self._get_ui_lang,
         )
 
-    # ==================== 程序设置持久化 ====================
-    def _normalize_match_weights(self, raw: Any) -> dict[str, int]:
-        out = dict(DEFAULT_MATCH_WEIGHTS)
-        if isinstance(raw, dict):
-            for k in DEFAULT_MATCH_WEIGHTS:
-                if k in raw:
-                    try:
-                        out[k] = max(0, min(100, int(raw[k])))
-                    except Exception:
-                        pass
-        return out
-
-    def _normalize_makeup_weights(self, raw: Any) -> dict[str, int]:
-        out = dict(DEFAULT_MAKEUP_WEIGHTS)
-        if isinstance(raw, dict):
-            for k in DEFAULT_MAKEUP_WEIGHTS:
-                if k in raw:
-                    try:
-                        out[k] = max(0, min(100, int(raw[k])))
-                    except Exception:
-                        pass
-        return out
-
-    def _normalize_outer_weights(self, raw: Any) -> dict[str, int]:
-        out = dict(DEFAULT_OUTER_WEIGHTS)
-        if isinstance(raw, dict):
+    @staticmethod
+    def _normalize_weight_dict(raw: Any, defaults: dict[str, int]) -> dict[str, int]:
+        out: dict[str, int] = dict(defaults)
+        if not isinstance(raw, dict):
+            return out
+        for k, def_val in defaults.items():
+            if k not in raw:
+                continue
             try:
-                dual = max(0, min(60, int(round(float(raw["dual"] if raw.get("dual") is not None else out["dual"])))))
-                geo = max(0, min(60, int(round(float(raw["geo"] if raw.get("geo") is not None else out["geo"])))))
-                if dual + geo > 100:
-                    geo = max(0, 100 - dual)
-                old = 100 - dual - geo
-                out = {"old": old, "dual": dual, "geo": geo}
-            except Exception:
-                pass
+                v = int(round(float(raw[k])))
+                out[k] = max(0, min(100, v))
+            except (TypeError, ValueError):
+                out[k] = def_val
         return out
 
+    # ==================== 程序设置持久化 ====================
     def _load_app_settings(self) -> dict[str, Any]:
         cfg = {
             "substitute_count": DEFAULT_APP_SETTINGS["substitute_count"],
@@ -2164,11 +2140,9 @@ class Nikki5App:
             "icon_size": DEFAULT_APP_SETTINGS["icon_size"],
             "font_size": DEFAULT_APP_SETTINGS["font_size"],
             "match_weights": dict(DEFAULT_MATCH_WEIGHTS),
-            "outer_weights": dict(DEFAULT_OUTER_WEIGHTS),
-            "allow_cross_category": bool(DEFAULT_APP_SETTINGS["allow_cross_category"]),
             "makeup_substitute_count": DEFAULT_APP_SETTINGS["makeup_substitute_count"],
             "makeup_display_image_mode": DEFAULT_APP_SETTINGS["makeup_display_image_mode"],
-            "makeup_match_weights": dict(DEFAULT_MAKEUP_WEIGHTS),
+            "makeup_match_weights": dict(DEFAULT_MAKEUP_MATCH_WEIGHTS),
             "auto_update_enabled": DEFAULT_APP_SETTINGS["auto_update_enabled"],
             "record_mode": DEFAULT_APP_SETTINGS["record_mode"],
             "skip_incremental_sort_tip": DEFAULT_APP_SETTINGS["skip_incremental_sort_tip"],
@@ -2177,6 +2151,9 @@ class Nikki5App:
             "startup_notice_ack_version": DEFAULT_APP_SETTINGS["startup_notice_ack_version"],
             "ui_language": "",
             "item_language": "follow",
+            "cloud_uid": "",
+            "cloud_wardrobe_consent_accepted": False,
+            "cloud_wardrobe_upload_enabled": True,
         }
         needs_persist = False
         if APP_SETTINGS_JSON.exists():
@@ -2191,18 +2168,14 @@ class Nikki5App:
                         cfg["icon_size"] = str(loaded["icon_size"])
                     if loaded.get("font_size") in ("small", "medium", "large"):
                         cfg["font_size"] = str(loaded["font_size"])
-                    if "match_weights" in loaded:
-                        cfg["match_weights"] = self._normalize_match_weights(loaded["match_weights"])
-                    if "outer_weights" in loaded:
-                        cfg["outer_weights"] = self._normalize_outer_weights(loaded["outer_weights"])
-                    if "allow_cross_category" in loaded:
-                        cfg["allow_cross_category"] = bool(loaded["allow_cross_category"])
+                    if isinstance(loaded.get("match_weights"), dict):
+                        cfg["match_weights"] = self._normalize_weight_dict(loaded["match_weights"], DEFAULT_MATCH_WEIGHTS)
                     if "makeup_substitute_count" in loaded:
                         cfg["makeup_substitute_count"] = max(1, min(7, int(loaded["makeup_substitute_count"])))
                     if loaded.get("makeup_display_image_mode") in ("icon", "onbody"):
                         cfg["makeup_display_image_mode"] = loaded["makeup_display_image_mode"]
-                    if "makeup_match_weights" in loaded:
-                        cfg["makeup_match_weights"] = self._normalize_makeup_weights(loaded["makeup_match_weights"])
+                    if isinstance(loaded.get("makeup_match_weights"), dict):
+                        cfg["makeup_match_weights"] = self._normalize_weight_dict(loaded["makeup_match_weights"], DEFAULT_MAKEUP_MATCH_WEIGHTS)
                     if "auto_update_enabled" in loaded:
                         cfg["auto_update_enabled"] = bool(loaded["auto_update_enabled"])
                     if loaded.get("record_mode") in ("full", "incremental"):
@@ -2219,10 +2192,19 @@ class Nikki5App:
                         cfg["ui_language"] = str(loaded["ui_language"])
                     if loaded.get("item_language") == "follow" or loaded.get("item_language") in SUPPORTED_LANGS:
                         cfg["item_language"] = str(loaded["item_language"])
+                    if isinstance(loaded.get("cloud_uid"), str) and loaded["cloud_uid"].strip():
+                        cfg["cloud_uid"] = loaded["cloud_uid"].strip()[:64]
+                    if "cloud_wardrobe_consent_accepted" in loaded:
+                        cfg["cloud_wardrobe_consent_accepted"] = bool(loaded["cloud_wardrobe_consent_accepted"])
+                    if "cloud_wardrobe_upload_enabled" in loaded:
+                        cfg["cloud_wardrobe_upload_enabled"] = bool(loaded["cloud_wardrobe_upload_enabled"])
             except Exception:
                 pass
         if not cfg["ui_language"]:
             cfg["ui_language"] = detect_system_language()
+            needs_persist = True
+        if not cfg["cloud_uid"]:
+            cfg["cloud_uid"] = f"nk_{secrets.token_hex(12)}"
             needs_persist = True
         if needs_persist:
             try:
@@ -2256,16 +2238,14 @@ class Nikki5App:
         if item_l != "follow" and item_l not in SUPPORTED_LANGS:
             item_l = "follow"
         return {
-            "substitute_count": int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 10),
-            "display_image_mode": str(self.app_settings.get("display_image_mode", "icon")),
+            "substitute_count": max(1, min(36, int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 10))),
+            "display_image_mode": str(self.app_settings.get("display_image_mode", "onbody")),
             "icon_size": str(self.app_settings.get("icon_size", "small")) if self.app_settings.get("icon_size") in ("small", "medium", "large") else "small",
             "font_size": str(self.app_settings.get("font_size", "small")) if self.app_settings.get("font_size") in ("small", "medium", "large") else "small",
-            "match_weights": dict(self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)),
-            "outer_weights": dict(self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)),
-            "allow_cross_category": bool(self.app_settings.get("allow_cross_category", True)),
-            "makeup_substitute_count": int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3),
+            "match_weights": self._normalize_weight_dict(self.app_settings.get("match_weights"), DEFAULT_MATCH_WEIGHTS),
+            "makeup_substitute_count": max(1, min(7, int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3))),
             "makeup_display_image_mode": str(self.app_settings.get("makeup_display_image_mode", "onbody")),
-            "makeup_match_weights": dict(self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)),
+            "makeup_match_weights": self._normalize_weight_dict(self.app_settings.get("makeup_match_weights"), DEFAULT_MAKEUP_MATCH_WEIGHTS),
             "auto_update_enabled": bool(self.app_settings.get("auto_update_enabled", True)),
             "record_mode": str(self.app_settings.get("record_mode", "full")),
             "skip_incremental_sort_tip": bool(self.app_settings.get("skip_incremental_sort_tip", False)),
@@ -2276,6 +2256,9 @@ class Nikki5App:
             "item_language": item_l,
             "effective_item_language": self.effective_item_lang(),
             "supported_languages": [{"code": c, "label": LANG_LABELS[c]} for c in SUPPORTED_LANGS],
+            "cloud_wardrobe_consent_accepted": bool(self.app_settings.get("cloud_wardrobe_consent_accepted", False)),
+            "cloud_wardrobe_upload_enabled": bool(self.app_settings.get("cloud_wardrobe_upload_enabled", True)),
+            "has_cloud_uid": bool(self.app_settings.get("cloud_uid")),
         }
 
     def get_i18n_bundle(self, lang: str = "") -> dict[str, Any]:
@@ -2328,15 +2311,6 @@ class Nikki5App:
             if cfg.get("font_size") in ("small", "medium", "large"):
                 self.app_settings["font_size"] = str(cfg["font_size"])
                 changed = True
-            if "match_weights" in cfg:
-                self.app_settings["match_weights"] = self._normalize_match_weights(cfg["match_weights"])
-                changed = True
-            if "outer_weights" in cfg:
-                self.app_settings["outer_weights"] = self._normalize_outer_weights(cfg["outer_weights"])
-                changed = True
-            if "allow_cross_category" in cfg:
-                self.app_settings["allow_cross_category"] = bool(cfg["allow_cross_category"])
-                changed = True
             if "makeup_substitute_count" in cfg:
                 try:
                     self.app_settings["makeup_substitute_count"] = max(1, min(7, int(cfg["makeup_substitute_count"])))
@@ -2346,8 +2320,31 @@ class Nikki5App:
             if cfg.get("makeup_display_image_mode") in ("icon", "onbody"):
                 self.app_settings["makeup_display_image_mode"] = cfg["makeup_display_image_mode"]
                 changed = True
-            if "makeup_match_weights" in cfg:
-                self.app_settings["makeup_match_weights"] = self._normalize_makeup_weights(cfg["makeup_match_weights"])
+            if isinstance(cfg.get("match_weights"), dict):
+                merged_w = self._normalize_weight_dict(self.app_settings.get("match_weights"), DEFAULT_MATCH_WEIGHTS)
+                for k, v in cfg["match_weights"].items():
+                    if k in DEFAULT_MATCH_WEIGHTS:
+                        try:
+                            merged_w[k] = max(0, min(100, int(round(float(v)))))
+                        except (TypeError, ValueError):
+                            pass
+                self.app_settings["match_weights"] = merged_w
+                changed = True
+            if isinstance(cfg.get("makeup_match_weights"), dict):
+                merged_mw = self._normalize_weight_dict(self.app_settings.get("makeup_match_weights"), DEFAULT_MAKEUP_MATCH_WEIGHTS)
+                for k, v in cfg["makeup_match_weights"].items():
+                    if k in DEFAULT_MAKEUP_MATCH_WEIGHTS:
+                        try:
+                            merged_mw[k] = max(0, min(100, int(round(float(v)))))
+                        except (TypeError, ValueError):
+                            pass
+                self.app_settings["makeup_match_weights"] = merged_mw
+                changed = True
+            if "cloud_wardrobe_consent_accepted" in cfg:
+                self.app_settings["cloud_wardrobe_consent_accepted"] = bool(cfg["cloud_wardrobe_consent_accepted"])
+                changed = True
+            if "cloud_wardrobe_upload_enabled" in cfg:
+                self.app_settings["cloud_wardrobe_upload_enabled"] = bool(cfg["cloud_wardrobe_upload_enabled"])
                 changed = True
             if "auto_update_enabled" in cfg:
                 self.app_settings["auto_update_enabled"] = bool(cfg["auto_update_enabled"])
@@ -2644,32 +2641,21 @@ class Nikki5App:
         self._save_app_settings_file()
         return self.get_app_settings()
 
-    def reset_match_weights(self) -> dict[str, Any]:
-        self.app_settings["match_weights"] = dict(DEFAULT_MATCH_WEIGHTS)
-        self.app_settings["outer_weights"] = dict(DEFAULT_OUTER_WEIGHTS)
-        self._save_app_settings_file()
-        return self.get_app_settings()
-
     def reset_makeup_settings(self) -> dict[str, Any]:
         self.app_settings["makeup_substitute_count"] = DEFAULT_APP_SETTINGS["makeup_substitute_count"]
         self.app_settings["makeup_display_image_mode"] = DEFAULT_APP_SETTINGS["makeup_display_image_mode"]
         self._save_app_settings_file()
         return self.get_app_settings()
 
-    def reset_makeup_match_weights(self) -> dict[str, Any]:
-        self.app_settings["makeup_match_weights"] = dict(DEFAULT_MAKEUP_WEIGHTS)
+    def reset_match_weights(self) -> dict[str, Any]:
+        self.app_settings["match_weights"] = dict(DEFAULT_MATCH_WEIGHTS)
         self._save_app_settings_file()
         return self.get_app_settings()
 
-    def _warmup_recommender(self) -> None:
-        try:
-            self.recommender.warm_up()
-        except Exception:
-            pass
-        try:
-            self.makeup_recommender.warm_up()
-        except Exception:
-            pass
+    def reset_makeup_match_weights(self) -> dict[str, Any]:
+        self.app_settings["makeup_match_weights"] = dict(DEFAULT_MAKEUP_MATCH_WEIGHTS)
+        self._save_app_settings_file()
+        return self.get_app_settings()
 
     # ==================== 外观配置持久化 ====================
     def _load_appearance(self) -> dict[str, Any]:
@@ -3341,21 +3327,290 @@ class Nikki5App:
     def get_makeup_unmatched_detail(self, uid: str) -> dict[str, Any] | None:
         return self.makeup_store.get_unmatched_detail(uid, item_lang=self.effective_item_lang())
 
-    # ==================== 搭配码辅助与仓库 API ====================
-    def parse_outfit_code(self, raw_text: str, force_refresh: bool = False) -> dict[str, Any]:
-        extracted = extract_share_code(raw_text)
-        try:
-            res = self.outfit_analyzer.analyze_code(raw_text, force_refresh=bool(force_refresh))
-            saved_rec = self.warehouse_store.get_outfit_code(res["code"])
-            res["saved_in_warehouse"] = saved_rec is not None
-            res["saved_record"] = saved_rec
-            return res
-        except Exception as exc:
+    # ==================== 云端平替、随机搭配与仓库 API ====================
+    def _resolve_cloud_item_images(self, item_id: str, icon_rel: str = "", detail_rel: str = "") -> tuple[str, str]:
+        iid = str(item_id or "").strip()
+        thumb_url = ""
+        detail_url = ""
+        if iid:
+            fname = f"{iid}.webp"
+            if (IMAGES_CLOTHES_DIR / fname).is_file() or has_image("clothes", fname):
+                thumb_url = f"/images/clothes/{fname}"
+            if (IMAGES_DETAILS_DIR / fname).is_file() or has_image("details", fname):
+                detail_url = f"/images/details/{fname}"
+        if not thumb_url and icon_rel:
+            ir = str(icon_rel).strip()
+            if ir.startswith("/icon/") and ".." not in ir:
+                thumb_url = f"/cloud-img{ir}"
+        if not detail_url and detail_rel:
+            dr = str(detail_rel).strip()
+            if dr.startswith("/detail/") and ".." not in dr:
+                detail_url = f"/cloud-img{dr}"
+        return thumb_url, detail_url
+
+    def _enrich_cloud_part(
+        self,
+        raw: dict[str, Any],
+        loc: Any,
+        lang: str,
+        cn_cloth: dict[str, str],
+        owned_ids: set[str],
+    ) -> dict[str, Any]:
+        item = dict(raw)
+        iid = str(item.get("id") or "").strip()
+        orig_name = str(item.get("name") or "") if item.get("name") is not None else ""
+        if iid and item.get("status") != "unknown":
+            custom_n = str(cn_cloth.get(iid) or "").strip()
+            if custom_n:
+                item["name"] = custom_n
+            else:
+                item["name"] = loc.item_name(iid, lang, orig_name or iid)
+            item["owned"] = iid in owned_ids
+        cat_raw = str(item.get("cat") or "") if item.get("cat") is not None else ""
+        if cat_raw:
+            item["cat_label"] = loc.category_name(cat_raw, lang)
+        slot_raw = str(item.get("slot") or "") if item.get("slot") is not None else ""
+        if slot_raw:
+            item["slot_label"] = loc.category_name(slot_raw, lang)
+        suit_raw = str(item.get("suit") or "") if item.get("suit") is not None else ""
+        if suit_raw and iid:
+            full = self.store.all_by_id.get(iid)
+            suit_obj = full.get("suit") if isinstance(full, dict) else None
+            if isinstance(suit_obj, dict) and suit_obj.get("id"):
+                item["suit_label"] = loc.suit_name(suit_obj["id"], lang, suit_raw)
+            else:
+                item["suit_label"] = suit_raw
+        elif suit_raw:
+            item["suit_label"] = suit_raw
+        style_raw = str(item.get("style") or "") if item.get("style") is not None else ""
+        if style_raw:
+            item["style_label"] = loc.style_name(style_raw, lang)
+        rarity_val = item.get("rarity")
+        if rarity_val is not None:
+            item["rarity_label"] = loc.rarity_label(rarity_val, lang) or str(rarity_val)
+        thumb_url, detail_url = self._resolve_cloud_item_images(
+            iid,
+            str(item.get("icon") or ""),
+            str(item.get("detail") or ""),
+        )
+        item["thumb_url"] = thumb_url
+        item["detail_url"] = detail_url
+        if isinstance(item.get("alternatives"), list):
+            new_alts = []
+            for alt in item["alternatives"]:
+                if isinstance(alt, dict):
+                    new_alts.append(self._enrich_cloud_part(alt, loc, lang, cn_cloth, owned_ids))
+                elif isinstance(alt, str):
+                    new_alts.append(alt)
+            item["alternatives"] = new_alts
+        return item
+
+    def _ensure_cloud_uid(self) -> str:
+        uid = str(self.app_settings.get("cloud_uid") or "").strip()
+        if not uid:
+            uid = f"nk_{secrets.token_hex(12)}"
+            self.app_settings["cloud_uid"] = uid
+            self._save_app_settings_file()
+        return uid
+
+    def _check_wardrobe_cloud_gate(self) -> dict[str, Any] | None:
+        if not bool(self.app_settings.get("cloud_wardrobe_upload_enabled", True)):
             return {
                 "ok": False,
-                "error": str(exc),
-                "code": extracted or "",
+                "error_kind": "upload_disabled",
+                "error": t_ui("cloud.err_upload_disabled"),
             }
+        if not bool(self.app_settings.get("cloud_wardrobe_consent_accepted", False)):
+            return {
+                "ok": False,
+                "error_kind": "consent_required",
+                "error": t_ui("cloud.consent_required"),
+            }
+        return None
+
+    def cloud_find_alternatives(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error_kind": "bad_request", "error": t_ui("err.invalid_params")}
+            scope = str(payload.get("scope") or "total").strip().lower()
+            if scope not in ("wardrobe", "total"):
+                return {"ok": False, "error_kind": "bad_request", "error": t_ui("cloud.err_invalid_scope")}
+
+            raw_text = str(payload.get("raw_text") or payload.get("code") or "").strip()
+            extracted_code = extract_share_code(raw_text) or ""
+            raw_ids = payload.get("outfit_ids")
+            outfit_ids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else []
+
+            try:
+                default_top_n = max(1, min(36, int(self.app_settings.get("substitute_count") or 10)))
+                top_n = max(1, min(36, int(payload.get("top_n") or default_top_n)))
+            except (TypeError, ValueError):
+                top_n = 10
+            try:
+                default_mk_top_n = max(1, min(7, int(self.app_settings.get("makeup_substitute_count") or 3)))
+                makeup_top_n = max(1, min(7, int(payload.get("makeup_top_n") or default_mk_top_n)))
+            except (TypeError, ValueError):
+                makeup_top_n = 3
+
+            self.store.reload(force=False)
+            owned_ids = set(self.store.my_by_id.keys())
+            wardrobe_ids: list[str] | None = None
+            if scope == "wardrobe":
+                gate_err = self._check_wardrobe_cloud_gate()
+                if gate_err is not None:
+                    return gate_err
+                wardrobe_ids = sorted(owned_ids)
+                if not wardrobe_ids:
+                    return {
+                        "ok": False,
+                        "error_kind": "missing_wardrobe",
+                        "error": t_ui("cloud.err_need_wardrobe"),
+                    }
+
+            if not extracted_code and not outfit_ids:
+                return {
+                    "ok": False,
+                    "error_kind": "bad_request",
+                    "error": t_ui("cloud.err_need_code"),
+                }
+
+            mw = self._normalize_weight_dict(self.app_settings.get("match_weights"), DEFAULT_MATCH_WEIGHTS)
+            mkw = self._normalize_weight_dict(self.app_settings.get("makeup_match_weights"), DEFAULT_MAKEUP_MATCH_WEIGHTS)
+            res = request_alternative(
+                scope=scope,
+                code=raw_text if extracted_code else "",
+                outfit_ids=outfit_ids if not extracted_code else None,
+                wardrobe_ids=wardrobe_ids,
+                top_n=top_n,
+                makeup_top_n=makeup_top_n,
+                weights=mw,
+                makeup_weights=mkw,
+            )
+            if not res.get("ok"):
+                return res
+
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            cn_cloth = (self.warehouse_store.get_user_meta().get("custom_names") or {}).get("cloth") or {}
+            enriched_items = [
+                self._enrich_cloud_part(it, loc, lang, cn_cloth, owned_ids)
+                for it in (res.get("items") or [])
+                if isinstance(it, dict)
+            ]
+            suggested_title = extracted_code
+            for it in enriched_items:
+                if it.get("status") != "unknown" and it.get("suit_label"):
+                    suggested_title = str(it["suit_label"])
+                    break
+            if not suggested_title or suggested_title == extracted_code:
+                for it in enriched_items:
+                    if it.get("status") != "unknown" and it.get("name"):
+                        suggested_title = str(it["name"])
+                        break
+            saved_rec = self.warehouse_store.get_outfit_code(extracted_code) if extracted_code else None
+            raw_code_server = str(res.get("code_server") or "").strip().lower()
+            code_server = raw_code_server if raw_code_server in VALID_REGIONS else ""
+            account_region = str(get_active_account_region() or "cn").strip().lower()
+            if account_region not in VALID_REGIONS:
+                account_region = "cn"
+            is_cross_region = bool(code_server and code_server != account_region)
+            return {
+                **res,
+                "code": extracted_code,
+                "code_server": code_server,
+                "account_region": account_region,
+                "is_cross_region": is_cross_region,
+                "suggested_title": suggested_title or extracted_code,
+                "items": enriched_items,
+                "saved_in_warehouse": saved_rec is not None,
+                "saved_record": saved_rec,
+            }
+        except Exception as exc:
+            return {"ok": False, "error_kind": "server_error", "error": str(exc)}
+
+    def cloud_random_outfit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error_kind": "bad_request", "error": t_ui("err.invalid_params")}
+            scope = str(payload.get("scope") or "total").strip().lower()
+            if scope not in ("wardrobe", "total"):
+                return {"ok": False, "error_kind": "bad_request", "error": t_ui("cloud.err_invalid_scope")}
+            prompt_text = str(payload.get("text") or "").strip()
+            seed = payload.get("seed")
+            raw_ex = payload.get("exclude_ids")
+            exclude_ids = [str(x).strip() for x in raw_ex if str(x).strip()] if isinstance(raw_ex, list) else []
+
+            self.store.reload(force=False)
+            owned_ids = set(self.store.my_by_id.keys())
+            wardrobe_ids: list[str] | None = None
+            if scope == "wardrobe":
+                gate_err = self._check_wardrobe_cloud_gate()
+                if gate_err is not None:
+                    return gate_err
+                wardrobe_ids = sorted(owned_ids)
+                if not wardrobe_ids:
+                    return {
+                        "ok": False,
+                        "error_kind": "missing_wardrobe",
+                        "error": t_ui("cloud.err_need_wardrobe"),
+                    }
+
+            uid = self._ensure_cloud_uid()
+            mw = self._normalize_weight_dict(self.app_settings.get("match_weights"), DEFAULT_MATCH_WEIGHTS)
+            outfit_weights: dict[str, float] | None = None
+            if mw["tag"] > 0 or mw["coord"] > 0:
+                outfit_weights = {
+                    "tag": round(min(3.0, mw["tag"] / 55.0), 3),
+                    "coord": round(min(3.0, mw["coord"] / 30.0), 3),
+                }
+            res = request_outfit(
+                text=prompt_text,
+                scope=scope,
+                uid=uid,
+                wardrobe_ids=wardrobe_ids,
+                seed=int(seed) if seed is not None else None,
+                exclude_ids=exclude_ids or None,
+                weights=outfit_weights,
+            )
+            if not res.get("ok"):
+                return res
+
+            loc = get_item_locale_manager()
+            lang = self.effective_item_lang()
+            cn_cloth = (self.warehouse_store.get_user_meta().get("custom_names") or {}).get("cloth") or {}
+
+            enriched_outfit = [
+                self._enrich_cloud_part(it, loc, lang, cn_cloth, owned_ids)
+                for it in (res.get("outfit") or [])
+                if isinstance(it, dict)
+            ]
+            enriched_fillers = [
+                self._enrich_cloud_part({**it, "filler": True}, loc, lang, cn_cloth, owned_ids)
+                for it in (res.get("total_fillers") or [])
+                if isinstance(it, dict)
+            ]
+            enriched_pools: dict[str, list[dict[str, Any]]] = {}
+            for slot_k, pool_arr in (res.get("pools") or {}).items():
+                if isinstance(pool_arr, list):
+                    enriched_pools[str(slot_k)] = [
+                        self._enrich_cloud_part(it, loc, lang, cn_cloth, owned_ids)
+                        for it in pool_arr
+                        if isinstance(it, dict)
+                    ]
+            missing_labels = [
+                {"slot": s, "label": loc.category_name(s, lang)}
+                for s in (res.get("missing_slots") or [])
+            ]
+            return {
+                **res,
+                "prompt_text": prompt_text,
+                "outfit": enriched_outfit,
+                "total_fillers": enriched_fillers,
+                "pools": enriched_pools,
+                "missing_slots_labels": missing_labels,
+            }
+        except Exception as exc:
+            return {"ok": False, "error_kind": "server_error", "error": str(exc)}
 
     def save_warehouse_outfit_code(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -3366,8 +3621,8 @@ class Nikki5App:
             if not code:
                 return {"ok": False, "error": t_ui("err.invalid_code")}
             analysis = payload.get("analysis")
-            if not isinstance(analysis, dict) or not analysis.get("ok"):
-                analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
+            if not isinstance(analysis, dict):
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             title = str(payload.get("title") or "")
             note = str(payload.get("note") or "")
             return self.warehouse_store.save_outfit_code(code=code, analysis=analysis, title=title, note=note)
@@ -3376,7 +3631,7 @@ class Nikki5App:
 
     def list_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
         try:
-            return self.warehouse_store.list_outfit_codes(search=search, analyzer=self.outfit_analyzer, item_lang=self.effective_item_lang())
+            return self.warehouse_store.list_outfit_codes(search=search, item_lang=self.effective_item_lang())
         except Exception as exc:
             return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
 
@@ -3401,8 +3656,8 @@ class Nikki5App:
             if not code:
                 return {"ok": False, "error": t_ui("err.missing_source_code")}
             analysis = payload.get("analysis")
-            if not isinstance(analysis, dict) or not analysis.get("ok"):
-                analysis = self.outfit_analyzer.analyze_code(code, force_refresh=False)
+            if not isinstance(analysis, dict):
+                return {"ok": False, "error": t_ui("err.invalid_params")}
             replacements = payload.get("replacements") or {}
             custom_id = str(payload.get("custom_id") or "")
             title = str(payload.get("title") or "")
@@ -3420,7 +3675,7 @@ class Nikki5App:
 
     def list_custom_warehouse_outfit_codes(self, search: str = "") -> dict[str, Any]:
         try:
-            return self.warehouse_store.list_custom_outfit_codes(search=search, analyzer=self.outfit_analyzer, item_lang=self.effective_item_lang())
+            return self.warehouse_store.list_custom_outfit_codes(search=search, item_lang=self.effective_item_lang())
         except Exception as exc:
             return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
 
@@ -3433,6 +3688,42 @@ class Nikki5App:
     def delete_custom_warehouse_outfit_code(self, custom_id: str) -> dict[str, Any]:
         try:
             return self.warehouse_store.delete_custom_outfit_code(custom_id=custom_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_warehouse_random_outfit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if not isinstance(payload, dict):
+                return {"ok": False, "error": t_ui("err.invalid_params")}
+            return self.warehouse_store.save_random_outfit(
+                title=str(payload.get("title") or ""),
+                prompt_text=str(payload.get("prompt_text") or ""),
+                scope=str(payload.get("scope") or "total"),
+                items=payload.get("items") if isinstance(payload.get("items"), list) else [],
+                parse_info=payload.get("parse_info") if isinstance(payload.get("parse_info"), dict) else {},
+                missing_slots=payload.get("missing_slots") if isinstance(payload.get("missing_slots"), list) else [],
+                total_fillers=payload.get("total_fillers") if isinstance(payload.get("total_fillers"), list) else [],
+                note=str(payload.get("note") or ""),
+                rec_id=str(payload.get("id") or ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def list_warehouse_random_outfits(self, search: str = "") -> dict[str, Any]:
+        try:
+            return self.warehouse_store.list_random_outfits(search=search, item_lang=self.effective_item_lang())
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "total": 0, "filtered_total": 0, "items": []}
+
+    def update_warehouse_random_outfit(self, rec_id: str, title: str, note: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.update_random_outfit_meta(rec_id=rec_id, title=title, note=note)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_warehouse_random_outfit(self, rec_id: str) -> dict[str, Any]:
+        try:
+            return self.warehouse_store.delete_random_outfit(rec_id=rec_id)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -3657,6 +3948,7 @@ class Nikki5App:
                 if r.get("code") and str(r.get("code")) not in codes_by_id:
                     codes_by_id[str(r.get("code"))] = r
             customs_by_id = {str(r.get("id")): r for r in self.warehouse_store.list_custom_outfit_codes().get("items", [])}
+            randoms_by_id = {str(r.get("id")): r for r in self.warehouse_store.list_random_outfits(item_lang=self.effective_item_lang()).get("items", [])}
             pstates_by_id = {str(ps.get("id")): ps for ps in self.warehouse_store.list_part_states()}
 
             out = []
@@ -3689,6 +3981,19 @@ class Nikki5App:
                             "code": str(rec.get("code") or ""),
                             "display_name": rec.get("title") or str(rec.get("code") or iid),
                             "sub_label": self._ui_text("自定义搭配码", "自訂搭配碼", "Custom Code", "カスタムコーデ"),
+                            "thumb_url": prevs[0].get("thumb_url", "") if prevs else "",
+                        })
+                    elif k == "random_outfit":
+                        rec = randoms_by_id.get(iid)
+                        if not rec:
+                            continue
+                        prevs = rec.get("preview_items") or []
+                        resolved_items.append({
+                            "kind": "random_outfit",
+                            "id": iid,
+                            "code": "",
+                            "display_name": rec.get("title") or t_ui("ro.default_title"),
+                            "sub_label": t_ui("ro.box_sub_label"),
                             "thumb_url": prevs[0].get("thumb_url", "") if prevs else "",
                         })
                     elif k == "cloth":
@@ -4641,7 +4946,7 @@ class Nikki5App:
             self.store.reload(force=False)
             kw = str(params.get("search") or "").strip().lower()
             owned_filter = str(params.get("owned_filter") or "all").strip().lower()
-            display_mode = str(params.get("display_mode") or self.app_settings.get("display_image_mode", "icon"))
+            display_mode = str(params.get("display_mode") or self.app_settings.get("display_image_mode", "onbody"))
             rarity_set: set[int] = set()
             for rv in (params.get("rarities") or []):
                 s = str(rv or "").strip()
@@ -4765,7 +5070,7 @@ class Nikki5App:
                     "total_pieces": len(pieces_out),
                     "owned_pieces": owned_cnt,
                     "completed": bool(pieces_out) and owned_cnt >= len(pieces_out),
-                    "thumb_url": self._pick_suit_thumb(suit, str(self.app_settings.get("display_image_mode", "icon"))),
+                    "thumb_url": self._pick_suit_thumb(suit, str(self.app_settings.get("display_image_mode", "onbody"))),
                 },
                 "pieces": pieces_out,
             }
@@ -5364,76 +5669,6 @@ class Nikki5App:
             return {"ok": True, "message": msg, "detail": detail}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-
-    def recommend_substitutes(
-        self,
-        target_item: dict[str, Any],
-        top_k: int | None = None,
-        refresh_seed: int = 0,
-        partner_item: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        try:
-            if not isinstance(target_item, dict):
-                return {"ok": False, "error": t_ui("err.invalid_target_item"), "items": []}
-            if target_item.get("is_makeup"):
-                k = int(top_k) if top_k is not None else int(self.app_settings["makeup_substitute_count"] if self.app_settings.get("makeup_substitute_count") is not None else 3)
-                mk_weights = self.app_settings.get("makeup_match_weights", DEFAULT_MAKEUP_WEIGHTS)
-                cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
-                return self.makeup_recommender.recommend(
-                    target_item=target_item,
-                    top_k=k,
-                    weights=mk_weights,
-                    item_lang=self.effective_item_lang(),
-                    ui_lang=self._get_ui_lang(),
-                    custom_names=cn,
-                )
-            k = int(top_k) if top_k is not None else int(self.app_settings["substitute_count"] if self.app_settings.get("substitute_count") is not None else 5)
-            weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
-            outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
-            allow_cross = bool(self.app_settings.get("allow_cross_category", True))
-            cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
-            return self.recommender.recommend(
-                target_item=target_item,
-                top_k=k,
-                weights=weights,
-                outer_weights=outer_weights,
-                refresh_seed=int(refresh_seed or 0),
-                allow_cross=allow_cross,
-                partner_item=partner_item if isinstance(partner_item, dict) else None,
-                item_lang=self.effective_item_lang(),
-                ui_lang=self._get_ui_lang(),
-                custom_names=cn,
-            )
-        except Exception as exc:
-            return {"ok": False, "error": t_ui("err.sub_calc_failed", err=exc), "items": []}
-
-    def recommend_full_outfit(
-        self,
-        clothes_items: list[dict[str, Any]],
-        refresh_seed: int = 0,
-        makeup_items: list[dict[str, Any]] | None = None,
-        mode: str = "aggressive",
-    ) -> dict[str, Any]:
-        try:
-            weights = self.app_settings.get("match_weights", DEFAULT_MATCH_WEIGHTS)
-            outer_weights = self.app_settings.get("outer_weights", DEFAULT_OUTER_WEIGHTS)
-            allow_cross = bool(self.app_settings.get("allow_cross_category", True))
-            cn = (self.warehouse_store.get_user_meta().get("custom_names") or {})
-            return self.recommender.recommend_full_outfit(
-                clothes_items=clothes_items or [],
-                weights=weights,
-                outer_weights=outer_weights,
-                allow_cross=allow_cross,
-                refresh_seed=int(refresh_seed or 0),
-                makeup_items=makeup_items or [],
-                makeup_recommender=self.makeup_recommender,
-                mode=str(mode or "aggressive"),
-                item_lang=self.effective_item_lang(),
-                ui_lang=self._get_ui_lang(),
-                custom_names=cn,
-            )
-        except Exception as exc:
-            return {"ok": False, "error": t_ui("err.full_plan_failed", err=exc), "plan_items": []}
 
     def get_accounts(self) -> dict[str, Any]:
         return _acc_list_with_stats()
@@ -6399,8 +6634,6 @@ class Nikki5App:
 
         def _on_loaded() -> None:
             self._apply_main_window_chrome()
-            if not smoke:
-                threading.Thread(target=self._warmup_recommender, daemon=True).start()
             if smoke:
                 def _auto_close() -> None:
                     time.sleep(1.5)

@@ -109,6 +109,7 @@
       anim_fps: 20,
     },
     codeHelper: {
+      scope: 'wardrobe',
       rawInput: '',
       currentCode: '',
       analysis: null,
@@ -118,9 +119,22 @@
       seq: 0,
       hoveredTile: null,
     },
+    randomOutfit: {
+      scope: 'wardrobe',
+      prompt: '',
+      seed: 1,
+      loading: false,
+      seq: 0,
+      data: null,
+      selectedIndices: {},
+    },
+    cloudCooldownUntil: 0,
+    cloudCooldownTimer: null,
+    cloudCooldownFromError: false,
+    wardrobeBaseCount: 0,
     warehouse: {
       tab: 'codes', // 'codes' | 'items' | 'containers'
-      codeTab: 'ext', // 'ext' | 'custom'
+      codeTab: 'ext', // 'ext' | 'custom' | 'random'
       itemTab: 'all', // 'all' | 'cloth' | 'makeup'
       itemCat: '全部',
       itemRarities: [],
@@ -131,6 +145,8 @@
       total: 0,
       customItems: [],
       customTotal: 0,
+      randomItems: [],
+      randomTotal: 0,
       customPartItems: [],
       customPartCounts: { all: 0, cloth: 0, makeup: 0 },
       customPartTotal: 0,
@@ -159,22 +175,15 @@
     detailCtx: null,
     settings: {
       substitute_count: 10,
-      display_image_mode: 'icon',
+      display_image_mode: 'onbody',
       icon_size: 'small',
       font_size: 'small',
       match_weights: {
-        shape: 42,
-        struct: 26,
-        color: 27,
+        tag: 55,
+        coord: 30,
+        official_tags: 10,
         rarity: 5,
-        style_tag: 0,
       },
-      outer_weights: {
-        old: 60,
-        dual: 30,
-        geo: 10,
-      },
-      allow_cross_category: true,
       makeup_substitute_count: 3,
       makeup_display_image_mode: 'onbody',
       makeup_match_weights: {
@@ -183,6 +192,8 @@
         texture: 20,
         meta: 6,
       },
+      cloud_wardrobe_consent_accepted: false,
+      cloud_wardrobe_upload_enabled: true,
     },
     service: {
       tutorials: [],
@@ -430,8 +441,13 @@
       if (typeof loadManualOverrides === 'function' && state.nav === 'settings') loadManualOverrides();
       if (typeof renderCompendiumSourceSelect === 'function') renderCompendiumSourceSelect();
       if (typeof loadWarehouse === 'function' && state.nav === 'warehouse') loadWarehouse();
-      if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
-        parseCodeInput(state.codeHelper.currentCode, false);
+      if (typeof syncCodeGateUi === 'function') syncCodeGateUi();
+      if (typeof syncRoGateUi === 'function') syncRoGateUi();
+      if (state.codeHelper && state.codeHelper.analysis && typeof renderCodeHelperResult === 'function') {
+        renderCodeHelperResult(state.codeHelper.analysis);
+      }
+      if (state.randomOutfit && state.randomOutfit.data && typeof renderRandomOutfitResult === 'function') {
+        renderRandomOutfitResult(state.randomOutfit.data);
       }
     }
   }
@@ -447,14 +463,17 @@
       if (typeof loadCompendium === 'function' && state.nav === 'compendium') loadCompendium();
       if (typeof loadManualOverrides === 'function') loadManualOverrides();
       if (typeof loadWarehouse === 'function') loadWarehouse();
-      if (state.codeHelper && state.codeHelper.currentCode && typeof parseCodeInput === 'function') {
-        parseCodeInput(state.codeHelper.currentCode, false);
+      if (state.codeHelper && state.codeHelper.analysis && typeof renderCodeHelperResult === 'function') {
+        renderCodeHelperResult(state.codeHelper.analysis);
+      }
+      if (state.randomOutfit && state.randomOutfit.data && typeof renderRandomOutfitResult === 'function') {
+        renderRandomOutfitResult(state.randomOutfit.data);
       }
     }
   }
 
   // ==================== 导航切换 ====================
-  const ACCOUNT_REQUIRED_NAVS = new Set(['wardrobe', 'makeup', 'compendium', 'code-helper', 'warehouse']);
+  const ACCOUNT_REQUIRED_NAVS = new Set(['wardrobe', 'makeup', 'compendium', 'warehouse']);
 
   function switchNav(nav) {
     if (nav === 'manage') nav = 'home';
@@ -476,6 +495,7 @@
     }
     if (nav !== 'warehouse') {
       closeWarehouseViewModal();
+      closeRandomOutfitViewModal();
     }
     if (nav !== 'service') {
       closeTutorialViewer();
@@ -489,6 +509,10 @@
       loadMakeupGallery(false);
     } else if (nav === 'compendium') {
       if (typeof loadCompendium === 'function') loadCompendium();
+    } else if (nav === 'code-helper') {
+      syncCodeGateUi();
+    } else if (nav === 'random-outfit') {
+      syncRoGateUi();
     } else if (nav === 'settings') {
       if (typeof loadManualOverrides === 'function') loadManualOverrides();
     } else if (nav === 'warehouse') {
@@ -619,6 +643,9 @@
     if (!s) return;
     const libTotal = s.clothes_total_lib || s.clothes_cnt || 0;
     const myTotal = s.my_variants || s.my_total_bg || 0;
+    state.wardrobeBaseCount = Number(s.my_base || 0);
+    if (typeof syncCodeGateUi === 'function') syncCodeGateUi();
+    if (typeof syncRoGateUi === 'function') syncRoGateUi();
     if ($('stat-lib-clothes')) $('stat-lib-clothes').textContent = t('home.stat_clothes_unit', { n: libTotal });
     if ($('stat-lib-meta')) $('stat-lib-meta').textContent = t('home.stat_lib_meta', { b: s.clothes_cnt, g: s.clothes_glow_lib || 0, e: s.clothes_evo_lib || 0, s: s.suits_cnt });
     if ($('stat-lib-makeups')) $('stat-lib-makeups').textContent = t('home.stat_clothes_unit', { n: s.mk_lib_total || 0 });
@@ -676,6 +703,16 @@
     if (!grid) return;
     const accs = (payload && payload.accounts) || [];
     state.hasAccounts = accs.length > 0;
+    const activeAcc = accs.find((x) => x && x.active) || accs[0] || null;
+    if (activeAcc) {
+      state.wardrobeBaseCount = Number(activeAcc.clothes_base || activeAcc.clothes_full || 0);
+      state.activeRegion = String(activeAcc.region || 'cn').toLowerCase();
+    } else {
+      state.wardrobeBaseCount = 0;
+      state.activeRegion = 'cn';
+    }
+    if (typeof syncCodeGateUi === 'function') syncCodeGateUi();
+    if (typeof syncRoGateUi === 'function') syncRoGateUi();
 
     if (!accs.length) {
       grid.innerHTML = `
@@ -1145,7 +1182,7 @@
         search: state.search,
         rarities: state.rarities,
         owned_filter: 'all',
-        display_mode: state.settings.display_image_mode || 'icon',
+        display_mode: state.settings.display_image_mode || 'onbody',
         page: state.page + 1,
         page_size: state.pageSize,
       });
@@ -3028,8 +3065,226 @@
   function setCodeLoading(isLoading) {
     const bar = $('code-loading-bar');
     if (bar) bar.classList.toggle('hidden', !isLoading);
+    syncCodeGateUi();
+  }
+
+  function setRoLoading(isLoading) {
+    const bar = $('ro-loading-bar');
+    if (bar) bar.classList.toggle('hidden', !isLoading);
+    syncRoGateUi();
+  }
+
+  function setRoStatus(html, isError) {
+    const el = $('ro-status');
+    if (!el) return;
+    el.classList.toggle('is-error', !!isError);
+    el.classList.toggle('hidden', !html);
+    el.innerHTML = html || '';
+  }
+
+  const CLOUD_COOLDOWN_SEC = 3.1;
+
+  function _remainingCloudCooldownSec() {
+    const until = Number(state.cloudCooldownUntil || 0);
+    if (!until) return 0;
+    const diff = until - Date.now();
+    return diff > 0 ? Math.max(1, Math.ceil((diff - 100) / 1000)) : 0;
+  }
+
+  function _startCloudCooldown(seconds, fromServerError) {
+    const baseSec = Number(seconds);
+    const lockSec = Number.isFinite(baseSec) && baseSec > 0
+      ? Math.max(CLOUD_COOLDOWN_SEC, baseSec > CLOUD_COOLDOWN_SEC ? baseSec + 0.1 : CLOUD_COOLDOWN_SEC)
+      : CLOUD_COOLDOWN_SEC;
+    const nextUntil = Date.now() + Math.round(lockSec * 1000);
+    state.cloudCooldownUntil = Math.max(Number(state.cloudCooldownUntil || 0), nextUntil);
+    state.cloudCooldownFromError = !!(fromServerError || (state.cloudCooldownFromError && _remainingCloudCooldownSec() > 0));
+    if (state.cloudCooldownTimer) {
+      clearInterval(state.cloudCooldownTimer);
+      state.cloudCooldownTimer = null;
+    }
+    syncCodeGateUi();
+    syncRoGateUi();
+    state.cloudCooldownTimer = setInterval(() => {
+      if (_remainingCloudCooldownSec() <= 0) {
+        clearInterval(state.cloudCooldownTimer);
+        state.cloudCooldownTimer = null;
+        state.cloudCooldownUntil = 0;
+        state.cloudCooldownFromError = false;
+      }
+      syncCodeGateUi();
+      syncRoGateUi();
+    }, 200);
+  }
+
+  async function ensureWardrobeCloudConsent() {
+    if (state.settings.cloud_wardrobe_consent_accepted) return true;
+    if (typeof window.__nikki_confirm !== 'function') return false;
+    const ok = await window.__nikki_confirm(
+      t('cloud.consent_title'),
+      `<div class="cloud-consent-body">${escapeHtml(t('cloud.consent_body'))}</div>`,
+      t('cloud.consent_accept')
+    );
+    if (!ok) return false;
+    const a = api();
+    if (a && typeof a.save_app_settings === 'function') {
+      try {
+        const cfg = await a.save_app_settings({ cloud_wardrobe_consent_accepted: true });
+        if (cfg) applyAppSettings(cfg);
+      } catch (_e) {
+        state.settings.cloud_wardrobe_consent_accepted = true;
+      }
+    } else {
+      state.settings.cloud_wardrobe_consent_accepted = true;
+    }
+    return true;
+  }
+
+  function syncCodeGateUi() {
+    const ch = state.codeHelper;
     const btn = $('btn-parse-code');
-    if (btn) btn.disabled = !!isLoading;
+    const hint = $('code-gate-hint');
+    const hintText = $('code-gate-hint-text');
+    const gotoBtn = $('btn-code-goto-settings');
+    const descEl = $('code-scope-desc');
+    document.querySelectorAll('#code-scope-seg [data-code-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.codeScope === ch.scope);
+    });
+    if (descEl) {
+      descEl.textContent = ch.scope === 'wardrobe' ? t('cloud.alt_wardrobe_desc') : t('cloud.alt_total_desc');
+    }
+    if (!btn) return;
+    const raw = String($('code-helper-input')?.value || '').trim();
+    const hasCode = !!extractShareCodeLocal(raw);
+    const cd = _remainingCloudCooldownSec();
+    const cdErr = cd > 0 && !!state.cloudCooldownFromError;
+    const uploadOff = ch.scope === 'wardrobe' && !state.settings.cloud_wardrobe_upload_enabled;
+    const noWardrobe = ch.scope === 'wardrobe' && (!state.hasAccounts || Number(state.wardrobeBaseCount || 0) <= 0);
+
+    let msg = '';
+    let showGoto = false;
+    let disabled = false;
+
+    if (ch.loading) {
+      disabled = true;
+      btn.textContent = t('cloud.alt_loading_btn');
+    } else if (cd > 0) {
+      disabled = true;
+      btn.textContent = t('cloud.retry_countdown', { s: cd });
+      if (cdErr) msg = t('cloud.wait_retry_hint', { s: cd });
+    } else {
+      btn.textContent = t('cloud.alt_find_btn');
+      if (uploadOff) {
+        disabled = true;
+        msg = t('cloud.err_upload_disabled');
+        showGoto = true;
+      } else if (ch.scope === 'wardrobe') {
+        if (!hasCode && noWardrobe) {
+          disabled = true;
+          msg = t('cloud.alt_need_both');
+        } else if (!hasCode) {
+          disabled = true;
+          msg = t('cloud.alt_need_code');
+        } else if (noWardrobe) {
+          disabled = true;
+          msg = t('cloud.alt_need_wardrobe');
+        }
+      } else if (!hasCode) {
+        disabled = true;
+        msg = t('cloud.alt_need_code');
+      }
+    }
+    btn.disabled = disabled;
+    btn.classList.toggle('is-cooldown', !ch.loading && cd > 0);
+    if (hint && hintText) {
+      hint.classList.toggle('hidden', !msg);
+      hint.classList.toggle('is-warn', uploadOff || noWardrobe || cdErr);
+      hintText.textContent = msg;
+    }
+    if (gotoBtn) gotoBtn.classList.toggle('hidden', !showGoto);
+    syncSaveCodeButton();
+  }
+
+  function syncRoGateUi() {
+    const ro = state.randomOutfit;
+    const genBtn = $('btn-ro-generate');
+    const rerollBtn = $('btn-ro-reroll');
+    const saveBtn = $('btn-ro-save');
+    const hint = $('ro-gate-hint');
+    const hintText = $('ro-gate-hint-text');
+    const gotoBtn = $('btn-ro-goto-settings');
+    const descEl = $('ro-scope-desc');
+    document.querySelectorAll('#ro-scope-seg [data-ro-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.roScope === ro.scope);
+    });
+    if (descEl) {
+      descEl.textContent = ro.scope === 'wardrobe' ? t('ro.wardrobe_desc') : t('ro.total_desc');
+    }
+    const promptVal = String($('ro-prompt-input')?.value || '').trim();
+    const charEl = $('ro-char-count');
+    if (charEl) charEl.textContent = `${String($('ro-prompt-input')?.value || '').length} / 200`;
+
+    const cd = _remainingCloudCooldownSec();
+    const cdErr = cd > 0 && !!state.cloudCooldownFromError;
+    const uploadOff = ro.scope === 'wardrobe' && !state.settings.cloud_wardrobe_upload_enabled;
+    const noWardrobe = ro.scope === 'wardrobe' && (!state.hasAccounts || Number(state.wardrobeBaseCount || 0) <= 0);
+    const hasPrompt = promptVal.length > 0 && promptVal.length <= 200;
+
+    let msg = '';
+    let showGoto = false;
+    let disabled = false;
+
+    if (ro.loading) {
+      disabled = true;
+      if (genBtn) genBtn.textContent = t('ro.loading_btn');
+      if (rerollBtn) rerollBtn.textContent = t('ro.reroll_btn');
+    } else if (cd > 0) {
+      disabled = true;
+      const cdLabel = t('cloud.retry_countdown', { s: cd });
+      if (genBtn) genBtn.textContent = cdLabel;
+      if (rerollBtn) rerollBtn.textContent = (ro.data && ro.data.ok) ? cdLabel : t('ro.reroll_btn');
+      if (cdErr) msg = t('cloud.wait_retry_hint', { s: cd });
+    } else {
+      if (genBtn) genBtn.textContent = t('ro.generate_btn');
+      if (rerollBtn) rerollBtn.textContent = t('ro.reroll_btn');
+      if (uploadOff) {
+        disabled = true;
+        msg = t('cloud.err_upload_disabled');
+        showGoto = true;
+      } else if (ro.scope === 'wardrobe') {
+        if (!hasPrompt && noWardrobe) {
+          disabled = true;
+          msg = t('ro.need_both');
+        } else if (!hasPrompt) {
+          disabled = true;
+          msg = t('ro.need_prompt');
+        } else if (noWardrobe) {
+          disabled = true;
+          msg = t('ro.need_wardrobe');
+        }
+      } else if (!hasPrompt) {
+        disabled = true;
+        msg = t('ro.need_prompt');
+      }
+    }
+    if (genBtn) {
+      genBtn.disabled = disabled;
+      genBtn.classList.toggle('is-cooldown', !ro.loading && cd > 0);
+    }
+    if (rerollBtn) {
+      rerollBtn.disabled = disabled || !ro.data || !ro.data.ok;
+      rerollBtn.classList.toggle('is-cooldown', !ro.loading && cd > 0);
+    }
+    if (saveBtn) {
+      const hasItems = !!(ro.data && ro.data.ok && ((ro.data.outfit || []).length || (ro.data.total_fillers || []).length));
+      saveBtn.disabled = ro.loading || !hasItems;
+    }
+    if (hint && hintText) {
+      hint.classList.toggle('hidden', !msg);
+      hint.classList.toggle('is-warn', uploadOff || noWardrobe || cdErr);
+      hintText.textContent = msg;
+    }
+    if (gotoBtn) gotoBtn.classList.toggle('hidden', !showGoto);
   }
 
   function renderCodeHelperEmpty(msg) {
@@ -3038,13 +3293,532 @@
       body.innerHTML = `
         <div class="code-empty-hint">
           <span class="title-star">✦</span>
-          <p>${escapeHtml(msg || t('code_helper.empty_state'))}</p>
+          <p>${escapeHtml(msg || t('cloud.alt_empty_state'))}</p>
         </div>
       `;
     }
-    $('match-cnt-red').textContent = '0';
-    $('match-cnt-yellow').textContent = '0';
-    $('match-cnt-green').textContent = '0';
+    if ($('match-cnt-owned')) $('match-cnt-owned').textContent = '0';
+    if ($('match-cnt-red')) $('match-cnt-red').textContent = '0';
+    if ($('match-cnt-unknown')) $('match-cnt-unknown').textContent = '0';
+    const warnBox = $('code-warnings-box');
+    if (warnBox) {
+      warnBox.innerHTML = '';
+      warnBox.classList.add('hidden');
+    }
+  }
+
+  function _resolveCloudCardImg(it) {
+    const iid = String((it && it.id) || '').trim();
+    const fallback = String((it && it.thumb_url) || '');
+    return resolveDisplayImg(iid, fallback, false);
+  }
+
+  function _formatCloudPartsBadges(parts) {
+    if (!parts || typeof parts !== 'object') return '';
+    const map = [
+      ['tag', 'cloud.part_tag'],
+      ['coord', 'cloud.part_coord'],
+      ['official_tags', 'cloud.part_official'],
+      ['rarity', 'cloud.part_rarity'],
+    ];
+    const chips = [];
+    map.forEach(([k, i18nKey]) => {
+      if (parts[k] === undefined || parts[k] === null) return;
+      const pct = Math.round(Number(parts[k]) * 100);
+      if (Number.isFinite(pct)) {
+        chips.push(`<span class="cloud-part-chip mono">${escapeHtml(t(i18nKey))} ${pct}%</span>`);
+      }
+    });
+    return chips.join('');
+  }
+
+  function buildCloudAltItemsHtml(res, adoptions, scope) {
+    const items = (res && Array.isArray(res.items)) ? res.items : [];
+    if (!items.length) return '';
+    let crossBannerHtml = '';
+    if (res && res.is_cross_region) {
+      const cSrv = String(res.code_server || 'cn').toLowerCase();
+      const aReg = String(res.account_region || 'cn').toLowerCase();
+      const msg = t('code.cross_region_banner', {
+        codeRegion: t(`region.${cSrv}`),
+        accRegion: t(`region.${aReg}`),
+      });
+      crossBannerHtml = `<div class="cross-region-banner"><span class="title-star">✦</span><span>${escapeHtml(msg)}</span></div>`;
+    }
+    const adoptMap = adoptions || {};
+    return crossBannerHtml + `<div class="cloud-alt-list">${items.map((it) => {
+      const iid = String(it.id || '');
+      const status = String(it.status || 'unknown');
+      const isUnknown = status === 'unknown';
+      const isOwned = status === 'owned';
+      const isMissing = status === 'missing';
+      const isTotal = status === 'total';
+      const badgeKey = isOwned ? 'cloud.status_owned' : (isMissing ? 'cloud.status_missing' : (isTotal ? 'cloud.status_total' : 'cloud.status_unknown'));
+      const cardCls = isMissing ? 'is-missing' : (isOwned ? 'is-owned' : (isUnknown ? 'is-unknown' : 'is-total'));
+      const imgInfo = !isUnknown ? _resolveCloudCardImg(it) : { src: '' };
+      const thumbHtml = !isUnknown && imgInfo.src
+        ? `<img ${buildImgAttrs(imgInfo, 'cloud-item-thumb')} loading="lazy" alt="">`
+        : '<div class="cloud-item-thumb tile-thumb-fallback">?</div>';
+      const nameTxt = isUnknown ? (it.name || iid || t('common.unknown')) : (it.name || iid);
+      const metaParts = [];
+      if (it.cat_label || it.cat) metaParts.push(escapeHtml(it.cat_label || it.cat));
+      if (it.rarity_label || it.rarity) metaParts.push(escapeHtml(it.rarity_label || String(it.rarity)));
+      if (it.style_label || it.style) metaParts.push(escapeHtml(it.style_label || it.style));
+      if (it.suit_label || it.suit) metaParts.push(escapeHtml(it.suit_label || it.suit));
+
+      const alts = Array.isArray(it.alternatives) ? it.alternatives : [];
+      const adopted = adoptMap[`c_${iid}`] || adoptMap[iid] || null;
+      let altsHtml = '';
+      if (isUnknown) {
+        altsHtml = `<div class="cloud-alt-note">${escapeHtml(it.note || t('cloud.unknown_note'))}</div>`;
+      } else if (isOwned) {
+        altsHtml = '';
+      } else if (alts.length) {
+        altsHtml = `<div class="cloud-alt-subgrid">${alts.map((alt) => {
+          const aid = String(alt.id || '');
+          const aImg = _resolveCloudCardImg(alt);
+          const aThumb = aImg.src
+            ? `<img ${buildImgAttrs(aImg, 'cloud-sub-thumb')} loading="lazy" alt="">`
+            : '<div class="cloud-sub-thumb tile-thumb-fallback">?</div>';
+          const scorePct = Math.round(Number(alt.score || 0) * 100);
+          const aMeta = [];
+          if (alt.rarity_label || alt.rarity) aMeta.push(escapeHtml(alt.rarity_label || String(alt.rarity)));
+          if (alt.style_label || alt.style) aMeta.push(escapeHtml(alt.style_label || alt.style));
+          if (alt.suit_label || alt.suit) aMeta.push(escapeHtml(alt.suit_label || alt.suit));
+          const isAd = !!(adopted && String(adopted.sub_base_id || adopted.sub_id) === aid);
+          const adoptBtn = scope === 'helper'
+            ? `<button class="sub-adopt-btn${isAd ? ' is-adopted' : ''}" type="button" data-cloud-adopt-target="${escapeAttr(iid)}" data-cloud-adopt-sub="${escapeAttr(aid)}" data-cloud-adopt-name="${escapeAttr(alt.name || aid)}" data-cloud-adopt-target-name="${escapeAttr(nameTxt)}" data-cloud-adopt-thumb="${escapeAttr(alt.thumb_url || '')}" data-cloud-adopt-score="${scorePct}">${escapeHtml(isAd ? t('sub.adopted') : t('sub.adopt'))}</button>`
+            : '';
+          return `
+            <div class="cloud-sub-card${isAd ? ' is-adopted' : ''}" data-open-cloth-id="${escapeAttr(aid)}">
+              ${aThumb}
+              <div class="cloud-sub-info">
+                <div class="cloud-sub-name-row">
+                  <span class="cloud-sub-name">${escapeHtml(alt.name || aid)}</span>
+                  <span class="cloud-sub-score mono">${scorePct}%</span>
+                </div>
+                ${aMeta.length ? `<div class="cloud-sub-meta">${aMeta.join(' · ')}</div>` : ''}
+                <div class="cloud-part-row">${_formatCloudPartsBadges(alt.parts)}</div>
+              </div>
+              <div class="cloud-sub-actions">${adoptBtn}</div>
+            </div>
+          `;
+        }).join('')}</div>`;
+      } else {
+        altsHtml = `<div class="cloud-alt-note">${escapeHtml(it.note || t('cloud.no_alt_in_wardrobe'))}</div>`;
+      }
+
+      return `
+        <article class="cloud-item-card ${cardCls}">
+          <div class="cloud-item-head">
+            <div class="cloud-item-main" ${!isUnknown && iid ? `data-open-cloth-id="${escapeAttr(iid)}"` : ''}>
+              ${thumbHtml}
+              <div class="cloud-item-meta-wrap">
+                <div class="cloud-item-name-row">
+                  <span class="cloud-item-name">${escapeHtml(nameTxt)}</span>
+                  <span class="cloud-status-badge ${cardCls}">${escapeHtml(t(badgeKey))}</span>
+                  ${adopted ? `<span class="cloud-status-badge is-adopted-pill">${escapeHtml(t('code.adopted_tag'))}</span>` : ''}
+                </div>
+                ${metaParts.length ? `<div class="cloud-item-meta">${metaParts.join(' · ')}</div>` : ''}
+              </div>
+            </div>
+          </div>
+          ${altsHtml}
+        </article>
+      `;
+    }).join('')}</div>`;
+  }
+
+  function renderCodeHelperResult(res) {
+    const body = $('code-result-body');
+    if (!body) return;
+    const sum = (res && res.summary) || {};
+    const items = (res && Array.isArray(res.items)) ? res.items : [];
+    const ownedCnt = sum.owned !== undefined ? sum.owned : items.filter((x) => x.status === 'owned').length;
+    const missCnt = sum.missing !== undefined ? sum.missing : items.filter((x) => x.status === 'missing').length;
+    const unkCnt = sum.unknown !== undefined ? sum.unknown : items.filter((x) => x.status === 'unknown').length;
+    if ($('match-cnt-owned')) $('match-cnt-owned').textContent = String(ownedCnt || 0);
+    if ($('match-cnt-red')) $('match-cnt-red').textContent = String(missCnt || 0);
+    if ($('match-cnt-unknown')) $('match-cnt-unknown').textContent = String(unkCnt || 0);
+
+    const warnBox = $('code-warnings-box');
+    const warnings = (res && Array.isArray(res.warnings)) ? res.warnings : [];
+    if (warnBox) {
+      if (warnings.length) {
+        warnBox.innerHTML = warnings.map((w) => `<div class="cloud-warning-line">• ${escapeHtml(w)}</div>`).join('');
+        warnBox.classList.remove('hidden');
+      } else {
+        warnBox.innerHTML = '';
+        warnBox.classList.add('hidden');
+      }
+    }
+
+    if (!items.length) {
+      renderCodeHelperEmpty(t('code_helper.no_parts'));
+      return;
+    }
+    body.innerHTML = buildCloudAltItemsHtml(res, state.codeHelper.adoptions || {}, 'helper');
+    syncCustomSaveButtons();
+  }
+
+  async function requestCloudAlternatives(rawText) {
+    const a = api();
+    const ch = state.codeHelper;
+    if (!a || typeof a.cloud_find_alternatives !== 'function') {
+      setCodeStatus(escapeHtml(t('code_helper.api_not_ready')), true);
+      return;
+    }
+    const code = extractShareCodeLocal(rawText);
+    if (!code) {
+      setCodeStatus(escapeHtml(t('code_helper.no_valid_code')), true);
+      syncCodeGateUi();
+      return;
+    }
+    if (ch.scope === 'wardrobe') {
+      if (!state.settings.cloud_wardrobe_upload_enabled) {
+        syncCodeGateUi();
+        return;
+      }
+      const agreed = await ensureWardrobeCloudConsent();
+      if (!agreed) return;
+    }
+
+    const seq = ++ch.seq;
+    ch.loading = true;
+    ch.currentCode = code;
+    ch.adoptions = {};
+    syncCustomSaveButtons();
+    setCodeStatus(escapeHtml(t('cloud.waiting_status')), false);
+    setCodeLoading(true);
+
+    try {
+      const res = await a.cloud_find_alternatives({
+        scope: ch.scope,
+        raw_text: rawText,
+        top_n: Math.max(1, Math.min(36, Number(state.settings.substitute_count) || 10)),
+      });
+      if (seq !== ch.seq) return;
+      ch.loading = false;
+      setCodeLoading(false);
+
+      if (!res || !res.ok) {
+        ch.analysis = null;
+        const errMsg = (res && res.error) || t('cloud.err_unknown');
+        setCodeStatus(escapeHtml(errMsg), true);
+        renderCodeHelperEmpty(errMsg);
+        _startCloudCooldown(res && res.retry_after ? res.retry_after : CLOUD_COOLDOWN_SEC, !!(res && res.retry_after));
+        return;
+      }
+
+      ch.analysis = res;
+      ch.currentCode = res.code || code;
+      const sum = res.summary || {};
+      const scopeBadge = `<span class="cloud-scope-badge ${escapeHtml(res.scope)}">${escapeHtml(t(res.scope === 'wardrobe' ? 'cloud.scope_wardrobe' : 'cloud.scope_total'))}</span>`;
+      const parts = [];
+      if (res.scope === 'wardrobe') {
+        parts.push(t('cloud.alt_sum_wardrobe', { t: sum.total || 0, o: sum.owned || 0, m: sum.missing || 0 }));
+      } else {
+        parts.push(t('cloud.alt_sum_total', { t: sum.total || 0, p: sum.pool_size || 0 }));
+      }
+      if (res.ms) parts.push(`${res.ms}ms`);
+      setCodeStatus(
+        `<button class="code-chip-copy" type="button" data-copy-code="${escapeHtml(ch.currentCode)}" title="${escapeHtml(t('wh.copy_code_title'))}">${escapeHtml(ch.currentCode)}</button>` +
+        scopeBadge +
+        `<span class="mono">${escapeHtml(parts.join(' · '))}</span>`,
+        false
+      );
+      renderCodeHelperResult(res);
+      _startCloudCooldown(CLOUD_COOLDOWN_SEC, false);
+    } catch (err) {
+      if (seq !== ch.seq) return;
+      ch.loading = false;
+      setCodeLoading(false);
+      ch.analysis = null;
+      const msg = t('code_helper.parse_err', { err: err && err.message ? err.message : err });
+      setCodeStatus(escapeHtml(msg), true);
+      renderCodeHelperEmpty(msg);
+      _startCloudCooldown(CLOUD_COOLDOWN_SEC, false);
+    }
+  }
+
+  function _getCurrentOutfitItemsFromState(ro) {
+    const data = ro.data;
+    if (!data || !Array.isArray(data.outfit)) return [];
+    const pools = data.pools || {};
+    const sel = ro.selectedIndices || {};
+    return data.outfit.map((orig) => {
+      const slot = String(orig.slot || '');
+      const pool = Array.isArray(pools[slot]) ? pools[slot] : [];
+      const idx = Math.max(0, Math.min(pool.length ? pool.length - 1 : 0, Number(sel[slot] || 0)));
+      if (pool.length && sel[slot] !== undefined && sel[slot] > 0) {
+        return Object.assign({}, pool[idx], { slot, slot_label: orig.slot_label || pool[idx].slot_label || slot });
+      }
+      return orig;
+    });
+  }
+
+  function _renderRoCardGrid(items, opts) {
+    const o = opts || {};
+    const pools = o.pools || {};
+    const sel = o.selectedIndices || {};
+    const isFiller = !!o.isFiller;
+    const allowSwap = !!o.allowSwap;
+    return `<div class="ro-grid">${items.map((it) => {
+      const iid = String(it.id || '');
+      const slot = String(it.slot || it.cat || '');
+      const slotLabel = it.slot_label || slot;
+      const pool = allowSwap && Array.isArray(pools[slot]) ? pools[slot] : [];
+      const curIdx = pool.length ? Math.max(0, Math.min(pool.length - 1, Number(sel[slot] || 0))) : 0;
+      const imgInfo = _resolveCloudCardImg(it);
+      const thumbHtml = imgInfo.src
+        ? `<img ${buildImgAttrs(imgInfo, 'ro-card-thumb')} loading="lazy" alt="">`
+        : '<div class="ro-card-thumb tile-thumb-fallback">?</div>';
+      const hits = Array.isArray(it.hits) ? it.hits.slice(0, 4) : [];
+      const hitsHtml = hits.length
+        ? `<div class="ro-hits-row">${hits.map((h) => `<span class="ro-hit-chip">${escapeHtml(h)}</span>`).join('')}</div>`
+        : '';
+      const meta = [];
+      if (it.rarity_label || it.rarity) meta.push(escapeHtml(it.rarity_label || String(it.rarity)));
+      if (it.style_label || it.style) meta.push(escapeHtml(it.style_label || it.style));
+      if (it.suit_label || it.suit) meta.push(escapeHtml(it.suit_label || it.suit));
+      const swapBtn = allowSwap && pool.length > 1
+        ? `<button class="btn btn-secondary btn-xs ro-swap-btn" type="button" data-ro-swap-slot="${escapeAttr(slot)}">${escapeHtml(t('ro.swap_one_btn', { cur: curIdx + 1, total: pool.length }))}</button>`
+        : '';
+      return `
+        <article class="ro-item-card${isFiller ? ' is-filler' : ''}">
+          <div class="ro-item-slot-row">
+            <span class="ro-slot-badge">${escapeHtml(slotLabel)}</span>
+            ${isFiller ? `<span class="ro-filler-badge">${escapeHtml(t('ro.not_owned_badge'))}</span>` : ''}
+          </div>
+          <div class="ro-card-click" data-open-cloth-id="${escapeAttr(iid)}">
+            ${thumbHtml}
+            <div class="ro-card-name">${escapeHtml(it.name || iid)}</div>
+            ${meta.length ? `<div class="ro-card-meta">${meta.join(' · ')}</div>` : ''}
+          </div>
+          ${hitsHtml}
+          <div class="ro-card-foot">
+            ${it.score !== undefined ? `<span class="ro-score mono">${Number(it.score).toFixed(2)}</span>` : '<span></span>'}
+            ${swapBtn}
+          </div>
+        </article>
+      `;
+    }).join('')}</div>`;
+  }
+
+  function renderRandomOutfitResult(res) {
+    const ro = state.randomOutfit;
+    const body = $('ro-outfit-body');
+    const parseBox = $('ro-parse-box');
+    const missingBox = $('ro-missing-box');
+    const fillersBox = $('ro-fillers-box');
+    const warnBox = $('ro-warnings-box');
+    const metaBadge = $('ro-meta-badge');
+    if (!body) return;
+
+    if (metaBadge) {
+      if (res && res.ok) {
+        const scTxt = t(res.scope === 'wardrobe' ? 'ro.scope_wardrobe' : 'ro.scope_total');
+        metaBadge.textContent = res.ms ? `${scTxt} · ${res.ms}ms` : scTxt;
+        metaBadge.classList.remove('hidden');
+      } else {
+        metaBadge.classList.add('hidden');
+      }
+    }
+
+    if (warnBox) {
+      const ws = (res && Array.isArray(res.warnings)) ? res.warnings : [];
+      if (ws.length) {
+        warnBox.innerHTML = ws.map((w) => `<div class="cloud-warning-line">• ${escapeHtml(w)}</div>`).join('');
+        warnBox.classList.remove('hidden');
+      } else {
+        warnBox.innerHTML = '';
+        warnBox.classList.add('hidden');
+      }
+    }
+
+    if (!res || !res.ok) {
+      if (parseBox) { parseBox.innerHTML = ''; parseBox.classList.add('hidden'); }
+      if (missingBox) { missingBox.innerHTML = ''; missingBox.classList.add('hidden'); }
+      if (fillersBox) { fillersBox.innerHTML = ''; fillersBox.classList.add('hidden'); }
+      body.innerHTML = `<div class="code-empty-hint"><span class="title-star">✦</span><p>${escapeHtml((res && res.error) || t('ro.empty_state'))}</p></div>`;
+      return;
+    }
+
+    const parse = res.parse || {};
+    const inc = Array.isArray(parse.include) ? parse.include : [];
+    const exc = Array.isArray(parse.exclude) ? parse.exclude : [];
+    const slots = Array.isArray(parse.slots) ? parse.slots : [];
+    if (parseBox) {
+      if (inc.length || exc.length || slots.length) {
+        const incHtml = inc.map((x) => `<span class="ro-parse-chip is-inc">${escapeHtml(x.tag || x)}${x.weight ? ` ×${x.weight}` : ''}</span>`).join('');
+        const excHtml = exc.map((x) => `<span class="ro-parse-chip is-exc">${escapeHtml(t('ro.exclude_prefix'))}${escapeHtml(x.tag || x)}</span>`).join('');
+        const slotHtml = slots.map((s) => `<span class="ro-parse-chip is-slot">${escapeHtml(s)}</span>`).join('');
+        parseBox.innerHTML = `<span class="ro-parse-title">${escapeHtml(t('ro.parse_label'))}</span>${slotHtml}${incHtml}${excHtml}`;
+        parseBox.classList.remove('hidden');
+      } else {
+        parseBox.innerHTML = '';
+        parseBox.classList.add('hidden');
+      }
+    }
+
+    const missLabels = Array.isArray(res.missing_slots_labels) && res.missing_slots_labels.length
+      ? res.missing_slots_labels
+      : (Array.isArray(res.missing_slots) ? res.missing_slots.map((s) => ({ slot: s, label: s })) : []);
+    if (missingBox) {
+      if (res.scope === 'wardrobe' && missLabels.length) {
+        missingBox.innerHTML = `
+          <div class="ro-missing-title">${escapeHtml(t('ro.missing_slots_title'))}</div>
+          <div class="ro-missing-chips">${missLabels.map((m) => `<span class="ro-missing-chip">${escapeHtml(m.label || m.slot)}</span>`).join('')}</div>
+        `;
+        missingBox.classList.remove('hidden');
+      } else {
+        missingBox.innerHTML = '';
+        missingBox.classList.add('hidden');
+      }
+    }
+
+    const currentItems = _getCurrentOutfitItemsFromState(ro);
+    if (currentItems.length) {
+      body.innerHTML = _renderRoCardGrid(currentItems, {
+        pools: res.pools || {},
+        selectedIndices: ro.selectedIndices || {},
+        isFiller: false,
+        allowSwap: true,
+      });
+    } else {
+      body.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('ro.no_outfit_items'))}</p></div>`;
+    }
+
+    const fillers = res.scope === 'wardrobe' && Array.isArray(res.total_fillers) ? res.total_fillers : [];
+    if (fillersBox) {
+      if (fillers.length) {
+        fillersBox.innerHTML = `
+          <div class="ro-fillers-head">
+            <span class="ro-fillers-title">${escapeHtml(t('ro.fillers_title'))}</span>
+            <span class="ro-fillers-desc">${escapeHtml(t('ro.fillers_desc'))}</span>
+          </div>
+          ${_renderRoCardGrid(fillers, { isFiller: true, allowSwap: false })}
+        `;
+        fillersBox.classList.remove('hidden');
+      } else {
+        fillersBox.innerHTML = '';
+        fillersBox.classList.add('hidden');
+      }
+    }
+  }
+
+  async function generateRandomOutfit(isReroll) {
+    const a = api();
+    const ro = state.randomOutfit;
+    if (!a || typeof a.cloud_random_outfit !== 'function') {
+      setRoStatus(escapeHtml(t('code_helper.api_not_ready')), true);
+      return;
+    }
+    const promptText = String($('ro-prompt-input')?.value || '').trim();
+    if (!promptText) {
+      syncRoGateUi();
+      return;
+    }
+    if (ro.scope === 'wardrobe') {
+      if (!state.settings.cloud_wardrobe_upload_enabled) {
+        syncRoGateUi();
+        return;
+      }
+      const agreed = await ensureWardrobeCloudConsent();
+      if (!agreed) return;
+    }
+
+    const nextSeed = isReroll ? (Number(ro.seed || 1) + Math.floor(Math.random() * 997) + 1) : (Math.floor(Math.random() * 99999) + 1);
+    const excludeIds = isReroll && ro.data && Array.isArray(ro.data.outfit)
+      ? _getCurrentOutfitItemsFromState(ro).map((x) => String(x.id || '')).filter(Boolean)
+      : [];
+
+    const seq = ++ro.seq;
+    ro.loading = true;
+    ro.seed = nextSeed;
+    setRoStatus(escapeHtml(t('cloud.waiting_status')), false);
+    setRoLoading(true);
+
+    try {
+      const res = await a.cloud_random_outfit({
+        text: promptText,
+        scope: ro.scope,
+        seed: nextSeed,
+        exclude_ids: excludeIds,
+      });
+      if (seq !== ro.seq) return;
+      ro.loading = false;
+      setRoLoading(false);
+
+      if (!res || !res.ok) {
+        const errMsg = (res && res.error) || t('cloud.err_unknown');
+        setRoStatus(escapeHtml(errMsg), true);
+        if (!isReroll) {
+          ro.data = null;
+          renderRandomOutfitResult(res || { ok: false, error: errMsg });
+        }
+        _startCloudCooldown(res && res.retry_after ? res.retry_after : CLOUD_COOLDOWN_SEC, !!(res && res.retry_after));
+        return;
+      }
+
+      ro.data = res;
+      ro.selectedIndices = {};
+      (res.outfit || []).forEach((it) => {
+        const slot = String(it.slot || '');
+        const pool = (res.pools && Array.isArray(res.pools[slot])) ? res.pools[slot] : [];
+        const matchIdx = pool.findIndex((p) => String(p.id) === String(it.id));
+        ro.selectedIndices[slot] = matchIdx >= 0 ? matchIdx : 0;
+      });
+      setRoStatus(escapeHtml(t('ro.done_status', { n: (res.outfit || []).length })), false);
+      renderRandomOutfitResult(res);
+      _startCloudCooldown(CLOUD_COOLDOWN_SEC, false);
+    } catch (err) {
+      if (seq !== ro.seq) return;
+      ro.loading = false;
+      setRoLoading(false);
+      const msg = t('ro.gen_err', { err: err && err.message ? err.message : err });
+      setRoStatus(escapeHtml(msg), true);
+      _startCloudCooldown(CLOUD_COOLDOWN_SEC, false);
+    }
+  }
+
+  function openRandomOutfitViewModal(rec) {
+    const ov = $('wh-random-view-overlay');
+    const titleEl = $('wh-random-view-title');
+    const scopeEl = $('wh-random-view-scope');
+    const promptEl = $('wh-random-view-prompt');
+    const bodyEl = $('wh-random-view-body');
+    if (!ov || !bodyEl || !rec) return;
+    if (titleEl) titleEl.textContent = rec.title || t('ro.default_title');
+    if (scopeEl) {
+      scopeEl.textContent = t(rec.scope === 'wardrobe' ? 'ro.scope_wardrobe' : 'ro.scope_total');
+    }
+    if (promptEl) {
+      promptEl.textContent = rec.prompt_text ? t('ro.saved_prompt_line', { text: rec.prompt_text }) : '';
+      promptEl.classList.toggle('hidden', !rec.prompt_text);
+    }
+    const items = Array.isArray(rec.items) ? rec.items : [];
+    const fillers = Array.isArray(rec.total_fillers) ? rec.total_fillers : [];
+    let html = items.length
+      ? _renderRoCardGrid(items, { isFiller: false, allowSwap: false })
+      : `<div class="code-empty-hint"><p>${escapeHtml(t('ro.no_outfit_items'))}</p></div>`;
+    if (fillers.length) {
+      html += `
+        <div class="ro-fillers-box">
+          <div class="ro-fillers-head">
+            <span class="ro-fillers-title">${escapeHtml(t('ro.fillers_title'))}</span>
+          </div>
+          ${_renderRoCardGrid(fillers, { isFiller: true, allowSwap: false })}
+        </div>
+      `;
+    }
+    bodyEl.innerHTML = html;
+    ov.classList.remove('hidden');
+  }
+
+  function closeRandomOutfitViewModal() {
+    const ov = $('wh-random-view-overlay');
+    if (ov) ov.classList.add('hidden');
   }
 
   function syncCustomSaveButtons() {
@@ -3665,29 +4439,6 @@
     }
   }
 
-  function renderCodeHelperResult(res) {
-    const { html, itemMap } = buildOutfitSectionsHtml(res, 'helper');
-    state.codeHelper.itemMap = itemMap;
-
-    const sum = res.summary || {};
-    $('match-cnt-red').textContent = String(sum.red_count || 0);
-    $('match-cnt-yellow').textContent = String(sum.yellow_count || 0);
-    $('match-cnt-green').textContent = String(sum.green_count || 0);
-
-    if (!html) {
-      renderCodeHelperEmpty(t('code_helper.no_parts'));
-      return;
-    }
-
-    $('code-result-body').innerHTML = html;
-    syncCustomSaveButtons();
-    const hasEligible = (res.clothes_items || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && x.found);
-    const fpH = _ensureFullPlanScope('helper');
-    if (hasEligible && !fpH.loading && !fpH.plans.length) {
-      loadFullOutfitPlan('helper', false);
-    }
-  }
-
   function updateWarehouseMatchCounters(itemMap) {
     let red = 0;
     let yellow = 0;
@@ -3706,10 +4457,14 @@
   function refreshOutfitGridByScope(scope) {
     if (scope === 'wh') {
       if (state.warehouse.viewAnalysis) {
-        const { html, itemMap } = buildOutfitSectionsHtml(state.warehouse.viewAnalysis, 'wh');
-        state.warehouse.viewItemMap = itemMap;
-        updateWarehouseMatchCounters(itemMap);
-        $('wh-view-body').innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
+        if (Array.isArray(state.warehouse.viewAnalysis.items)) {
+          $('wh-view-body').innerHTML = buildCloudAltItemsHtml(state.warehouse.viewAnalysis, state.warehouse.viewAdoptions || {}, 'wh');
+        } else {
+          const { html, itemMap } = buildOutfitSectionsHtml(state.warehouse.viewAnalysis, 'wh');
+          state.warehouse.viewItemMap = itemMap;
+          updateWarehouseMatchCounters(itemMap);
+          $('wh-view-body').innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
+        }
       }
     } else if (state.codeHelper.analysis) {
       renderCodeHelperResult(state.codeHelper.analysis);
@@ -3717,85 +4472,8 @@
     syncCustomSaveButtons();
   }
 
-  async function parseOutfitCode(rawText, forceRefresh) {
-    const a = api();
-    if (!a || typeof a.parse_outfit_code !== 'function') {
-      setCodeStatus(t('code_helper.api_not_ready'), true);
-      return;
-    }
-    const code = extractShareCodeLocal(rawText);
-    if (!code) {
-      state.codeHelper.currentCode = '';
-      state.codeHelper.analysis = null;
-      state.codeHelper.itemMap = {};
-      setCodeLoading(false);
-      syncSaveCodeButton();
-      setCodeStatus(t('code_helper.no_valid_code'), true);
-      renderCodeHelperEmpty();
-      return;
-    }
-
-    const seq = ++state.codeHelper.seq;
-    state.codeHelper.loading = true;
-    state.codeHelper.currentCode = code;
-    state.codeHelper.adoptions = {};
-    state.codeSectionTab.helper = 'main';
-    _resetFullPlanScope('helper');
-    hideOutfitHoverCard();
-    syncSaveCodeButton();
-    syncCustomSaveButtons();
-    setCodeStatus('', false);
-    setCodeLoading(true);
-
-    try {
-      const res = await a.parse_outfit_code(rawText, !!forceRefresh);
-      if (seq !== state.codeHelper.seq) return;
-      state.codeHelper.loading = false;
-      setCodeLoading(false);
-
-      if (!res || !res.ok) {
-        state.codeHelper.analysis = null;
-        state.codeHelper.currentCode = '';
-        state.codeHelper.itemMap = {};
-        syncSaveCodeButton();
-        setCodeStatus(escapeHtml((res && res.error) || t('code_helper.parse_fail')), true);
-        renderCodeHelperEmpty(t('code_helper.parse_fail'));
-        return;
-      }
-
-      state.codeHelper.analysis = res;
-      state.codeHelper.currentCode = res.code;
-      const sum = res.summary || {};
-      const srcTxt = res.from_cache ? t('code.from_cache') : t('code.from_cloud');
-      const srvCode = String(res.code_server || 'cn').toLowerCase();
-      const srvBadge = `<span class="code-server-badge" data-server="${escapeHtml(srvCode)}">${escapeHtml(t('code.server_badge', { region: t(`region.${srvCode}`) }))}</span>`;
-      const issueParts = [];
-      if (sum.red_count) issueParts.push(t('code.summary_missing', { n: sum.red_count }));
-      if (sum.yellow_count) issueParts.push(t('code_helper.missing_dye') + ' ' + sum.yellow_count);
-      if (sum.green_count) issueParts.push(t('code_helper.missing_tier') + ' ' + sum.green_count);
-      const matchSummaryTxt = issueParts.length ? issueParts.join(' · ') : t('code.all_owned');
-
-      setCodeStatus(
-        `<button class="code-chip-copy" type="button" data-copy-code="${escapeHtml(res.code)}" title="${escapeHtml(t('wh.copy_code_title'))}">${escapeHtml(res.code)}</button>` +
-        srvBadge +
-        `<span>${escapeHtml(srcTxt)}</span>` +
-        `<span>·</span>` +
-        `<span class="mono">${escapeHtml(t('wh.card_meta', { c: sum.clothes_count || 0, m: sum.makeup_count || 0, d: sum.dyed_count || 0, cu: sum.customized_count || 0 }))}</span>` +
-        `<span>·</span>` +
-        `<span>${escapeHtml(matchSummaryTxt)}</span>`,
-        false
-      );
-      renderCodeHelperResult(res);
-      syncSaveCodeButton();
-    } catch (err) {
-      if (seq !== state.codeHelper.seq) return;
-      state.codeHelper.loading = false;
-      setCodeLoading(false);
-      state.codeHelper.analysis = null;
-      state.codeHelper.currentCode = '';
-      syncSaveCodeButton();
-      setCodeStatus(t('code_helper.parse_err', { err: err && err.message ? err.message : err }), true);
-    }
+  async function parseOutfitCode(rawText, _forceRefresh) {
+    return requestCloudAlternatives(rawText);
   }
 
   function renderHoverCardHtml(it, scope) {
@@ -4002,10 +4680,13 @@
     if (!a) return;
     try {
       const q = state.warehouse.search || '';
-      const [resCodes, resCustom, resItems, resCons] = await Promise.all([
+      const [resCodes, resCustom, resRandom, resItems, resCons] = await Promise.all([
         a.list_warehouse_outfit_codes(q),
         typeof a.list_custom_warehouse_outfit_codes === 'function'
           ? a.list_custom_warehouse_outfit_codes(q)
+          : Promise.resolve({ ok: true, items: [], total: 0 }),
+        typeof a.list_warehouse_random_outfits === 'function'
+          ? a.list_warehouse_random_outfits(q)
           : Promise.resolve({ ok: true, items: [], total: 0 }),
         typeof a.query_warehouse_custom_items === 'function'
           ? a.query_warehouse_custom_items({
@@ -4033,8 +4714,15 @@
         state.warehouse.customTotal = Number(resCustom.total || 0);
         if ($('wh-cnt-custom')) $('wh-cnt-custom').textContent = String(state.warehouse.customTotal);
       }
+      if (resRandom && resRandom.ok) {
+        state.warehouse.randomItems = resRandom.items || [];
+        state.warehouse.randomTotal = Number(resRandom.total || 0);
+        if ($('wh-cnt-random')) $('wh-cnt-random').textContent = String(state.warehouse.randomTotal);
+      }
       if ($('wh-cnt-codes-all')) {
-        $('wh-cnt-codes-all').textContent = String((state.warehouse.total || 0) + (state.warehouse.customTotal || 0));
+        $('wh-cnt-codes-all').textContent = String(
+          (state.warehouse.total || 0) + (state.warehouse.customTotal || 0) + (state.warehouse.randomTotal || 0)
+        );
       }
       if (resItems && resItems.ok) {
         state.warehouse.customPartItems = resItems.items || [];
@@ -4185,6 +4873,74 @@
             <div class="cloth-meta">${escapeHtml(it.rarity_str)} · ${escapeHtml(tCat(it.category_short))}${isPs ? escapeHtml(t('wh.copy_suffix')) : ''}</div>
             <div class="wh-item-card-foot">${buildContainerSelect(it.kind, it.id)}</div>
           </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    const isRandom = state.warehouse.codeTab === 'random';
+    if (isRandom) {
+      const items = state.warehouse.randomItems || [];
+      const total = items.length;
+      const pageSize = state.warehouse.pageSize || 12;
+      const totalPages = total ? Math.max(1, Math.ceil(total / pageSize)) : 0;
+      state.warehouse.totalPages = Math.max(1, totalPages);
+      state.warehouse.page = totalPages ? Math.min(Math.max(0, state.warehouse.page), totalPages - 1) : 0;
+
+      const infoEl = $('wh-pager-info');
+      if (infoEl) infoEl.textContent = t('pager.info_records', { cur: total ? state.warehouse.page + 1 : 0, total: totalPages, count: total });
+      if ($('btn-wh-prev-page')) $('btn-wh-prev-page').disabled = !total || state.warehouse.page <= 0;
+      if ($('btn-wh-next-page')) $('btn-wh-next-page').disabled = !total || state.warehouse.page >= totalPages - 1;
+      updateJumpControls($('warehouse-page-jump'), $('btn-wh-page-jump'), total, totalPages);
+
+      if (!total) {
+        listEl.className = 'wh-code-grid';
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        $('wh-empty-text').textContent = state.warehouse.search ? t('ro.wh_empty_search') : t('ro.wh_empty');
+        return;
+      }
+      const start = state.warehouse.page * pageSize;
+      const pageItems = items.slice(start, start + pageSize);
+      emptyEl.classList.add('hidden');
+      listEl.className = 'wh-code-grid';
+      listEl.innerHTML = pageItems.map((rec) => {
+        const previews = (rec.preview_items || []).slice(0, 7);
+        const totalParts = (rec.items || []).length + (rec.total_fillers || []).length;
+        const extraCnt = Math.max(0, totalParts - previews.length);
+        const previewHtml = previews.map((p) => {
+          const fillCls = p.is_filler ? ' is-filler-thumb' : '';
+          return p.thumb_url
+            ? `<img class="wh-preview-thumb${fillCls}" src="${escapeAttr(safeUrl(p.thumb_url))}" title="${escapeAttr(p.name)}" alt="">`
+            : `<div class="wh-preview-thumb tile-thumb-fallback${fillCls}" title="${escapeHtml(p.name)}">?</div>`;
+        }).join('') + (extraCnt > 0 ? `<span class="wh-preview-more mono">+${extraCnt}</span>` : '');
+        const timeStr = String(rec.updated_at || rec.created_at || '').replace('T', ' ').slice(0, 16);
+        const noteHtml = rec.note ? `<div class="wh-card-note">${escapeHtml(rec.note)}</div>` : '';
+        const scopeTxt = t(rec.scope === 'wardrobe' ? 'ro.scope_wardrobe' : 'ro.scope_total');
+        return `
+          <article class="atelier-card wh-code-card" data-wh-id="${escapeHtml(rec.id)}" data-wh-code="" data-wh-kind="random">
+            <div class="wh-card-top">
+              <div style="min-width:0;flex:1;">
+                <div class="wh-card-title is-renamable" data-code-ren-kind="random" data-code-ren-id="${escapeHtml(rec.id)}" data-code-ren-note="${escapeHtml(rec.note || '')}" title="${escapeHtml(t('wh.code_rename_title'))}">${escapeHtml(rec.title || t('ro.default_title'))}</div>
+                ${rec.prompt_text ? `<div class="wh-card-note">${escapeHtml(rec.prompt_text)}</div>` : ''}
+                ${noteHtml}
+              </div>
+              <div class="wh-card-top-actions">
+                <span class="subtle-pill">${escapeHtml(scopeTxt)}</span>
+              </div>
+            </div>
+            <div class="wh-preview-strip">${previewHtml}</div>
+            <div class="wh-card-meta">
+              <span class="mono">${escapeHtml(t('ro.wh_meta', { c: (rec.items || []).length, f: (rec.total_fillers || []).length }))}</span>
+              <span class="mono">${escapeHtml(t('wh.saved_at', { t: timeStr }))}</span>
+            </div>
+            <div class="wh-card-actions">
+              <button class="btn btn-primary btn-sm" type="button" data-wh-action="view">${escapeHtml(t('common.view'))}</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-wh-action="edit">${escapeHtml(t('wh.note_btn'))}</button>
+              ${buildContainerSelect('random_outfit', rec.id)}
+              <button class="btn btn-danger-ghost btn-sm" type="button" data-wh-action="delete">${escapeHtml(t('common.delete'))}</button>
+            </div>
+          </article>
         `;
       }).join('');
       return;
@@ -4354,14 +5110,41 @@
     overlay.classList.remove('hidden');
 
     const a = api();
-    if (!a || typeof a.parse_outfit_code !== 'function') {
+    if (Array.isArray(rec.cloud_items) && rec.cloud_items.length) {
+      if (loadingBar) loadingBar.classList.add('hidden');
+      const snapCodeSrv = String(rec.code_server || '').toLowerCase();
+      const snapAccReg = String(state.activeRegion || 'cn').toLowerCase();
+      const snap = {
+        ok: true,
+        scope: rec.scope || 'total',
+        code: rec.code,
+        code_server: snapCodeSrv,
+        account_region: snapAccReg,
+        is_cross_region: !!(snapCodeSrv && ['cn', 'asia', 'na', 'eu'].includes(snapCodeSrv) && snapCodeSrv !== snapAccReg),
+        summary: rec.summary || {},
+        items: rec.cloud_items,
+        warnings: [],
+      };
+      state.warehouse.viewAnalysis = snap;
+      bodyEl.innerHTML = buildCloudAltItemsHtml(snap, state.warehouse.viewAdoptions || {}, 'wh');
+      syncCustomSaveButtons();
+      return;
+    }
+    if (!a || typeof a.cloud_find_alternatives !== 'function') {
       if (loadingBar) loadingBar.classList.add('hidden');
       bodyEl.innerHTML = `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.api_not_ready'))}</p></div>`;
       return;
     }
 
     try {
-      const res = await a.parse_outfit_code(rec.code, false);
+      const useScope = (state.settings.cloud_wardrobe_upload_enabled && state.settings.cloud_wardrobe_consent_accepted && state.wardrobeBaseCount > 0)
+        ? 'wardrobe'
+        : 'total';
+      const res = await a.cloud_find_alternatives({
+        scope: useScope,
+        raw_text: rec.code,
+        top_n: Math.max(1, Math.min(36, Number(state.settings.substitute_count) || 10)),
+      });
       if (seq !== state.warehouse.viewSeq) return;
       if (loadingBar) loadingBar.classList.add('hidden');
 
@@ -4371,22 +5154,8 @@
       }
 
       state.warehouse.viewAnalysis = res;
-      const srvBadgeDone = $('wh-view-server-badge');
-      if (srvBadgeDone) {
-        const srv = String(res.code_server || rec.code_server || 'cn').toLowerCase();
-        srvBadgeDone.textContent = regionLabel(srv);
-        srvBadgeDone.classList.remove('hidden');
-      }
-      const { html, itemMap } = buildOutfitSectionsHtml(res, 'wh');
-      state.warehouse.viewItemMap = itemMap;
-      updateWarehouseMatchCounters(itemMap);
-      bodyEl.innerHTML = html || `<div class="code-empty-hint"><p>${escapeHtml(t('code_helper.no_parts'))}</p></div>`;
+      bodyEl.innerHTML = buildCloudAltItemsHtml(res, state.warehouse.viewAdoptions || {}, 'wh');
       syncCustomSaveButtons();
-      const whHasEligible = (res.clothes_items || []).some((x) => !x.is_hidden_in_outfit && x.match_status !== 'hidden' && x.found);
-      const fpW = _ensureFullPlanScope('wh');
-      if (whHasEligible && !fpW.loading && !fpW.plans.length) {
-        loadFullOutfitPlan('wh', false);
-      }
     } catch (err) {
       if (seq !== state.warehouse.viewSeq) return;
       if (loadingBar) loadingBar.classList.add('hidden');
@@ -4415,52 +5184,45 @@
     if (loadingBar) loadingBar.classList.add('hidden');
   }
 
-  // ==================== 智能平替推荐弹窗 & 程序设置 ====================
-  const DEFAULT_WEIGHTS = { shape: 42, struct: 26, color: 27, rarity: 5, style_tag: 0 };
+  // ==================== 程序设置 ====================
+  const DEFAULT_WEIGHTS = { tag: 55, coord: 30, official_tags: 10, rarity: 5 };
   const DEFAULT_MAKEUP_WEIGHTS = { color: 46, shape: 28, texture: 20, meta: 6 };
 
   function applyAppSettings(cfg) {
     const val = Math.max(1, Math.min(36, Number((cfg && cfg.substitute_count) || state.settings.substitute_count || 10)));
     const mode = (cfg && (cfg.display_image_mode === 'onbody' || cfg.display_image_mode === 'icon'))
       ? cfg.display_image_mode
-      : (state.settings.display_image_mode || 'icon');
+      : (state.settings.display_image_mode || 'onbody');
     const rawW = (cfg && cfg.match_weights) || state.settings.match_weights || DEFAULT_WEIGHTS;
     const weights = {
-      shape: Math.max(0, Math.min(100, Number(rawW.shape ?? DEFAULT_WEIGHTS.shape))),
-      struct: Math.max(0, Math.min(100, Number(rawW.struct ?? DEFAULT_WEIGHTS.struct))),
-      color: Math.max(0, Math.min(100, Number(rawW.color ?? DEFAULT_WEIGHTS.color))),
-      rarity: Math.max(0, Math.min(100, Number(rawW.rarity ?? DEFAULT_WEIGHTS.rarity))),
-      style_tag: Math.max(0, Math.min(100, Number(rawW.style_tag ?? DEFAULT_WEIGHTS.style_tag))),
+      tag: Math.max(0, Math.min(100, Math.round(Number(rawW.tag ?? DEFAULT_WEIGHTS.tag)))),
+      coord: Math.max(0, Math.min(100, Math.round(Number(rawW.coord ?? DEFAULT_WEIGHTS.coord)))),
+      official_tags: Math.max(0, Math.min(100, Math.round(Number(rawW.official_tags ?? DEFAULT_WEIGHTS.official_tags)))),
+      rarity: Math.max(0, Math.min(100, Math.round(Number(rawW.rarity ?? DEFAULT_WEIGHTS.rarity)))),
     };
-
     const mkVal = Math.max(1, Math.min(7, Number((cfg && cfg.makeup_substitute_count) || state.settings.makeup_substitute_count || 3)));
     const mkMode = (cfg && (cfg.makeup_display_image_mode === 'onbody' || cfg.makeup_display_image_mode === 'icon'))
       ? cfg.makeup_display_image_mode
       : (state.settings.makeup_display_image_mode || 'onbody');
     const rawMW = (cfg && cfg.makeup_match_weights) || state.settings.makeup_match_weights || DEFAULT_MAKEUP_WEIGHTS;
     const mkWeights = {
-      color: Math.max(0, Math.min(100, Number(rawMW.color ?? DEFAULT_MAKEUP_WEIGHTS.color))),
-      shape: Math.max(0, Math.min(100, Number(rawMW.shape ?? DEFAULT_MAKEUP_WEIGHTS.shape))),
-      texture: Math.max(0, Math.min(100, Number(rawMW.texture ?? DEFAULT_MAKEUP_WEIGHTS.texture))),
-      meta: Math.max(0, Math.min(100, Number(rawMW.meta ?? DEFAULT_MAKEUP_WEIGHTS.meta))),
+      color: Math.max(0, Math.min(100, Math.round(Number(rawMW.color ?? DEFAULT_MAKEUP_WEIGHTS.color)))),
+      shape: Math.max(0, Math.min(100, Math.round(Number(rawMW.shape ?? DEFAULT_MAKEUP_WEIGHTS.shape)))),
+      texture: Math.max(0, Math.min(100, Math.round(Number(rawMW.texture ?? DEFAULT_MAKEUP_WEIGHTS.texture)))),
+      meta: Math.max(0, Math.min(100, Math.round(Number(rawMW.meta ?? DEFAULT_MAKEUP_WEIGHTS.meta)))),
     };
-
-    const DEFAULT_OUTER_WEIGHTS = { old: 60, dual: 30, geo: 10 };
     const iconSz = (cfg && (cfg.icon_size === 'medium' || cfg.icon_size === 'large' || cfg.icon_size === 'small'))
       ? cfg.icon_size
       : (state.settings.icon_size || 'small');
     const fontSz = (cfg && (cfg.font_size === 'medium' || cfg.font_size === 'large' || cfg.font_size === 'small'))
       ? cfg.font_size
       : (state.settings.font_size || 'small');
-    const rawOW = (cfg && cfg.outer_weights) || state.settings.outer_weights || DEFAULT_OUTER_WEIGHTS;
-    const owDual = Math.max(0, Math.min(60, Math.round(Number(rawOW.dual ?? DEFAULT_OUTER_WEIGHTS.dual))));
-    let owGeo = Math.max(0, Math.min(60, Math.round(Number(rawOW.geo ?? DEFAULT_OUTER_WEIGHTS.geo))));
-    if (owDual + owGeo > 100) owGeo = Math.max(0, 100 - owDual);
-    const owOld = Math.max(0, 100 - owDual - owGeo);
-    const outerWeights = { old: owOld, dual: owDual, geo: owGeo };
-    const allowCross = (cfg && typeof cfg.allow_cross_category === 'boolean')
-      ? cfg.allow_cross_category
-      : (state.settings.allow_cross_category !== false);
+    const consent = (cfg && typeof cfg.cloud_wardrobe_consent_accepted === 'boolean')
+      ? cfg.cloud_wardrobe_consent_accepted
+      : !!state.settings.cloud_wardrobe_consent_accepted;
+    const uploadEnabled = (cfg && typeof cfg.cloud_wardrobe_upload_enabled === 'boolean')
+      ? cfg.cloud_wardrobe_upload_enabled
+      : (state.settings.cloud_wardrobe_upload_enabled !== false);
 
     state.settings.substitute_count = val;
     state.settings.display_image_mode = mode;
@@ -4470,19 +5232,20 @@
     }
     state.settings.font_size = fontSz;
     state.settings.match_weights = weights;
-    state.settings.outer_weights = outerWeights;
-    state.settings.allow_cross_category = allowCross;
     state.settings.makeup_substitute_count = mkVal;
     state.settings.makeup_display_image_mode = mkMode;
     state.settings.makeup_match_weights = mkWeights;
+    state.settings.cloud_wardrobe_consent_accepted = consent;
+    state.settings.cloud_wardrobe_upload_enabled = uploadEnabled;
     const autoUpd = (cfg && typeof cfg.auto_update_enabled === 'boolean')
       ? cfg.auto_update_enabled
       : (state.settings.auto_update_enabled !== false);
     state.settings.auto_update_enabled = autoUpd;
+
     const updToggle = $('toggle-auto-update');
     if (updToggle) updToggle.checked = autoUpd;
-    const crossToggle = $('toggle-allow-cross-cat');
-    if (crossToggle) crossToggle.checked = allowCross;
+    const cloudToggle = $('toggle-cloud-wardrobe-upload');
+    if (cloudToggle) cloudToggle.checked = uploadEnabled;
 
     const valEl = $('val-sub-count');
     const slider = $('slider-sub-count');
@@ -4501,33 +5264,7 @@
     document.querySelectorAll('[data-display-mode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.displayMode === mode);
     });
-    applyIconSize(iconSz);
-    applyFontSize(fontSz);
-    if ($('val-ow-old')) $('val-ow-old').textContent = `${outerWeights.old}%`;
-    if ($('val-ow-dual')) $('val-ow-dual').textContent = `${outerWeights.dual}%`;
-    if ($('val-ow-geo')) $('val-ow-geo').textContent = `${outerWeights.geo}%`;
-    if ($('val-ow-dual-s')) $('val-ow-dual-s').textContent = `${outerWeights.dual}%`;
-    if ($('val-ow-geo-s')) $('val-ow-geo-s').textContent = `${outerWeights.geo}%`;
-    if ($('slider-ow-dual')) $('slider-ow-dual').value = String(outerWeights.dual);
-    if ($('slider-ow-geo')) $('slider-ow-geo').value = String(outerWeights.geo);
 
-    const wSum = weights.shape + weights.struct + weights.color + weights.rarity + weights.style_tag;
-    [
-      ['shape', 'slider-w-shape', 'val-w-shape'],
-      ['struct', 'slider-w-struct', 'val-w-struct'],
-      ['color', 'slider-w-color', 'val-w-color'],
-      ['rarity', 'slider-w-rarity', 'val-w-rarity'],
-      ['style_tag', 'slider-w-style-tag', 'val-w-style-tag'],
-    ].forEach(([k, sId, vId]) => {
-      const n = weights[k];
-      const pct = wSum > 0 ? Math.round((n / wSum) * 100) : 0;
-      const sEl = $(sId);
-      const vEl = $(vId);
-      if (sEl) sEl.value = String(n);
-      if (vEl) vEl.textContent = `${n}（${pct}%）`;
-    });
-
-    // 妆容设置同步
     const mkValEl = $('val-mk-sub-count');
     const mkSlider = $('slider-mk-sub-count');
     const mkDec = $('btn-mk-sub-dec');
@@ -4546,6 +5283,21 @@
       btn.classList.toggle('active', btn.dataset.mkDisplayMode === mkMode);
     });
 
+    const wSum = weights.tag + weights.coord + weights.official_tags + weights.rarity;
+    [
+      ['tag', 'slider-w-tag', 'val-w-tag'],
+      ['coord', 'slider-w-coord', 'val-w-coord'],
+      ['official_tags', 'slider-w-official-tags', 'val-w-official-tags'],
+      ['rarity', 'slider-w-rarity', 'val-w-rarity'],
+    ].forEach(([k, sId, vId]) => {
+      const n = weights[k];
+      const pct = wSum > 0 ? Math.round((n / wSum) * 100) : 0;
+      const sEl = $(sId);
+      const vEl = $(vId);
+      if (sEl) sEl.value = String(n);
+      if (vEl) vEl.textContent = `${n}（${pct}%）`;
+    });
+
     const mwSum = mkWeights.color + mkWeights.shape + mkWeights.texture + mkWeights.meta;
     [
       ['color', 'slider-mw-color', 'val-mw-color'],
@@ -4560,6 +5312,11 @@
       if (sEl) sEl.value = String(n);
       if (vEl) vEl.textContent = `${n}（${pct}%）`;
     });
+
+    applyIconSize(iconSz);
+    applyFontSize(fontSz);
+    if (typeof syncCodeGateUi === 'function') syncCodeGateUi();
+    if (typeof syncRoGateUi === 'function') syncRoGateUi();
   }
 
   let _saveSettingsTimer = null;
@@ -4570,9 +5327,6 @@
     if (patch && patch.match_weights) {
       next.match_weights = Object.assign({}, state.settings.match_weights, patch.match_weights);
     }
-    if (patch && patch.outer_weights) {
-      next.outer_weights = Object.assign({}, state.settings.outer_weights, patch.outer_weights);
-    }
     if (patch && patch.makeup_match_weights) {
       next.makeup_match_weights = Object.assign({}, state.settings.makeup_match_weights, patch.makeup_match_weights);
     }
@@ -4580,6 +5334,13 @@
     if (state.settings.display_image_mode !== prevClothMode || state.settings.makeup_display_image_mode !== prevMkMode) {
       if (state.codeHelper.analysis) refreshOutfitGridByScope('helper');
       if (state.warehouse.viewAnalysis) refreshOutfitGridByScope('wh');
+      if (state.randomOutfit && state.randomOutfit.data) renderRandomOutfitResult(state.randomOutfit.data);
+      if (state.settings.display_image_mode !== prevClothMode && $('wardrobe-grid') && $('wardrobe-grid').children.length) {
+        loadGallery(false);
+      }
+      if (state.settings.makeup_display_image_mode !== prevMkMode && $('makeup-grid') && $('makeup-grid').children.length) {
+        loadMakeupGallery(false);
+      }
     }
     clearTimeout(_saveSettingsTimer);
     const run = async () => {
@@ -4592,11 +5353,11 @@
           icon_size: state.settings.icon_size,
           font_size: state.settings.font_size,
           match_weights: state.settings.match_weights,
-          outer_weights: state.settings.outer_weights,
-          allow_cross_category: state.settings.allow_cross_category,
           makeup_substitute_count: state.settings.makeup_substitute_count,
           makeup_display_image_mode: state.settings.makeup_display_image_mode,
           makeup_match_weights: state.settings.makeup_match_weights,
+          cloud_wardrobe_consent_accepted: state.settings.cloud_wardrobe_consent_accepted,
+          cloud_wardrobe_upload_enabled: state.settings.cloud_wardrobe_upload_enabled,
         });
       } catch (e) {
         console.error('Save settings failed:', e);
@@ -5574,7 +6335,24 @@
       }
     });
 
-    // ==================== 搭配码辅助交互 ====================
+    // ==================== 搭配码辅助（云端平替）交互 ====================
+    document.querySelectorAll('#code-scope-seg [data-code-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextScope = btn.dataset.codeScope === 'total' ? 'total' : 'wardrobe';
+        if (state.codeHelper.scope === nextScope) return;
+        state.codeHelper.scope = nextScope;
+        state.codeHelper.analysis = null;
+        state.codeHelper.adoptions = {};
+        setCodeStatus('', false);
+        renderCodeHelperEmpty();
+        syncCustomSaveButtons();
+        syncCodeGateUi();
+      });
+    });
+    if ($('btn-code-goto-settings')) {
+      $('btn-code-goto-settings').addEventListener('click', () => switchNav('settings'));
+    }
+
     const codeInput = $('code-helper-input');
     codeInput.addEventListener('input', () => {
       const raw = codeInput.value;
@@ -5592,14 +6370,14 @@
         renderCodeHelperEmpty();
         syncCustomSaveButtons();
       }
-      syncSaveCodeButton();
+      syncCodeGateUi();
     });
     codeInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        const extracted = extractShareCodeLocal(codeInput.value);
-        const force = !!(extracted && extracted === state.codeHelper.currentCode && state.codeHelper.analysis);
-        parseOutfitCode(codeInput.value, force);
+        if (!$('btn-parse-code').disabled) {
+          requestCloudAlternatives(codeInput.value);
+        }
       }
     });
 
@@ -5616,16 +6394,170 @@
       hideOutfitHoverCard();
       renderCodeHelperEmpty();
       setCodeStatus('', false);
-      syncSaveCodeButton();
+      syncCodeGateUi();
       syncCustomSaveButtons();
       codeInput.focus();
     });
 
     $('btn-parse-code').addEventListener('click', () => {
-      const extracted = extractShareCodeLocal(codeInput.value);
-      const force = !!(extracted && extracted === state.codeHelper.currentCode && state.codeHelper.analysis);
-      parseOutfitCode(codeInput.value, force);
+      requestCloudAlternatives(codeInput.value);
     });
+
+    const codeResultBody = $('code-result-body');
+    if (codeResultBody) {
+      codeResultBody.addEventListener('click', (e) => {
+        const adoptBtn = e.target.closest('[data-cloud-adopt-sub]');
+        if (adoptBtn) {
+          e.stopPropagation();
+          const tid = String(adoptBtn.dataset.cloudAdoptTarget || '');
+          const aid = String(adoptBtn.dataset.cloudAdoptSub || '');
+          const tKey = `c_${tid}`;
+          const cur = state.codeHelper.adoptions[tKey];
+          if (cur && String(cur.sub_base_id || cur.sub_id) === aid) {
+            delete state.codeHelper.adoptions[tKey];
+          } else {
+            state.codeHelper.adoptions[tKey] = {
+              target_key: tKey,
+              target_id: tid,
+              target_name: String(adoptBtn.dataset.cloudAdoptTargetName || tid),
+              sub_id: aid,
+              sub_base_id: aid,
+              sub_name: String(adoptBtn.dataset.cloudAdoptName || aid),
+              sub_variant_label: '',
+              sub_variant_stamp: '',
+              sub_thumb_url: String(adoptBtn.dataset.cloudAdoptThumb || ''),
+              sub_onbody_url: '',
+              sub_dye_advice_text: '',
+              match_pct: Number(adoptBtn.dataset.cloudAdoptScore || 0),
+            };
+          }
+          if (state.codeHelper.analysis) renderCodeHelperResult(state.codeHelper.analysis);
+          syncCustomSaveButtons();
+          return;
+        }
+        const openEl = e.target.closest('[data-open-cloth-id]');
+        if (openEl) {
+          const cid = String(openEl.dataset.openClothId || '').trim();
+          if (cid && state.hasAccounts) openClothDetail(cid);
+        }
+      });
+    }
+
+    // ==================== 随机搭配（云端自然语言）交互 ====================
+    document.querySelectorAll('#ro-scope-seg [data-ro-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextScope = btn.dataset.roScope === 'total' ? 'total' : 'wardrobe';
+        if (state.randomOutfit.scope === nextScope) return;
+        state.randomOutfit.scope = nextScope;
+        state.randomOutfit.data = null;
+        state.randomOutfit.selectedIndices = {};
+        setRoStatus('', false);
+        renderRandomOutfitResult(null);
+        syncRoGateUi();
+      });
+    });
+    if ($('btn-ro-goto-settings')) {
+      $('btn-ro-goto-settings').addEventListener('click', () => switchNav('settings'));
+    }
+    const roInput = $('ro-prompt-input');
+    if (roInput) {
+      roInput.addEventListener('input', () => syncRoGateUi());
+      roInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if ($('btn-ro-generate') && !$('btn-ro-generate').disabled) {
+            generateRandomOutfit(false);
+          }
+        }
+      });
+    }
+    if ($('ro-samples')) {
+      $('ro-samples').addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-ro-sample-key]');
+        if (!chip || !roInput) return;
+        roInput.value = t(chip.dataset.roSampleKey);
+        syncRoGateUi();
+        roInput.focus();
+      });
+    }
+    if ($('btn-ro-generate')) {
+      $('btn-ro-generate').addEventListener('click', () => generateRandomOutfit(false));
+    }
+    if ($('btn-ro-reroll')) {
+      $('btn-ro-reroll').addEventListener('click', () => generateRandomOutfit(true));
+    }
+    if ($('btn-ro-save')) {
+      $('btn-ro-save').addEventListener('click', async () => {
+        const a = api();
+        const ro = state.randomOutfit;
+        if (!a || typeof a.save_warehouse_random_outfit !== 'function' || !ro.data || !ro.data.ok) return;
+        const curItems = _getCurrentOutfitItemsFromState(ro);
+        const res = await a.save_warehouse_random_outfit({
+          title: '',
+          prompt_text: ro.data.prompt_text || String($('ro-prompt-input')?.value || '').trim(),
+          scope: ro.data.scope || ro.scope,
+          items: curItems,
+          parse_info: ro.data.parse || {},
+          missing_slots: ro.data.missing_slots || [],
+          total_fillers: ro.data.scope === 'wardrobe' ? (ro.data.total_fillers || []) : [],
+        });
+        if (res && res.ok) {
+          showToast(t('ro.saved_toast'));
+          loadWarehouse();
+        } else {
+          showToast((res && res.error) || t('common.save_failed'));
+        }
+      });
+    }
+    const roBody = $('ro-outfit-body');
+    if (roBody) {
+      roBody.addEventListener('click', (e) => {
+        const swapBtn = e.target.closest('[data-ro-swap-slot]');
+        if (swapBtn) {
+          e.stopPropagation();
+          const slot = String(swapBtn.dataset.roSwapSlot || '');
+          const ro = state.randomOutfit;
+          const pool = ro.data && ro.data.pools && Array.isArray(ro.data.pools[slot]) ? ro.data.pools[slot] : [];
+          if (pool.length <= 1) return;
+          const curIdx = Number(ro.selectedIndices[slot] || 0);
+          ro.selectedIndices[slot] = (curIdx + 1) % pool.length;
+          renderRandomOutfitResult(ro.data);
+          return;
+        }
+        const openEl = e.target.closest('[data-open-cloth-id]');
+        if (openEl) {
+          const cid = String(openEl.dataset.openClothId || '').trim();
+          if (cid && state.hasAccounts) openClothDetail(cid);
+        }
+      });
+    }
+    const roFillersBox = $('ro-fillers-box');
+    if (roFillersBox) {
+      roFillersBox.addEventListener('click', (e) => {
+        const openEl = e.target.closest('[data-open-cloth-id]');
+        if (openEl) {
+          const cid = String(openEl.dataset.openClothId || '').trim();
+          if (cid && state.hasAccounts) openClothDetail(cid);
+        }
+      });
+    }
+    if ($('btn-close-wh-random-view')) {
+      $('btn-close-wh-random-view').addEventListener('click', closeRandomOutfitViewModal);
+    }
+    if ($('wh-random-view-overlay')) {
+      $('wh-random-view-overlay').addEventListener('click', (e) => {
+        if (e.target === $('wh-random-view-overlay')) closeRandomOutfitViewModal();
+      });
+    }
+    if ($('wh-random-view-body')) {
+      $('wh-random-view-body').addEventListener('click', (e) => {
+        const openEl = e.target.closest('[data-open-cloth-id]');
+        if (openEl) {
+          const cid = String(openEl.dataset.openClothId || '').trim();
+          if (cid && state.hasAccounts) openClothDetail(cid);
+        }
+      });
+    }
 
     $('btn-save-code').addEventListener('click', async () => {
       const a = api();
@@ -5975,7 +6907,9 @@
             if (!val || val === oldTitle) return;
             const res = kind === 'custom'
               ? await api()?.update_custom_warehouse_outfit_code(id, val, note)
-              : await api()?.update_warehouse_outfit_code(id, val, note);
+              : (kind === 'random'
+                ? await api()?.update_warehouse_random_outfit(id, val, note)
+                : await api()?.update_warehouse_outfit_code(id, val, note));
             if (res && res.ok) {
               showToast(t('wh.code_rename_ok'));
               loadWarehouse();
@@ -6090,6 +7024,9 @@
         } else if (k === 'custom_code') {
           const rec = (state.warehouse.customItems || []).find((x) => x.id === id);
           if (rec) openWarehouseViewModal(rec, true);
+        } else if (k === 'random_outfit') {
+          const rec = (state.warehouse.randomItems || []).find((x) => x.id === id);
+          if (rec) openRandomOutfitViewModal(rec);
         }
         return;
       }
@@ -6112,6 +7049,7 @@
       const code = card ? card.dataset.whCode : '';
       const kind = card ? (card.dataset.whKind || 'codes') : 'codes';
       const isCustom = kind === 'custom';
+      const isRandom = kind === 'random';
       if (!recId) return;
       const action = btn.dataset.whAction;
 
@@ -6119,10 +7057,14 @@
         copyText(code, t('wh.copy_code_toast', { code }));
         return;
       }
-      const list = isCustom ? state.warehouse.customItems : state.warehouse.items;
-      const rec = list.find((x) => (isCustom ? x.id === recId : ((x.id || x.code) === recId || x.code === code)));
+      const list = isRandom ? state.warehouse.randomItems : (isCustom ? state.warehouse.customItems : state.warehouse.items);
+      const rec = list.find((x) => (isCustom || isRandom ? x.id === recId : ((x.id || x.code) === recId || x.code === code)));
       if (action === 'view') {
-        if (rec) openWarehouseViewModal(rec, isCustom, false);
+        if (isRandom) {
+          if (rec) openRandomOutfitViewModal(rec);
+        } else if (rec) {
+          openWarehouseViewModal(rec, isCustom, false);
+        }
         return;
       }
       if (action === 'editview') {
@@ -6134,19 +7076,21 @@
         return;
       }
       if (action === 'delete') {
-        const label = isCustom ? (rec ? rec.title : recId) : (rec ? (rec.title || code) : code);
+        const label = (isCustom || isRandom) ? (rec ? rec.title : recId) : (rec ? (rec.title || code) : code);
         const ok = await openConfirmModal(
-          isCustom ? t('wh.rm_custom_title') : t('wh.rm_ext_title'),
+          isRandom ? t('ro.rm_title') : (isCustom ? t('wh.rm_custom_title') : t('wh.rm_ext_title')),
           escapeHtml(t('wh.rm_custom_body', { name: label })),
           t('wh.rm_custom_btn')
         );
         if (!ok) return;
-        const res = isCustom
-          ? await api()?.delete_custom_warehouse_outfit_code(recId)
-          : await api()?.delete_warehouse_outfit_code(recId);
+        const res = isRandom
+          ? await api()?.delete_warehouse_random_outfit(recId)
+          : (isCustom
+            ? await api()?.delete_custom_warehouse_outfit_code(recId)
+            : await api()?.delete_warehouse_outfit_code(recId));
         if (res && res.ok) {
-          showToast(isCustom ? t('wh.rm_custom_ok') : t('wh.rm_ext_ok', { code }));
-          if (!isCustom && state.codeHelper.currentCode === code && state.codeHelper.analysis) {
+          showToast(isRandom ? t('ro.rm_ok') : (isCustom ? t('wh.rm_custom_ok') : t('wh.rm_ext_ok', { code })));
+          if (!isCustom && !isRandom && state.codeHelper.currentCode === code && state.codeHelper.analysis) {
             state.codeHelper.analysis.saved_in_warehouse = false;
             syncSaveCodeButton();
           }
@@ -6330,7 +7274,7 @@
     $('btn-reset-settings').addEventListener('click', async () => {
       const a = api();
       if (!a || typeof a.reset_app_settings !== 'function') {
-        applyAppSettings({ substitute_count: 10, display_image_mode: 'icon' });
+        applyAppSettings({ substitute_count: 10, display_image_mode: 'onbody' });
         return;
       }
       const cfg = await a.reset_app_settings();
@@ -6338,9 +7282,97 @@
       showToast(t('settings.reset_ok'));
     });
 
+    if ($('btn-mk-sub-dec')) {
+      $('btn-mk-sub-dec').addEventListener('click', () => {
+        commitAppSettings({ makeup_substitute_count: Math.max(1, state.settings.makeup_substitute_count - 1) }, true);
+      });
+    }
+    if ($('btn-mk-sub-inc')) {
+      $('btn-mk-sub-inc').addEventListener('click', () => {
+        commitAppSettings({ makeup_substitute_count: Math.min(7, state.settings.makeup_substitute_count + 1) }, true);
+      });
+    }
+    if ($('slider-mk-sub-count')) {
+      $('slider-mk-sub-count').addEventListener('input', (e) => {
+        commitAppSettings({ makeup_substitute_count: Math.max(1, Math.min(7, Number(e.target.value) || 3)) }, false);
+      });
+    }
+    document.querySelectorAll('[data-mk-tick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ makeup_substitute_count: Math.max(1, Math.min(7, Number(btn.dataset.mkTick) || 3)) }, true);
+      });
+    });
+    if ($('btn-reset-mk-settings')) {
+      $('btn-reset-mk-settings').addEventListener('click', async () => {
+        const a = api();
+        if (!a || typeof a.reset_makeup_settings !== 'function') {
+          applyAppSettings({ makeup_substitute_count: 3, makeup_display_image_mode: 'onbody' });
+          return;
+        }
+        const cfg = await a.reset_makeup_settings();
+        applyAppSettings(cfg);
+        showToast(t('settings.reset_mk_ok'));
+      });
+    }
+
+    document.querySelectorAll('.weight-slider').forEach((slider) => {
+      slider.addEventListener('input', (e) => {
+        const key = slider.dataset.weightKey;
+        const val = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+        commitAppSettings({ match_weights: { [key]: val } }, false);
+      });
+    });
+    const resetWeightsBtn = $('btn-reset-weights');
+    if (resetWeightsBtn) {
+      resetWeightsBtn.addEventListener('click', async () => {
+        const a = api();
+        if (!a || typeof a.reset_match_weights !== 'function') {
+          applyAppSettings({ match_weights: DEFAULT_WEIGHTS });
+          return;
+        }
+        const cfg = await a.reset_match_weights();
+        applyAppSettings(cfg);
+        showToast(t('settings.reset_w_ok'));
+      });
+    }
+    document.querySelectorAll('.mk-weight-slider').forEach((slider) => {
+      slider.addEventListener('input', (e) => {
+        const key = slider.dataset.mkWeightKey;
+        const val = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+        commitAppSettings({ makeup_match_weights: { [key]: val } }, false);
+      });
+    });
+    const resetMkWeightsBtn = $('btn-reset-mk-weights');
+    if (resetMkWeightsBtn) {
+      resetMkWeightsBtn.addEventListener('click', async () => {
+        const a = api();
+        if (!a || typeof a.reset_makeup_match_weights !== 'function') {
+          applyAppSettings({ makeup_match_weights: DEFAULT_MAKEUP_WEIGHTS });
+          return;
+        }
+        const cfg = await a.reset_makeup_match_weights();
+        applyAppSettings(cfg);
+        showToast(t('settings.reset_mk_w_ok'));
+      });
+    }
+
     $('slider-display-mode').addEventListener('input', (e) => {
       const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
       commitAppSettings({ display_image_mode: mode }, true);
+    });
+    document.querySelectorAll('[data-display-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ display_image_mode: btn.dataset.displayMode }, true);
+      });
+    });
+    $('slider-mk-display-mode').addEventListener('input', (e) => {
+      const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
+      commitAppSettings({ makeup_display_image_mode: mode }, true);
+    });
+    document.querySelectorAll('[data-mk-display-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        commitAppSettings({ makeup_display_image_mode: btn.dataset.mkDisplayMode }, true);
+      });
     });
     document.querySelectorAll('#seg-icon-size [data-icon-size-opt]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -6357,120 +7389,12 @@
         commitAppSettings({ font_size: sz }, true);
       });
     });
-    const crossToggleEl = $('toggle-allow-cross-cat');
-    if (crossToggleEl) {
-      crossToggleEl.addEventListener('change', (e) => {
-        commitAppSettings({ allow_cross_category: !!e.target.checked }, true);
+    const cloudUploadToggle = $('toggle-cloud-wardrobe-upload');
+    if (cloudUploadToggle) {
+      cloudUploadToggle.addEventListener('change', (e) => {
+        commitAppSettings({ cloud_wardrobe_upload_enabled: !!e.target.checked }, true);
       });
     }
-    document.querySelectorAll('.outer-weight-slider').forEach((slider) => {
-      slider.addEventListener('input', (e) => {
-        const key = slider.dataset.owKey;
-        const val = Math.max(0, Math.min(60, Math.round(Number(e.target.value) || 0)));
-        const cur = state.settings.outer_weights || { old: 60, dual: 30, geo: 10 };
-        const rem = Math.max(0, 100 - val);
-        let nextOld = cur.old;
-        let nextDual = cur.dual;
-        let nextGeo = cur.geo;
-        if (key === 'dual') {
-          nextDual = val;
-          const otherSum = cur.old + cur.geo;
-          if (otherSum > 0) {
-            nextGeo = Math.min(60, Math.round((cur.geo / otherSum) * rem));
-            nextOld = Math.max(0, 100 - nextDual - nextGeo);
-          } else {
-            nextGeo = 0;
-            nextOld = rem;
-          }
-        } else if (key === 'geo') {
-          nextGeo = val;
-          const otherSum = cur.old + cur.dual;
-          if (otherSum > 0) {
-            nextDual = Math.min(60, Math.round((cur.dual / otherSum) * rem));
-            nextOld = Math.max(0, 100 - nextDual - nextGeo);
-          } else {
-            nextDual = 0;
-            nextOld = rem;
-          }
-        }
-        commitAppSettings({ outer_weights: { old: nextOld, dual: nextDual, geo: nextGeo } }, false);
-      });
-    });
-    document.querySelectorAll('[data-display-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        commitAppSettings({ display_image_mode: btn.dataset.displayMode }, true);
-      });
-    });
-
-    document.querySelectorAll('.weight-slider').forEach((slider) => {
-      slider.addEventListener('input', (e) => {
-        const key = slider.dataset.weightKey;
-        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-        commitAppSettings({ match_weights: { [key]: val } }, false);
-      });
-    });
-    $('btn-reset-weights').addEventListener('click', async () => {
-      const a = api();
-      if (!a || typeof a.reset_match_weights !== 'function') {
-        applyAppSettings({ match_weights: DEFAULT_WEIGHTS, outer_weights: { old: 60, dual: 30, geo: 10 } });
-        return;
-      }
-      const cfg = await a.reset_match_weights();
-      applyAppSettings(cfg);
-      showToast(t('settings.reset_w_ok'));
-    });
-
-    // 妆容平替设置交互
-    $('btn-mk-sub-dec').addEventListener('click', () => {
-      commitAppSettings({ makeup_substitute_count: Math.max(1, state.settings.makeup_substitute_count - 1) }, true);
-    });
-    $('btn-mk-sub-inc').addEventListener('click', () => {
-      commitAppSettings({ makeup_substitute_count: Math.min(7, state.settings.makeup_substitute_count + 1) }, true);
-    });
-    $('slider-mk-sub-count').addEventListener('input', (e) => {
-      commitAppSettings({ makeup_substitute_count: Number(e.target.value) }, false);
-    });
-    document.querySelectorAll('[data-mk-tick]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        commitAppSettings({ makeup_substitute_count: Number(btn.dataset.mkTick) }, true);
-      });
-    });
-    $('slider-mk-display-mode').addEventListener('input', (e) => {
-      const mode = Number(e.target.value) === 1 ? 'onbody' : 'icon';
-      commitAppSettings({ makeup_display_image_mode: mode }, true);
-    });
-    document.querySelectorAll('[data-mk-display-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        commitAppSettings({ makeup_display_image_mode: btn.dataset.mkDisplayMode }, true);
-      });
-    });
-    $('btn-reset-mk-settings').addEventListener('click', async () => {
-      const a = api();
-      if (!a || typeof a.reset_makeup_settings !== 'function') {
-        applyAppSettings({ makeup_substitute_count: 3, makeup_display_image_mode: 'onbody' });
-        return;
-      }
-      const cfg = await a.reset_makeup_settings();
-      applyAppSettings(cfg);
-      showToast(t('settings.reset_mk_ok'));
-    });
-    document.querySelectorAll('.mk-weight-slider').forEach((slider) => {
-      slider.addEventListener('input', () => {
-        const key = slider.dataset.mkWeightKey;
-        const val = Math.max(0, Math.min(100, Number(slider.value) || 0));
-        commitAppSettings({ makeup_match_weights: { [key]: val } }, false);
-      });
-    });
-    $('btn-reset-mk-weights').addEventListener('click', async () => {
-      const a = api();
-      if (!a || typeof a.reset_makeup_match_weights !== 'function') {
-        applyAppSettings({ makeup_match_weights: DEFAULT_MAKEUP_WEIGHTS });
-        return;
-      }
-      const cfg = await a.reset_makeup_match_weights();
-      applyAppSettings(cfg);
-      showToast(t('settings.reset_mk_w_ok'));
-    });
 
     $('btn-wh-edit-cancel').addEventListener('click', closeWarehouseEditModal);
     $('wh-edit-overlay').addEventListener('click', (e) => {
@@ -6483,7 +7407,9 @@
       const note = $('wh-edit-note').value.trim();
       const res = state.warehouse.editingKind === 'custom'
         ? await api()?.update_custom_warehouse_outfit_code(key, title, note)
-        : await api()?.update_warehouse_outfit_code(key, title, note);
+        : (state.warehouse.editingKind === 'random'
+          ? await api()?.update_warehouse_random_outfit(key, title, note)
+          : await api()?.update_warehouse_outfit_code(key, title, note));
       if (res && res.ok) {
         closeWarehouseEditModal();
         showToast(t('wh.note_updated'));
@@ -7452,7 +8378,7 @@
       // 必须先拿到 i18n 词典与外观设置，再渲染账号/筛选/统计/服务页，杜绝动态内容显示原始键名
       const [appearance, appSettings, i18nBundle] = await Promise.all([
         a.get_appearance(),
-        typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 10 }),
+        typeof a.get_app_settings === 'function' ? a.get_app_settings() : Promise.resolve({ substitute_count: 5 }),
         typeof a.get_i18n_bundle === 'function' ? a.get_i18n_bundle('') : Promise.resolve(null),
       ]);
       if (i18nBundle && i18nBundle.strings) {
@@ -7670,7 +8596,7 @@
           search: _manualState.search,
           rarities: _manualState.rarities,
           owned_filter: _manualState.ownedFilter,
-          display_mode: (state.settings && state.settings.display_image_mode) || 'icon',
+          display_mode: (state.settings && state.settings.display_image_mode) || 'onbody',
           page: _manualState.page,
           page_size: 36,
         });

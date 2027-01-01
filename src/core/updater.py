@@ -33,7 +33,7 @@ from typing import Any, Callable
 from .i18n import t_ui
 from .paths import ASSETS_DIR, META_JSON, ROOT_DIR
 
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.4.0"
 
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/renatianw75/NIKKI-PlusPlus/main/update/update_manifest.json"
 R2_MANIFEST_URL = "https://dl.120655.xyz/update_manifest.json"
@@ -247,6 +247,8 @@ OBSOLETE_UPDATE_FILES: tuple[str, ...] = (
     "卸载NIKKI++.exe",
     "service/contacts/contact_5.txt",
     "data/factor_cache_3.0.3.npz",
+    "data/factor_cache_3.0.4.npz",
+    "data/factor_cache_3.0.5.npz",
 )
 
 

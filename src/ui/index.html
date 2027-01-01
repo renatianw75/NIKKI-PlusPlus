@@ -73,6 +73,15 @@
             <span class="nav-star" aria-hidden="true">✦</span>
           </button>
 
+          <button class="nav-item" data-nav="random-outfit" type="button">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M10 2.8L11.7 7.6L16.5 9.3L11.7 11L10 15.8L8.3 11L3.5 9.3L8.3 7.6L10 2.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M15.2 14.2L15.9 16L17.7 16.7L15.9 17.4L15.2 19.2L14.5 17.4L12.7 16.7L14.5 16L15.2 14.2Z" fill="currentColor"/>
+            </svg>
+            <span data-i18n="nav.random_outfit">随机搭配</span>
+            <span class="nav-star" aria-hidden="true">✦</span>
+          </button>
+
           <button class="nav-item" data-nav="warehouse" type="button">
             <svg class="nav-icon" width="16" height="16" viewBox="0 0 20 20" fill="none">
               <rect x="3.2" y="4.2" width="13.6" height="4.2" rx="1.2" stroke="currentColor" stroke-width="1.4"/>
@@ -416,20 +425,31 @@
         </footer>
       </section>
 
-      <!-- ==================== 页面 2.7：搭配码辅助 ==================== -->
+      <!-- ==================== 页面 2.7：搭配码辅助（云端平替） ==================== -->
       <section id="page-code-helper" class="page">
         <header class="page-header">
           <h1 class="page-title" data-i18n="code_helper.title">搭配码辅助</h1>
         </header>
 
         <div class="atelier-card code-input-card">
+          <div class="cloud-mode-row">
+            <div class="segmented" role="tablist" id="code-scope-seg">
+              <button class="seg-btn active" data-code-scope="wardrobe" type="button" data-i18n="cloud.scope_wardrobe">衣柜平替</button>
+              <button class="seg-btn" data-code-scope="total" type="button" data-i18n="cloud.scope_total">总库平替</button>
+            </div>
+            <span id="code-scope-desc" class="cloud-mode-desc" data-i18n="cloud.alt_wardrobe_desc">对照当前账号衣柜找出缺件并在衣柜内推荐平替</span>
+          </div>
           <div class="code-input-row">
             <div class="code-input-wrap">
-              <input id="code-helper-input" type="text" data-i18n-placeholder="code_helper.input_ph" placeholder="输入或粘贴搭配码" autocomplete="off" spellcheck="false">
+              <input id="code-helper-input" type="text" data-i18n-placeholder="code_helper.input_ph_cloud" placeholder="粘贴搭配码或分享链接" autocomplete="off" spellcheck="false">
               <button id="btn-clear-code" class="code-clear-btn hidden" type="button" data-i18n-title="code_helper.clear_input" data-i18n-aria="code_helper.clear_input" title="清空输入" aria-label="清空输入">×</button>
             </div>
-            <button id="btn-parse-code" class="btn btn-secondary" type="button" data-i18n="code_helper.parse">解析</button>
-            <button id="btn-save-code" class="btn btn-primary" type="button" data-i18n="code_helper.save_to_wh" disabled>保存到仓库</button>
+            <button id="btn-parse-code" class="btn btn-primary" type="button" data-i18n="cloud.alt_find_btn">找平替</button>
+            <button id="btn-save-code" class="btn btn-secondary" type="button" data-i18n="code_helper.save_to_wh" disabled>保存到仓库</button>
+          </div>
+          <div id="code-gate-hint" class="cloud-gate-hint hidden">
+            <span id="code-gate-hint-text"></span>
+            <button id="btn-code-goto-settings" class="btn btn-link btn-xs hidden" type="button" data-i18n="cloud.goto_settings">前往设置</button>
           </div>
           <div id="code-loading-bar" class="code-loading-bar hidden" aria-hidden="true">
             <div class="thread-track code-loading-track">
@@ -441,23 +461,87 @@
 
         <div id="code-result-panel" class="atelier-card code-panel">
           <div class="card-head code-panel-head">
-            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="code_helper.legend_title">搭配部件与匹配</span></h2>
+            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="cloud.alt_result_title">平替结果</span></h2>
             <div class="code-legend-group">
-              <span class="code-legend-pill"><i class="mini-corner-dot dye" data-i18n="code.badge_dye">染</i><span data-i18n="code_helper.dyed">已染色</span></span>
-              <span class="code-legend-pill"><i class="mini-corner-dot custom" data-i18n="code.badge_custom">自</i><span data-i18n="code_helper.customized">自定义</span></span>
-              <span class="code-legend-sep" aria-hidden="true"></span>
-              <span class="match-legend-item red"><i class="match-dot"></i><span data-i18n="common.unowned">未拥有</span> <b id="match-cnt-red" class="mono">0</b></span>
-              <span class="match-legend-item yellow"><i class="match-dot"></i><span data-i18n="code_helper.missing_dye">缺染色</span> <b id="match-cnt-yellow" class="mono">0</b></span>
-              <span class="match-legend-item green"><i class="match-dot"></i><span data-i18n="code_helper.missing_tier">缺形态</span> <b id="match-cnt-green" class="mono">0</b></span>
+              <span class="match-legend-item ok"><i class="match-dot"></i><span data-i18n="cloud.status_owned">已有</span> <b id="match-cnt-owned" class="mono">0</b></span>
+              <span class="match-legend-item red"><i class="match-dot"></i><span data-i18n="cloud.status_missing">缺件</span> <b id="match-cnt-red" class="mono">0</b></span>
+              <span class="match-legend-item muted"><i class="match-dot"></i><span data-i18n="cloud.status_unknown">暂无平替</span> <b id="match-cnt-unknown" class="mono">0</b></span>
               <button id="btn-custom-save-code" class="btn btn-primary btn-sm custom-save-btn hidden" type="button" data-i18n="code_helper.custom_save">自定义保存</button>
             </div>
           </div>
+          <div class="cloud-disclaimer-bar" data-i18n="cloud.alt_disclaimer">由云端服务计算生成，结果仅供参考；拥有判定仅到部件 ID 层，不区分进化与色盘。</div>
+          <div id="code-warnings-box" class="cloud-warnings-box hidden"></div>
           <div id="code-result-body" class="code-panel-body">
             <div class="code-empty-hint">
               <span class="title-star">✦</span>
-              <p data-i18n="code_helper.empty_state">输入搭配码后点击解析</p>
+              <p data-i18n="cloud.alt_empty_state">输入搭配码或分享链接后点击找平替</p>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 2.75：随机搭配（云端自然语言） ==================== -->
+      <section id="page-random-outfit" class="page">
+        <header class="page-header">
+          <h1 class="page-title" data-i18n="ro.title">随机搭配</h1>
+        </header>
+
+        <div class="atelier-card ro-input-card">
+          <div class="cloud-mode-row">
+            <div class="segmented" role="tablist" id="ro-scope-seg">
+              <button class="seg-btn active" data-ro-scope="wardrobe" type="button" data-i18n="ro.scope_wardrobe">根据衣柜随机搭配</button>
+              <button class="seg-btn" data-ro-scope="total" type="button" data-i18n="ro.scope_total">根据总库随机搭配</button>
+            </div>
+            <span id="ro-scope-desc" class="cloud-mode-desc" data-i18n="ro.wardrobe_desc">仅从当前账号衣柜挑选部件，缺位标红并单列总库补位</span>
+          </div>
+
+          <div class="ro-prompt-wrap">
+            <textarea id="ro-prompt-input" class="ro-prompt-input" rows="2" maxlength="200" data-i18n-placeholder="ro.prompt_ph" placeholder="用一句话描述想要的穿搭，例如：红色复古礼服、温柔森系郊游…"></textarea>
+            <span id="ro-char-count" class="ro-char-count mono">0 / 200</span>
+          </div>
+
+          <div class="ro-samples-row" id="ro-samples">
+            <span class="ro-samples-label" data-i18n="ro.samples_label">示例：</span>
+            <button class="ro-sample-chip" type="button" data-ro-sample-key="ro.sample_1" data-i18n="ro.sample_1">红色复古礼服</button>
+            <button class="ro-sample-chip" type="button" data-ro-sample-key="ro.sample_2" data-i18n="ro.sample_2">蓝白学院风日常</button>
+            <button class="ro-sample-chip" type="button" data-ro-sample-key="ro.sample_3" data-i18n="ro.sample_3">温柔森系郊游</button>
+            <button class="ro-sample-chip" type="button" data-ro-sample-key="ro.sample_4" data-i18n="ro.sample_4">黑色酷飒街头</button>
+          </div>
+
+          <div class="ro-actions-row">
+            <button id="btn-ro-generate" class="btn btn-primary" type="button" data-i18n="ro.generate_btn">生成搭配</button>
+            <button id="btn-ro-reroll" class="btn btn-secondary" type="button" data-i18n="ro.reroll_btn" disabled>换一套</button>
+            <button id="btn-ro-save" class="btn btn-secondary" type="button" data-i18n="ro.save_to_wh" disabled>保存到仓库</button>
+          </div>
+
+          <div id="ro-gate-hint" class="cloud-gate-hint hidden">
+            <span id="ro-gate-hint-text"></span>
+            <button id="btn-ro-goto-settings" class="btn btn-link btn-xs hidden" type="button" data-i18n="cloud.goto_settings">前往设置</button>
+          </div>
+          <div id="ro-loading-bar" class="code-loading-bar hidden" aria-hidden="true">
+            <div class="thread-track code-loading-track">
+              <div class="thread-fill-indeterminate"></div>
+            </div>
+          </div>
+          <div id="ro-status" class="code-status-line hidden"></div>
+        </div>
+
+        <div id="ro-result-panel" class="atelier-card ro-result-panel">
+          <div class="card-head">
+            <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="ro.result_title">搭配方案</span></h2>
+            <span id="ro-meta-badge" class="subtle-pill mono hidden"></span>
+          </div>
+          <div class="cloud-disclaimer-bar" data-i18n="ro.ai_disclaimer">AI 生成，仅供参考。点击单个部位的「换一件」仅在本地候选池内切换，不重复请求云端。</div>
+          <div id="ro-warnings-box" class="cloud-warnings-box hidden"></div>
+          <div id="ro-parse-box" class="ro-parse-box hidden"></div>
+          <div id="ro-missing-box" class="ro-missing-box hidden"></div>
+          <div id="ro-outfit-body" class="ro-outfit-body">
+            <div class="code-empty-hint">
+              <span class="title-star">✦</span>
+              <p data-i18n="ro.empty_state">输入一句话描述想要的穿搭后点击生成搭配</p>
+            </div>
+          </div>
+          <div id="ro-fillers-box" class="ro-fillers-box hidden"></div>
         </div>
       </section>
 
@@ -492,6 +576,7 @@
             <div class="segmented segmented-sm" role="tablist">
               <button class="seg-btn active" data-wh-code-tab="ext" type="button"><span data-i18n="wh.sub_external">外部搭配码</span> <span id="wh-cnt-codes" class="mono">0</span></button>
               <button class="seg-btn" data-wh-code-tab="custom" type="button"><span data-i18n="wh.sub_custom">自定义搭配码</span> <span id="wh-cnt-custom" class="mono">0</span></button>
+              <button class="seg-btn" data-wh-code-tab="random" type="button"><span data-i18n="wh.sub_random">随机搭配</span> <span id="wh-cnt-random" class="mono">0</span></button>
             </div>
           </div>
 
@@ -771,7 +856,7 @@
             <div class="setting-item-row">
               <div class="setting-item-info">
                 <label class="setting-item-title" for="slider-sub-count" data-i18n="settings.sub_count">平替推荐数量</label>
-                <p class="setting-item-desc" data-i18n="settings.sub_count_desc">点击缺件或缺染色的服装部件时，按推荐度从高到低展示的衣柜平替数量。</p>
+                <p class="setting-item-desc" data-i18n="settings.sub_count_cloud_desc">每次请求云端平替时每件返回的最大候选数（1–36 件，默认 10 件）。</p>
               </div>
               <div class="setting-item-control">
                 <div class="setting-stepper" role="group" data-i18n-aria="settings.sub_count_aria" aria-label="平替推荐数量">
@@ -799,104 +884,54 @@
             <div class="setting-item-row">
               <div class="setting-item-info">
                 <label class="setting-item-title" for="slider-display-mode" data-i18n="settings.display_img">服装展示图片</label>
-                <p class="setting-item-desc" data-i18n="settings.display_img_desc">控制衣柜管理、搭配码辅助与平替弹窗中的服装预览形式（底层始终融合部件图与上身图双视角比对）。</p>
+                <p class="setting-item-desc" data-i18n="settings.display_img_cloud_desc">控制全软件的服装图标与详情预览形式（衣柜管理、图鉴与详情、搭配码辅助、仓库及随机搭配；优先读取本地 3.0.6 图包）。</p>
               </div>
               <div class="mode-slider-box">
-                <button class="mode-slider-label active" type="button" data-display-mode="icon" data-i18n="settings.img_icon">部件图</button>
-                <input id="slider-display-mode" class="atelier-slider mode-toggle-slider" type="range" min="0" max="1" step="1" value="0" data-i18n-aria="settings.display_mode_aria" aria-label="服装展示图片模式">
-                <button class="mode-slider-label" type="button" data-display-mode="onbody" data-i18n="settings.img_onbody">效果图</button>
-              </div>
-            </div>
-
-            <div class="setting-divider"></div>
-
-            <div class="setting-item-row">
-              <div class="setting-item-info">
-                <label class="setting-item-title" for="toggle-allow-cross-cat" data-i18n="settings.allow_cross_title">允许跨部位平替</label>
-                <p class="setting-item-desc" data-i18n="settings.allow_cross_desc">开启后可推荐跨小类、一替二/二替一及组合平替方案；关闭后仅推荐同部位部件。</p>
-              </div>
-              <div class="setting-item-control">
-                <label class="atelier-switch" for="toggle-allow-cross-cat">
-                  <input id="toggle-allow-cross-cat" type="checkbox" checked>
-                  <span class="atelier-switch-track"></span>
-                </label>
+                <button class="mode-slider-label" type="button" data-display-mode="icon" data-i18n="settings.img_icon">部件图</button>
+                <input id="slider-display-mode" class="atelier-slider mode-toggle-slider" type="range" min="0" max="1" step="1" value="1" data-i18n-aria="settings.display_mode_aria" aria-label="服装展示图片模式">
+                <button class="mode-slider-label active" type="button" data-display-mode="onbody" data-i18n="settings.img_onbody">效果图</button>
               </div>
             </div>
           </div>
 
-          <div class="atelier-card">
+          <div class="atelier-card" id="settings-cloth-weights-card">
             <div class="card-head">
               <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="settings.cloth_weights">服装匹配因子权重</span></h2>
               <button id="btn-reset-weights" class="btn-link" type="button" data-i18n="settings.reset_weights">恢复默认权重</button>
             </div>
-
-            <div class="outer-weights-panel">
-              <div class="outer-weights-summary mono">
-                <span class="ow-pill ow-old"><span data-i18n="settings.ow_old_lbl">旧算法</span> <strong id="val-ow-old">60%</strong></span>
-                <span class="ow-pill ow-dual"><span data-i18n="settings.ow_dual_lbl">双因子</span> <strong id="val-ow-dual">30%</strong></span>
-                <span class="ow-pill ow-geo"><span data-i18n="settings.ow_geo_lbl">几何</span> <strong id="val-ow-geo">10%</strong></span>
-              </div>
-              <div class="weight-slider-list outer-weight-sliders">
-                <div class="weight-row">
-                  <div class="slider-head">
-                    <label for="slider-ow-dual"><span data-i18n="settings.ow_dual_lbl">双因子</span> <span class="weight-sub" data-i18n="settings.ow_dual_sub">看属性和整体气质</span></label>
-                    <span id="val-ow-dual-s" class="mono weight-val">30%</span>
-                  </div>
-                  <input id="slider-ow-dual" class="atelier-slider outer-weight-slider" data-ow-key="dual" type="range" min="0" max="60" step="1" value="30">
-                </div>
-                <div class="weight-row">
-                  <div class="slider-head">
-                    <label for="slider-ow-geo"><span data-i18n="settings.ow_geo_lbl">几何</span> <span class="weight-sub" data-i18n="settings.ow_geo_sub">看剪影轮廓曲线</span></label>
-                    <span id="val-ow-geo-s" class="mono weight-val">10%</span>
-                  </div>
-                  <input id="slider-ow-geo" class="atelier-slider outer-weight-slider" data-ow-key="geo" type="range" min="0" max="60" step="1" value="10">
-                </div>
-              </div>
-            </div>
-
-            <div class="setting-divider"></div>
-
-            <p class="setting-item-desc weight-intro" data-i18n="settings.weights_intro">可自由调节旧算法内部各维度权重（0–100，设为 0 即不参与排序）；总和按比例归一到旧算法盘子内。</p>
+            <p class="setting-item-desc weight-intro" data-i18n="settings.cloud_weights_intro">可自由调节各维度权重（0–100，设为 0 即不参与排序，云端自动归一化）。四项权重共同影响「平替」排名，其中前两项（标签与协调）同时影响「随机搭配」的贴题度与整套搭不搭。</p>
 
             <div class="weight-slider-list">
               <div class="weight-row">
                 <div class="slider-head">
-                  <label for="slider-w-shape"><span data-i18n="settings.w_shape">版型轮廓观感</span> <span class="weight-sub" data-i18n="settings.w_shape_sub">长短、宽窄、剪影与上身廓形</span></label>
-                  <span id="val-w-shape" class="mono weight-val">42（42%）</span>
+                  <label for="slider-w-tag"><span data-i18n="settings.cw_tag">标签与风格贴合</span> <span class="weight-sub" data-i18n="settings.cw_tag_sub">影响平替与随机搭配贴题度</span></label>
+                  <span id="val-w-tag" class="mono weight-val">55（55%）</span>
                 </div>
-                <input id="slider-w-shape" class="atelier-slider weight-slider" data-weight-key="shape" type="range" min="0" max="100" step="1" value="42">
+                <input id="slider-w-tag" class="atelier-slider weight-slider" data-weight-key="tag" type="range" min="0" max="100" step="1" value="55">
               </div>
 
               <div class="weight-row">
                 <div class="slider-head">
-                  <label for="slider-w-struct"><span data-i18n="settings.w_struct">剪裁与光影结构</span> <span class="weight-sub" data-i18n="settings.w_struct_sub">褶皱、层次、领口发丝与细节繁复度</span></label>
-                  <span id="val-w-struct" class="mono weight-val">26（26%）</span>
+                  <label for="slider-w-coord"><span data-i18n="settings.cw_coord">视觉与整套协调</span> <span class="weight-sub" data-i18n="settings.cw_coord_sub">影响平替视觉协调与随机搭配整套搭不搭</span></label>
+                  <span id="val-w-coord" class="mono weight-val">30（30%）</span>
                 </div>
-                <input id="slider-w-struct" class="atelier-slider weight-slider" data-weight-key="struct" type="range" min="0" max="100" step="1" value="26">
+                <input id="slider-w-coord" class="atelier-slider weight-slider" data-weight-key="coord" type="range" min="0" max="100" step="1" value="30">
               </div>
 
               <div class="weight-row">
                 <div class="slider-head">
-                  <label for="slider-w-color"><span data-i18n="settings.w_color_lbl">色盘与配色观感</span> <span class="weight-sub" data-i18n="settings.w_color_sub">原色/染后目标色与已解锁色盘可达性</span></label>
-                  <span id="val-w-color" class="mono weight-val">27（27%）</span>
+                  <label for="slider-w-official-tags"><span data-i18n="settings.cw_official_tags">官方属性与标签</span> <span class="weight-sub" data-i18n="settings.cw_official_tags_sub">影响平替（风格属性与官方标签契合度）</span></label>
+                  <span id="val-w-official-tags" class="mono weight-val">10（10%）</span>
                 </div>
-                <input id="slider-w-color" class="atelier-slider weight-slider" data-weight-key="color" type="range" min="0" max="100" step="1" value="27">
+                <input id="slider-w-official-tags" class="atelier-slider weight-slider" data-weight-key="official_tags" type="range" min="0" max="100" step="1" value="10">
               </div>
 
               <div class="weight-row">
                 <div class="slider-head">
-                  <label for="slider-w-rarity"><span data-i18n="settings.w_rarity_lbl">星级精细度</span> <span class="weight-sub" data-i18n="settings.w_rarity_sub">弱属性参考</span></label>
+                  <label for="slider-w-rarity"><span data-i18n="settings.cw_rarity">星级精细度</span> <span class="weight-sub" data-i18n="settings.cw_rarity_sub">影响平替（弱属性参考）</span></label>
                   <span id="val-w-rarity" class="mono weight-val">5（5%）</span>
                 </div>
                 <input id="slider-w-rarity" class="atelier-slider weight-slider" data-weight-key="rarity" type="range" min="0" max="100" step="1" value="5">
-              </div>
-
-              <div class="weight-row">
-                <div class="slider-head">
-                  <label for="slider-w-style-tag"><span data-i18n="settings.w_style_tag">属性与标签</span> <span class="weight-sub" data-i18n="settings.w_style_tag_sub">默认关闭（0），按需开启</span></label>
-                  <span id="val-w-style-tag" class="mono weight-val">0（0%）</span>
-                </div>
-                <input id="slider-w-style-tag" class="atelier-slider weight-slider" data-weight-key="style_tag" type="range" min="0" max="100" step="1" value="0">
               </div>
             </div>
           </div>
@@ -910,7 +945,7 @@
             <div class="setting-item-row">
               <div class="setting-item-info">
                 <label class="setting-item-title" for="slider-mk-sub-count" data-i18n="settings.mk_sub_count">妆容平替推荐数量</label>
-                <p class="setting-item-desc" data-i18n="settings.mk_sub_count_desc">点击未拥有的妆容部件时，从妆容室按上脸妆效匹配度推荐的数量（默认 3，最高 7）。</p>
+                <p class="setting-item-desc" data-i18n="settings.mk_sub_count_cloud_desc">点击未拥有的妆容部件时请求推荐的数量（1–7 件，默认 3 件）。</p>
               </div>
               <div class="setting-item-control">
                 <div class="setting-stepper" role="group" data-i18n-aria="settings.mk_sub_count_aria" aria-label="妆容平替推荐数量">
@@ -937,7 +972,7 @@
             <div class="setting-item-row">
               <div class="setting-item-info">
                 <label class="setting-item-title" for="slider-mk-display-mode" data-i18n="settings.mk_display_img">妆容展示图片</label>
-                <p class="setting-item-desc" data-i18n="settings.mk_display_img_desc">默认展示上脸实妆效果图；推荐计算始终仅基于上脸效果图进行。</p>
+                <p class="setting-item-desc" data-i18n="settings.mk_display_img_cloud_desc">控制全软件的妆容图标与详情预览形式（妆容室、图鉴与详情、搭配码辅助与仓库；默认上脸效果图）。</p>
               </div>
               <div class="mode-slider-box">
                 <button class="mode-slider-label" type="button" data-mk-display-mode="icon" data-i18n="settings.img_icon">部件图</button>
@@ -947,12 +982,12 @@
             </div>
           </div>
 
-          <div class="atelier-card">
+          <div class="atelier-card" id="settings-mk-weights-card">
             <div class="card-head">
               <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="settings.mk_weights">妆容匹配因子权重</span></h2>
               <button id="btn-reset-mk-weights" class="btn-link" type="button" data-i18n="settings.reset_weights">恢复默认权重</button>
             </div>
-            <p class="setting-item-desc weight-intro" data-i18n="settings.mk_weights_intro">基于上脸实妆效果图自动定位五官着妆区域；可自由调节各维度权重（设为 0 即不参与排序）。</p>
+            <p class="setting-item-desc weight-intro" data-i18n="settings.mk_cloud_weights_intro">可自由调节各维度权重（0–100，设为 0 即不参与排序，云端自动归一化）。当前仅影响「平替」；「随机搭配」暂不计算妆容。</p>
 
             <div class="weight-slider-list">
               <div class="weight-row">
@@ -985,6 +1020,25 @@
                   <span id="val-mw-meta" class="mono weight-val">6（6%）</span>
                 </div>
                 <input id="slider-mw-meta" class="atelier-slider mk-weight-slider" data-mk-weight-key="meta" type="range" min="0" max="100" step="1" value="6">
+              </div>
+            </div>
+          </div>
+
+          <div class="atelier-card" id="settings-cloud-privacy-card">
+            <div class="card-head">
+              <h2 class="card-title"><span class="title-star">✦</span><span data-i18n="settings.cloud_privacy_title">云端计算与隐私</span></h2>
+            </div>
+
+            <div class="setting-item-row">
+              <div class="setting-item-info">
+                <label class="setting-item-title" for="toggle-cloud-wardrobe-upload" data-i18n="settings.cloud_upload_title">允许上传衣柜 ID 用于云端计算</label>
+                <p class="setting-item-desc" data-i18n="settings.cloud_upload_desc">开启后，使用「衣柜平替」和「根据衣柜随机搭配」时会临时上传当前账号的部件 ID 列表到 nikki++ 服务器计算，不保存；关闭后这两个功能将被禁用，「总库平替」和「根据总库随机搭配」不受影响。</p>
+              </div>
+              <div class="setting-item-control">
+                <label class="atelier-switch" for="toggle-cloud-wardrobe-upload">
+                  <input id="toggle-cloud-wardrobe-upload" type="checkbox" checked>
+                  <span class="atelier-switch-track"></span>
+                </label>
               </div>
             </div>
           </div>
@@ -1265,6 +1319,26 @@
         </div>
       </div>
       <div id="wh-view-body" class="code-panel-body wh-view-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 仓库随机搭配查看弹窗 ==================== -->
+  <div id="wh-random-view-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="wh-view-sheet">
+      <div class="wh-view-head">
+        <div class="wh-view-title-group">
+          <span class="title-star">✦</span>
+          <h3 id="wh-random-view-title" class="confirm-title" data-i18n="ro.result_title">搭配方案</h3>
+          <span id="wh-random-view-scope" class="subtle-pill"></span>
+        </div>
+        <button id="btn-close-wh-random-view" class="modal-close-inline" type="button" data-i18n-aria="common.close" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+            <path d="M5 5L15 15M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="wh-random-view-prompt" class="ro-saved-prompt"></div>
+      <div id="wh-random-view-body" class="code-panel-body wh-view-body"></div>
     </div>
   </div>
 

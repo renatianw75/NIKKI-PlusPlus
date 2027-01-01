@@ -1,3 +1,8 @@
+v1.4.0 Release Notes:
+1. Added natural-language random outfits: describe a look in one sentence to generate a set, shuffle sets or swap single pieces locally, and save to Warehouse or Containers.
+2. Removed local substitute and outfit-code parsing algorithms; core computation now runs via the closed-source cloud API while the desktop app handles requests and display.
+3. Added full-catalog modes for both substitute matching and random outfits without requiring a wardrobe, while offline recording, compendium, and wardrobe management keep working.
+
 v1.3.4 Release Notes:
 1. Fixed v1.3.1-v1.3.3 failing to start after update (runtime mismatch). Affected users: manually download and extract over your folder to recover.
 2. progress window no longer stuck; manually removed makeup no longer resurrects; unmatched items no longer silently swallowed; memory optimizations.
